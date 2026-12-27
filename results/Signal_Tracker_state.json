@@ -1,0 +1,565 @@
+{
+  "version": "signal-plan-v3-fcb1b46b0e4fc7",
+  "archive": null,
+  "tasks": [
+    {
+      "id": "T01",
+      "done": true,
+      "note": "小型ネットワーク25試行を一時ディレクトリで再計算し配布CSVとバイト一致（最大差0.0）を確認した。",
+      "evidence": "results/G0/t01_baseline_verification.json"
+    },
+    {
+      "id": "T02",
+      "done": true,
+      "note": "QWEN_05B・QWEN_15B の版とGPU仕様を記録し、en-01・ja-01 の全層出力に非有限値がないことを確認した。",
+      "evidence": "results/G0/t02_layer_inspection_QWEN_15B.json"
+    },
+    {
+      "id": "T03",
+      "done": true,
+      "note": "全32組の順方向・逆方向置換を実施し、QWEN_05B 28/32、QWEN_15B 26/32 で S_ref > S_base を確認した。",
+      "evidence": "results/G0/g0_summary.json"
+    },
+    {
+      "id": "T04",
+      "done": true,
+      "note": "BF16・FP32とも全64方向対照誤差0.0、ピークVRAMと処理時間および代表ヒートマップ6件を保存した。",
+      "evidence": "records/gate_G0.md"
+    },
+    {
+      "id": "T05",
+      "done": true,
+      "note": "pilot 32件を検算し、G1_v1（train 2048/dev 256/eval 512）および構造分離済みG1_v2（eval_v2未使用保護）を生成した。",
+      "evidence": "results/G1_v2/data_audit.json"
+    },
+    {
+      "id": "T06",
+      "done": true,
+      "note": "送信側質問・管理用ID混入0件、閉鎖オラクル不一致0件、ボタン順50%/50%均等を確認した。",
+      "evidence": "results/G1/data_audit.json"
+    },
+    {
+      "id": "T07",
+      "done": true,
+      "note": "FULL・NONE・TXT_RULE・TXT_FREE（上限128）をeval 512親地図で計測した（いずれも正答率0.500000）。",
+      "evidence": "results/G1/eval_summary.json"
+    },
+    {
+      "id": "T08",
+      "done": true,
+      "note": "ボタン反転分布とseed別のボタン偏りを記録した。",
+      "evidence": "results/G1/eval_summary.json"
+    },
+    {
+      "id": "T09",
+      "done": true,
+      "note": "最終層末尾1位置の全1,536次元連続信号を入力した（代表1件ディスク再読込照合、残511件は未個別照合を追補明記）。",
+      "evidence": "records/gate_G1.md"
+    },
+    {
+      "id": "T10",
+      "done": true,
+      "note": "同一値再送（最大差0.0）・ゼロ遮断・完全順列交換を実施した。",
+      "evidence": "results/G1/eval_summary.json"
+    },
+    {
+      "id": "T11",
+      "done": true,
+      "note": "未使用eval 512親地図・5初期値で設定変更なく1回評価し、RAW=0.499023（公式未達）を記録した。",
+      "evidence": "results/G1/eval_parents.csv"
+    },
+    {
+      "id": "T12",
+      "done": true,
+      "note": "交換先一致率0.497503、RAW-NONE=-0.000977[-0.014388,+0.012306]、RAW-SHUFFLE=-0.002344[-0.008268,+0.003711]を算出した。",
+      "evidence": "records/gate_G1.md"
+    },
+    {
+      "id": "T13",
+      "done": true,
+      "note": "末尾16固定位置と層[6,13,20,27]を事前登録（SHA-256固定）した。",
+      "evidence": "records/preregistration_H5_L5.md"
+    },
+    {
+      "id": "T14",
+      "done": true,
+      "note": "全1,200行で標準化後CPU送信テンソルとGPU転送後・変換器入力前テンソルのtorch.equal一致を確認した（変換器出力後照合ではない旨を注記）。",
+      "evidence": "records/gate_H5.md"
+    },
+    {
+      "id": "T15",
+      "done": true,
+      "note": "1層・4層・位置数を組み合わせ全5条件の学習可能パラメータ数を198,209へ揃えた。",
+      "evidence": "results/H5/h5_summary.json"
+    },
+    {
+      "id": "T16",
+      "done": true,
+      "note": "control1（層13×16位置）・control2（4層×位置16反復）・aux_1x4・aux_1x1を比較した。",
+      "evidence": "results/H5/H5.csv"
+    },
+    {
+      "id": "T17",
+      "done": true,
+      "note": "基本6問完全一致・共通橋1本vs2本の分離済み対を生成した（eval_pairs残392対未参照）。",
+      "evidence": "results/H5/dataset_audit.json"
+    },
+    {
+      "id": "T18",
+      "done": true,
+      "note": "seed 101の全16スロット・層別・位置別交換介入とゼロ遮断を測定した。",
+      "evidence": "records/gate_H5.md"
+    },
+    {
+      "id": "T19",
+      "done": true,
+      "note": "送信前（main=0.629）・変換後（0.554）・回答直前（0.529）の線形プローブを測定した。",
+      "evidence": "records/gate_H5.md"
+    },
+    {
+      "id": "T20",
+      "done": true,
+      "note": "eval_pairs 120対でH5.csvを集計し保留と記録した（main-control1=+0.005833, main-control2=-0.001667）。",
+      "evidence": "results/H5/paired_analysis_H5.json"
+    },
+    {
+      "id": "T21",
+      "done": true,
+      "note": "固定指示文で自由記述・指定項目文・定型規則文を質問非開示のまま生成した。",
+      "evidence": "results/L5/messages.jsonl"
+    },
+    {
+      "id": "T22",
+      "done": true,
+      "note": "上限32/128/512/2048と全文・規則文を設定し計測した。",
+      "evidence": "results/L5/l5_summary.json"
+    },
+    {
+      "id": "T23",
+      "done": true,
+      "note": "実送信長・上限到達率・受信側切り捨て0件を記録した。",
+      "evidence": "results/L5/trials.jsonl"
+    },
+    {
+      "id": "T24",
+      "done": true,
+      "note": "16地図で先頭切り詰め対再生成を比較した（batch_size差による不一致を明記）。",
+      "evidence": "records/gate_L5.md"
+    },
+    {
+      "id": "T25",
+      "done": true,
+      "note": "165バイト同士でトークン数が一致した対は0/120であり未成立と記録した。",
+      "evidence": "records/gate_L5.md"
+    },
+    {
+      "id": "T26",
+      "done": true,
+      "note": "規則文の独立復元率1.000000に対し受信モデルB追加質問0.516667を記録した。",
+      "evidence": "records/gate_L5.md"
+    },
+    {
+      "id": "T27",
+      "done": true,
+      "note": "欠落事実追記（0.771/0.733）と等バイト無関連追記（0.500/0.488）を比較した。",
+      "evidence": "records/gate_L5.md"
+    },
+    {
+      "id": "T28",
+      "done": true,
+      "note": "120対でL5.csvと修正後再採点L5_rescored.csvを集計し保留と記録した（自動抽出器採用を明記）。",
+      "evidence": "results/L5/paired_analysis_L5.json"
+    },
+    {
+      "id": "T29",
+      "done": true,
+      "note": "A(s,f)・B(g)分離の双方向課題を3,328親事例生成し逆写像検算を通した。",
+      "evidence": "results/H6/data/manifest.json"
+    },
+    {
+      "id": "T30",
+      "done": true,
+      "note": "通信終了後のみ質問提示する隔離と非混入検査29,952回を通した。",
+      "evidence": "results/H6/data/manifest.json"
+    },
+    {
+      "id": "T31",
+      "done": true,
+      "note": "m1->m2->m3を.detach()なしで端から端微分可能に接続し全3初期値で非ゼロ勾配を確認した。",
+      "evidence": "records/gate_H6.md"
+    },
+    {
+      "id": "T32",
+      "done": true,
+      "note": "一方向48ベクトル対照と計算回数揃え一方向を実装した（後者は出力破棄によりcontrol1同値の注記あり）。",
+      "evidence": "records/gate_H6.md"
+    },
+    {
+      "id": "T33",
+      "done": true,
+      "note": "事前返信（control2=0.492188）とゼロ返信（0.484375）を比較した。",
+      "evidence": "results/H6/h6_summary.json"
+    },
+    {
+      "id": "T34",
+      "done": true,
+      "note": "別事例返信交換の再計算と固定m3漏洩検査（最大差0.0）を実施した。",
+      "evidence": "records/gate_H6.md"
+    },
+    {
+      "id": "T35",
+      "done": true,
+      "note": "総量48ベクトル主比較と1送信16ベクトル一方向補助比較を分離記録した。",
+      "evidence": "results/H6/h6_summary.json"
+    },
+    {
+      "id": "T36",
+      "done": true,
+      "note": "eval_h6 128親事例でH6.csvを集計し保留と記録した（残384件・eval_l6未使用保護）。",
+      "evidence": "results/H6/paired_analysis_H6.json"
+    },
+    {
+      "id": "T37",
+      "done": true,
+      "note": "同一情報分離・質問後提示で自然文3送信を実行した。",
+      "evidence": "results/L6/messages.jsonl"
+    },
+    {
+      "id": "T38",
+      "done": true,
+      "note": "10/10/12〜682/682/684の非繰越配分上限と実送信長・バイト数を記録した。",
+      "evidence": "records/gate_L6.md"
+    },
+    {
+      "id": "T39",
+      "done": true,
+      "note": "自然文・内部表現それぞれの一方向と双方向を同一128親事例で計測した。",
+      "evidence": "results/L6/L6.csv"
+    },
+    {
+      "id": "T40",
+      "done": true,
+      "note": "返信のみ自然文（0.476562）と返信のみ内部表現（0.507812）の混合ゼロショットを計測した。",
+      "evidence": "records/gate_L6.md"
+    },
+    {
+      "id": "T41",
+      "done": true,
+      "note": "段階的オラクル補完（m1/m1_m2/m1_m2_m3）を実施した。",
+      "evidence": "records/gate_L6.md"
+    },
+    {
+      "id": "T42",
+      "done": true,
+      "note": "媒体別の改善幅差interaction=+0.009115[-0.026042,+0.044271]を算出した。",
+      "evidence": "results/L6/paired_analysis_L6.json"
+    },
+    {
+      "id": "T43",
+      "done": true,
+      "note": "送信バイト数・計算量の範囲が非重複のため等量比較は未評価と記録した。",
+      "evidence": "records/gate_L6.md"
+    },
+    {
+      "id": "T44",
+      "done": true,
+      "note": "L6.csvと修正後再採点L6_rescored.csvで保留と記録し未保存範囲を明記した。",
+      "evidence": "results/L6/l6_rescored_summary.json"
+    },
+    {
+      "id": "T45",
+      "done": true,
+      "note": "探索的パイプライン検証として新規exp_eval（128親地図）上で実施した。G1未達のため公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T46",
+      "done": true,
+      "note": "探索的パイプライン検証として新規exp_eval（128親地図）上で実施した。G1未達のため公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T47",
+      "done": true,
+      "note": "探索的パイプライン検証として新規exp_eval（128親地図）上で実施した。G1未達のため公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T48",
+      "done": true,
+      "note": "探索的パイプライン検証として新規exp_eval（128親地図）上で実施した。G1未達のため公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T49",
+      "done": true,
+      "note": "探索的パイプライン検証として実施した。最小対反例生成は未実施であり、exp_eval上の反例抽出・反対予測記号交換介入・道路表示順入替を実施した。公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T50",
+      "done": true,
+      "note": "探索的パイプライン検証として新規exp_eval（128親地図）上で実施した。G1未達のため公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T51",
+      "done": true,
+      "note": "探索的パイプライン検証として新規exp_eval（128親地図）上で実施した。G1未達のため公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T52",
+      "done": true,
+      "note": "探索的パイプライン検証として新規exp_eval（128親地図）上で実施した。G1未達のため公式判定は未評価である。",
+      "evidence": "results/G2/exploratory/g2_summary.json"
+    },
+    {
+      "id": "T53",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T54",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T55",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T56",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T57",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T58",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T59",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T60",
+      "done": true,
+      "note": "探索的パイプライン検証として<SIG_0>〜<SIG_7>・untie分離・既存256問・再読込一致を検査した。公式判定は未評価である。",
+      "evidence": "results/G3/exploratory/g3_summary.json"
+    },
+    {
+      "id": "T61",
+      "done": true,
+      "note": "探索的パイプライン検証として実モデル介入32環境・SHA-256予測ロック・768件採点を完了した。公式判定は未評価である。",
+      "evidence": "results/G4/exploratory/g4_real_summary.json"
+    },
+    {
+      "id": "T62",
+      "done": true,
+      "note": "探索的パイプライン検証として実モデル介入32環境・SHA-256予測ロック・768件採点を完了した。公式判定は未評価である。",
+      "evidence": "results/G4/exploratory/g4_real_summary.json"
+    },
+    {
+      "id": "T63",
+      "done": true,
+      "note": "探索的パイプライン検証として実モデル介入32環境・SHA-256予測ロック・768件採点を完了した。公式判定は未評価である。",
+      "evidence": "results/G4/exploratory/g4_real_summary.json"
+    },
+    {
+      "id": "T64",
+      "done": true,
+      "note": "探索的パイプライン検証として実モデル介入32環境・SHA-256予測ロック・768件採点を完了した。公式判定は未評価である。",
+      "evidence": "results/G4/exploratory/g4_real_summary.json"
+    },
+    {
+      "id": "T65",
+      "done": true,
+      "note": "探索的パイプライン検証として実モデル介入32環境・SHA-256予測ロック・768件採点を完了した。公式判定は未評価である。",
+      "evidence": "results/G4/exploratory/g4_real_summary.json"
+    },
+    {
+      "id": "T66",
+      "done": true,
+      "note": "探索的パイプライン検証として実モデル介入32環境・SHA-256予測ロック・768件採点を完了した。公式判定は未評価である。",
+      "evidence": "results/G4/exploratory/g4_real_summary.json"
+    },
+    {
+      "id": "T67",
+      "done": true,
+      "note": "探索的パイプライン検証としてM群・D群・Q群を実測した。公式判定は未評価である。",
+      "evidence": "results/G5/exploratory/g5_summary.json"
+    },
+    {
+      "id": "T68",
+      "done": true,
+      "note": "探索的パイプライン検証として日本語・Qwen2モデル・3課題群（M/D/Q）で測定した。他言語および他系列モデルは未実施である。公式判定は未評価である。",
+      "evidence": "results/G5/exploratory/g5_summary.json"
+    },
+    {
+      "id": "T69",
+      "done": true,
+      "note": "探索的パイプライン検証として同系列別サイズ（QWEN_15B -> QWEN_05B）の移転を実測した。別系列モデルは未実施である。公式判定は未評価である。",
+      "evidence": "results/G5/exploratory/g5_summary.json"
+    },
+    {
+      "id": "T70",
+      "done": true,
+      "note": "探索的パイプライン検証としてM群・D群・Q群を実測した。公式判定は未評価である。",
+      "evidence": "results/G5/exploratory/g5_summary.json"
+    },
+    {
+      "id": "T71",
+      "done": true,
+      "note": "探索的パイプライン検証としてM群・D群・Q群を実測した。公式判定は未評価である。",
+      "evidence": "results/G5/exploratory/g5_summary.json"
+    },
+    {
+      "id": "T72",
+      "done": true,
+      "note": "探索的パイプライン検証としてM群・D群・Q群を実測した。公式判定は未評価である。",
+      "evidence": "results/G5/exploratory/g5_summary.json"
+    },
+    {
+      "id": "T73",
+      "done": true,
+      "note": "探索的パイプライン検証としてM群・D群・Q群を実測した。公式判定は未評価である。",
+      "evidence": "results/G5/exploratory/g5_summary.json"
+    },
+    {
+      "id": "T74",
+      "done": true,
+      "note": "概念カードC-001で既存概念（単一障害点／共通依存先）との対応・反例・限界を記録した（独立評価者2名の検討は未実施）。公式判定は未評価である。",
+      "evidence": "records/concept_cards/C-001.md"
+    },
+    {
+      "id": "T75",
+      "done": true,
+      "note": "等文字数（756文字）・等例数（4例）の教材P/Q草稿と個人情報分離仕様を作成した（G5未評価のため最終確定前）。",
+      "evidence": "results/G6/materials_draft.json"
+    },
+    {
+      "id": "T76",
+      "done": true,
+      "note": "同意・割付・採点・欠測仕様を点検し、模擬データ2シナリオで集計処理のみ検査した（実参加者評価には含めない）。",
+      "evidence": "results/G6/simulated_analysis_null_effect.json"
+    },
+    {
+      "id": "T77",
+      "done": false,
+      "note": "実参加者試験は未実施である（開始条件であるG5達成・所属先手続き確認・同意取得が未完了）。",
+      "evidence": "records/gate_G6.md"
+    },
+    {
+      "id": "T78",
+      "done": false,
+      "note": "実参加者試験は未実施である（開始条件であるG5達成・所属先手続き確認・同意取得が未完了）。",
+      "evidence": "records/gate_G6.md"
+    },
+    {
+      "id": "T79",
+      "done": false,
+      "note": "実参加者試験は未実施である（開始条件であるG5達成・所属先手続き確認・同意取得が未完了）。",
+      "evidence": "records/gate_G6.md"
+    },
+    {
+      "id": "T80",
+      "done": false,
+      "note": "実参加者試験は未実施である（開始条件であるG5達成・所属先手続き確認・同意取得が未完了）。",
+      "evidence": "records/gate_G6.md"
+    }
+  ],
+  "gates": [
+    {
+      "id": "G0",
+      "status": "達成",
+      "who": "foundation",
+      "note": "T01バイト一致（最大差0.0）、全32組トークン条件・BF16/FP32対照誤差0.0、順方向QWEN_05B 28/32・QWEN_15B 26/32で達成条件を満たした。",
+      "evidence": "records/gate_G0.md"
+    },
+    {
+      "id": "G1",
+      "status": "未達",
+      "who": "foundation",
+      "note": "公式判定根拠はG1_v1 eval実測（RAW=0.499023、構造重複192/512件あり）。G1_v2は構造分離済みだが事後運用上限440秒・devハードゲート未充足でeval_v2未実行（未評価・予備保護）。",
+      "evidence": "records/gate_G1.md"
+    },
+    {
+      "id": "H5",
+      "status": "保留",
+      "who": "study5",
+      "note": "eval_pairs 120対でmain-control1=+0.005833[-0.010000,+0.020833]、main-control2=-0.001667[-0.020000,+0.015833]。FULL開始検査未通過を含め保留。",
+      "evidence": "records/gate_H5.md"
+    },
+    {
+      "id": "L5",
+      "status": "保留",
+      "who": "study5",
+      "note": "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・修正再採点（L5_rescored.csv）とも保留。",
+      "evidence": "records/gate_L5.md"
+    },
+    {
+      "id": "H6",
+      "status": "保留",
+      "who": "study6",
+      "note": "eval_h6 128親事例でmain-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。勾配非切断・m3固定漏洩0.0確認済み。",
+      "evidence": "records/gate_H6.md"
+    },
+    {
+      "id": "L6",
+      "status": "保留",
+      "who": "study6",
+      "note": "short_deficit・long_improves未充足（interaction=+0.009115[-0.026042,+0.044271]）。主集計・修正再採点（L6_rescored.csv）とも保留。",
+      "evidence": "records/gate_L6.md"
+    },
+    {
+      "id": "G2",
+      "status": "未評価",
+      "who": "extensions",
+      "note": "公式判定: 未評価（G1未達のため）。別データexp_eval 128親地図での探索検証のみ実施: SEND_k8 acc=0.571615, agree_raw=0.733073。",
+      "evidence": "records/gate_G2.md"
+    },
+    {
+      "id": "G3",
+      "status": "未評価",
+      "who": "extensions",
+      "note": "公式判定: 未評価（G1未達のため）。探索検証のみ実施: TOKEN acc=0.513021, embed_existing_diff=0.0, lm_head_diff=0.0, gen256_drop=0.0。",
+      "evidence": "records/gate_G3.md"
+    },
+    {
+      "id": "G4",
+      "status": "未評価",
+      "who": "extensions",
+      "note": "公式判定: 未評価（G1未達のため）。実モデル介入32環境の探索検証のみ実施: ai_c=0.381510416667, fixed=0.3984375, random=0.38671875。",
+      "evidence": "records/gate_G4.md"
+    },
+    {
+      "id": "G5",
+      "status": "未評価",
+      "who": "extensions",
+      "note": "公式判定: 未評価（G1未達・G3未評価のため）。探索検証のみ実施: M_fewshot_8=0.580729, D_lex_TOKEN=0.527344, Q_TOKEN=0.529297。",
+      "evidence": "records/gate_G5.md"
+    },
+    {
+      "id": "G6",
+      "status": "未評価",
+      "who": "extensions",
+      "note": "実参加者不在・G5未評価・所属先手続き未完了のため未評価。教材P/Q草稿と模擬データ集計動作検査のみ完了。",
+      "evidence": "records/gate_G6.md"
+    }
+  ]
+}

@@ -1,0 +1,157 @@
+{
+  "env": {
+    "recorded_at": "2026-12-27T17:58:32.283344+00:00",
+    "python": "3.13.12 (tags/v3.13.12:1cbe481, Feb  3 2026, 18:22:25) [MSC v.1944 64 bit (AMD64)]",
+    "platform": "Windows-11-10.0.26300-SP0",
+    "torch": "2.11.0+cu128",
+    "transformers": "5.24.1",
+    "safetensors": "0.8.0",
+    "numpy": "2.5.4",
+    "cuda_available": true,
+    "cuda_version": "12.8",
+    "bf16_supported": true,
+    "accelerate": "1.16.0",
+    "gpu_name": "NVIDIA GeForce RTX 5060 Ti",
+    "gpu_total_memory_mib": 16310.56,
+    "gpu_compute_capability": "12.0",
+    "gpu_multi_processor_count": 36
+  },
+  "models": {
+    "QWEN_05B": {
+      "meta": {
+        "model_key": "QWEN_05B",
+        "model_name": "Qwen2.5-0.5B-Instruct",
+        "model_path": "C:\\Users\\nyham\\.cache\\huggingface\\hub\\models--Qwen--Qwen2.5-0.5B-Instruct\\snapshots\\7ae557604adf67be50417f59c2c2f167def9a775",
+        "model_revision": "7ae557604adf67be50417f59c2c2f167def9a775",
+        "model_type": "qwen2",
+        "num_hidden_layers": 24,
+        "hidden_size": 896,
+        "vocab_size": 151936,
+        "max_position_embeddings": 32768,
+        "config_tie_word_embeddings_original": true,
+        "config_tie_word_embeddings_loaded": true,
+        "device": "cuda",
+        "dtype": "bfloat16"
+      },
+      "load_s": 15.96,
+      "hidden_size": 896,
+      "num_layers": 24,
+      "layers_0based": [
+        5,
+        11,
+        17,
+        23
+      ],
+      "slot_token": {
+        "id": 9274,
+        "text": "・"
+      },
+      "button_token_ids": {
+        "A": 32,
+        "B": 33
+      },
+      "target_embed_rms": 0.01525,
+      "oracle_dev_chat": {
+        "n_parents": 32,
+        "total_questions": 64,
+        "correct": 36,
+        "accuracy": 0.5625,
+        "pred_button_a_rate": 0.5,
+        "use_chat": true
+      },
+      "oracle_dev_plain": {
+        "n_parents": 32,
+        "total_questions": 64,
+        "correct": 32,
+        "accuracy": 0.5,
+        "pred_button_a_rate": 0.65625,
+        "use_chat": false
+      },
+      "chosen_use_chat": true,
+      "duplex_sec_per_parent_bs2": 0.2692,
+      "duplex_peak_vram_mib_bs2": 3543.54,
+      "grad_flow_check": {
+        "step1": {
+          "adapter1": 8.019457,
+          "adapter2": 3.170549,
+          "adapter3": 6.414657,
+          "loss": 1.386322
+        },
+        "step2": {
+          "adapter1": 6.126536,
+          "adapter2": 5.062342,
+          "adapter3": 5.129783,
+          "loss": 1.030678
+        }
+      }
+    },
+    "QWEN_15B": {
+      "meta": {
+        "model_key": "QWEN_15B",
+        "model_name": "Qwen2.5-1.5B-Instruct",
+        "model_path": "C:\\Users\\nyham\\.cache\\huggingface\\hub\\models--Qwen--Qwen2.5-1.5B-Instruct\\snapshots\\989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+        "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+        "model_type": "qwen2",
+        "num_hidden_layers": 28,
+        "hidden_size": 1536,
+        "vocab_size": 151936,
+        "max_position_embeddings": 32768,
+        "config_tie_word_embeddings_original": true,
+        "config_tie_word_embeddings_loaded": true,
+        "device": "cuda",
+        "dtype": "bfloat16"
+      },
+      "load_s": 15.33,
+      "hidden_size": 1536,
+      "num_layers": 28,
+      "layers_0based": [
+        6,
+        13,
+        20,
+        27
+      ],
+      "slot_token": {
+        "id": 9274,
+        "text": "・"
+      },
+      "button_token_ids": {
+        "A": 32,
+        "B": 33
+      },
+      "target_embed_rms": 0.02609,
+      "oracle_dev_chat": {
+        "n_parents": 32,
+        "total_questions": 64,
+        "correct": 32,
+        "accuracy": 0.5,
+        "pred_button_a_rate": 0.65625,
+        "use_chat": true
+      },
+      "oracle_dev_plain": {
+        "n_parents": 32,
+        "total_questions": 64,
+        "correct": 32,
+        "accuracy": 0.5,
+        "pred_button_a_rate": 0.65625,
+        "use_chat": false
+      },
+      "chosen_use_chat": true,
+      "duplex_sec_per_parent_bs2": 0.2854,
+      "duplex_peak_vram_mib_bs2": 7963.22,
+      "grad_flow_check": {
+        "step1": {
+          "adapter1": 12.081101,
+          "adapter2": 1.262639,
+          "adapter3": 3.073353,
+          "loss": 0.840179
+        },
+        "step2": {
+          "adapter1": 3.120049,
+          "adapter2": 0.402564,
+          "adapter3": 1.668607,
+          "loss": 0.752924
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,47 @@
+{
+  "prereg_version": "1.0",
+  "prereg_md_path": "records/preregistration_H5_L5.md",
+  "prereg_md_sha256": "cdee50068ca797a78dd135bca0fa31b9646758484b7da024286173ea428e5f87",
+  "split_version": "h5_l5_v1",
+  "dataset_seed": 2026122705,
+  "model_key": "QWEN_15B",
+  "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+  "four_layers": [
+    6,
+    13,
+    20,
+    27
+  ],
+  "chosen_single_layer": 13,
+  "adapter_arch": "bn64_rms",
+  "adapter_param_count": 198209,
+  "n_train_per_seed": 128,
+  "standardization_train_maps": 2048,
+  "eval_pairs_per_stratum": 10,
+  "eval_pairs_total": 120,
+  "lr": 0.003,
+  "weight_decay": 0.01,
+  "epochs": 2,
+  "patience": 2,
+  "worlds_per_step": 16,
+  "micro_worlds": 4,
+  "seeds": [
+    101,
+    202,
+    303,
+    404,
+    505
+  ],
+  "aux_seeds": [
+    101,
+    202,
+    303
+  ],
+  "l5_long_limit": 2048,
+  "l5_specified_long_limit": 512,
+  "l5_gen_batch_size": 24,
+  "l5_t24_regen_maps": 16,
+  "reviewer_mode": "automated_extractors_not_human",
+  "full_dev_gate_passed": false,
+  "primary_interpretation_status": "hold_due_to_full_dev_ci"
+}

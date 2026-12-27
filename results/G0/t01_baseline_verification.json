@@ -1,0 +1,69 @@
+{
+  "task": "T01",
+  "recorded_at": "2026-12-27T14:53:10.918639+00:00",
+  "python": "3.13.12 (tags/v3.13.12:1cbe481, Feb  3 2026, 18:22:25) [MSC v.1944 64 bit (AMD64)]",
+  "elapsed_ms": 11393.49,
+  "all_exact_within_1e12": true,
+  "all_byte_exact": true,
+  "max_abs_float_diff": 0.0,
+  "files": {
+    "runs.csv": {
+      "rows": 25,
+      "expected_rows": 25,
+      "byte_exact": true,
+      "row_count_match": true,
+      "columns_match": true,
+      "mismatches_gt_1e12": 0,
+      "max_abs_float_diff": 0.0
+    },
+    "splits.csv": {
+      "rows": 5,
+      "expected_rows": 5,
+      "byte_exact": true,
+      "row_count_match": true,
+      "columns_match": true,
+      "mismatches_gt_1e12": 0,
+      "max_abs_float_diff": 0.0
+    },
+    "layouts.csv": {
+      "rows": 5,
+      "expected_rows": 5,
+      "byte_exact": true,
+      "row_count_match": true,
+      "columns_match": true,
+      "mismatches_gt_1e12": 0,
+      "max_abs_float_diff": 0.0
+    }
+  },
+  "recomputed_summary_means_pct": {
+    "raw": 82.2917,
+    "null": 50.0,
+    "shuffle": 50.0,
+    "w8": 66.75,
+    "f8": 81.5417,
+    "s8": 81.2917,
+    "match_w8": 71.375,
+    "match_f8": 97.0833,
+    "match_s8": 89.0833
+  },
+  "expected_test_package_pct": {
+    "raw": 82.29,
+    "s8": 81.29,
+    "match_s8": 89.08,
+    "match_f8": 97.08
+  },
+  "stdout_tail": [
+    "match_f8 Mean 97.083, range 95.625 to 98.125, sample SD 0.966",
+    "lost_f8 Mean 1.833, range 0.833 to 2.917, sample SD 0.771",
+    "gained_f8 Mean 1.083, range 0.417 to 1.458, sample SD 0.427",
+    "s8 Mean 81.292, range 78.750 to 85.833, sample SD 2.903",
+    "match_s8 Mean 89.083, range 87.083 to 91.875, sample SD 1.759",
+    "lost_s8 Mean 5.958, range 3.125 to 8.125, sample SD 1.935",
+    "gained_s8 Mean 4.958, range 4.375 to 5.833, sample SD 0.539",
+    "s8 raw split means [-3.333  1.875  0.833 -2.083 -2.292] all -1.000",
+    "f8 raw split means [-0.417  0.208 -0.417 -1.667 -1.458] all -0.750",
+    "s8 w8 split means [ 9.583 18.125 14.167 12.5   18.333] all 14.542",
+    "match_s8 match_w8 split means [15.    21.042 20.    14.583 17.917] all 17.708",
+    "match_f8 match_s8 split means [9.583 6.25  8.333 9.167 6.667] all 8.000"
+  ]
+}

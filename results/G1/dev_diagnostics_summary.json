@@ -1,0 +1,77 @@
+{
+  "note": "Dev-only diagnostic logs (eval split untouched). Exact measured stdout from task-108, task-122, task-158, task-170, task-189.",
+  "task_108_prompt_format_diag_dev64": {
+    "QWEN_05B": {
+      "TXT_RULE_chat_hint_01": {"acc": 0.4896, "p1_rate": 1.000, "auroc_btn": 0.4908, "auroc_yes": 0.4871},
+      "TXT_RULE_chat_hint_AB": {"acc": 0.4974, "p1_rate": 0.414, "auroc_btn": 0.4906, "auroc_yes": 0.5302},
+      "TXT_RULE_chat_yn": {"acc": 0.4896, "p1_rate": 1.000, "auroc_btn": 0.5237, "auroc_yes": 0.5015},
+      "FULL_chat_hint_01": {"acc": 0.4896, "p1_rate": 1.000, "auroc_btn": 0.4981, "auroc_yes": 0.4906},
+      "FULL_chat_hint_AB": {"acc": 0.4896, "p1_rate": 0.740, "auroc_btn": 0.4932, "auroc_yes": 0.4785},
+      "linear_probe_ntr512_neutral_slot_mean": 0.643,
+      "linear_probe_ntr512_map_state_mean": 0.612
+    },
+    "QWEN_15B": {
+      "TXT_RULE_chat_hint_01": {"acc": 0.5651, "p1_rate": 0.924, "auroc_btn": 0.5059, "auroc_yes": 0.5100},
+      "TXT_RULE_chat_hint_AB": {"acc": 0.5495, "p1_rate": 0.940, "auroc_btn": 0.6239, "auroc_yes": 0.5485},
+      "TXT_RULE_chat_yn": {"acc": 0.4896, "p1_rate": 1.000, "auroc_btn": 0.4935, "auroc_yes": 0.4895},
+      "FULL_chat_hint_01": {"acc": 0.4896, "p1_rate": 1.000, "auroc_btn": 0.4858, "auroc_yes": 0.4814},
+      "FULL_chat_hint_AB": {"acc": 0.4844, "p1_rate": 0.641, "auroc_btn": 0.4875, "auroc_yes": 0.4766},
+      "linear_probe_ntr512_neutral_slot_mean": 0.711,
+      "linear_probe_ntr512_map_state_mean": 0.685
+    }
+  },
+  "task_122_full_probe_and_4shot_dev": {
+    "QWEN_05B": {
+      "probe_ntr2048_none": {"北": 0.719, "中央": 0.664, "南": 0.684, "mean": 0.689},
+      "probe_ntr2048_neutral_slot": {"北": 0.668, "中央": 0.672, "南": 0.730, "mean": 0.690},
+      "probe_ntr2048_map_state": {"北": 0.680, "中央": 0.637, "南": 0.645, "mean": 0.654},
+      "TXT_RULE_4shot_chat_dev32": {"acc": 0.5312, "p1_rate": 0.479}
+    },
+    "QWEN_15B": {
+      "probe_ntr2048_none": {"北": 0.727, "中央": 0.727, "南": 0.738, "mean": 0.730},
+      "probe_ntr2048_neutral_slot": {"北": 0.785, "中央": 0.805, "南": 0.816, "mean": 0.802},
+      "probe_ntr2048_map_state": {"北": 0.762, "中央": 0.770, "南": 0.777, "mean": 0.770},
+      "TXT_RULE_4shot_chat_dev32": {"acc": 0.4062, "p1_rate": 0.312}
+    }
+  },
+  "task_170_oracle_and_small_lr_dev": {
+    "oracle_3bit_lr1e-3": [
+      {"epoch": 1, "gn0": 28.6589, "train_loss": 0.5854, "dev_loss": 0.3949, "dev_acc": 0.7604},
+      {"epoch": 2, "gn0": 1.0230, "train_loss": 0.3045, "dev_loss": 0.2206, "dev_acc": 0.8958}
+    ],
+    "oracle_3bit_lr5e-3": [
+      {"epoch": 1, "gn0": 30.9304, "train_loss": 0.5581, "dev_loss": 0.3489, "dev_acc": 0.8333},
+      {"epoch": 2, "gn0": 0.1908, "train_loss": 0.3050, "dev_loss": 0.1537, "dev_acc": 0.9375}
+    ],
+    "ln_lin_lr1e-4": [
+      {"epoch": 1, "gn0": 111.6039, "train_loss": 0.7026, "dev_loss": 0.6961, "dev_acc": 0.5013},
+      {"epoch": 2, "gn0": 0.6460, "train_loss": 0.6957, "dev_loss": 0.6932, "dev_acc": 0.4987}
+    ],
+    "ln_lin_lr3e-5": [
+      {"epoch": 1, "gn0": 111.6039, "train_loss": 0.7133, "dev_loss": 0.6965, "dev_acc": 0.4993},
+      {"epoch": 2, "gn0": 2.5183, "train_loss": 0.6966, "dev_loss": 0.6936, "dev_acc": 0.5013}
+    ],
+    "ln_bn64_lr3e-4": [
+      {"epoch": 1, "gn0": 33.9871, "train_loss": 0.7123, "dev_loss": 0.6961, "dev_acc": 0.5020},
+      {"epoch": 2, "gn0": 0.7113, "train_loss": 0.6958, "dev_loss": 0.6936, "dev_acc": 0.4961}
+    ]
+  },
+  "task_189_std_pca64_bottleneck_dev": {
+    "pca64_probe_by_area": {"北": 0.695, "中央": 0.629, "南": 0.664},
+    "pca64_mlp_lr3e-3_wd0.05": [
+      {"epoch": 1, "train_loss": 0.8408, "train_acc": 0.5052, "dev_loss": 0.7759, "dev_acc": 0.4993},
+      {"epoch": 2, "train_loss": 0.7546, "train_acc": 0.5007, "dev_loss": 0.8231, "dev_acc": 0.5247},
+      {"epoch": 3, "train_loss": 0.7624, "train_acc": 0.5058, "dev_loss": 0.8046, "dev_acc": 0.5065}
+    ],
+    "std_bn16_mlp_lr3e-3_wd0.05": [
+      {"epoch": 1, "train_loss": 0.9029, "train_acc": 0.4962, "dev_loss": 0.7465, "dev_acc": 0.5228},
+      {"epoch": 2, "train_loss": 0.7502, "train_acc": 0.4988, "dev_loss": 0.7411, "dev_acc": 0.5085},
+      {"epoch": 3, "train_loss": 0.7183, "train_acc": 0.5002, "dev_loss": 0.7074, "dev_acc": 0.4987}
+    ],
+    "pca64_ln_lin_lr3e-3_wd0.05": [
+      {"epoch": 1, "train_loss": 0.9947, "train_acc": 0.5036, "dev_loss": 0.9697, "dev_acc": 0.4922},
+      {"epoch": 2, "train_loss": 1.0099, "train_acc": 0.5019, "dev_loss": 1.0309, "dev_acc": 0.5195},
+      {"epoch": 3, "train_loss": 1.0126, "train_acc": 0.5000, "dev_loss": 0.9948, "dev_acc": 0.5098}
+    ]
+  }
+}

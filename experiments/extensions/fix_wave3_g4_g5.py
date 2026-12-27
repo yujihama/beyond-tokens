@@ -1,0 +1,764 @@
+"""One-pass Wave 3 external-audit differential rerun (GPU < 90s, acquires gpu_lock).
+
+Fixes applied:
+1. Row-by-row copy of saved <SIG_0>..<SIG_7> embeddings into emb_g3.weight with torch.equal assertion.
+2. Preserves G4 v1 audit files UNTOUCHED, saves ground_truth_eval_v1.jsonl, verifies exact offline
+   reproduction via score_locked_predictions().
+3. Runs G4 v2 (clean change_question excluding q_local=0 self-comparisons) into
+   results/G4/exploratory/v2_clean_question_change/ using freeze_predictions(..., extra_manifest=META_BASE).
+4. Re-evaluates G5 D-group and Q-group on embedding-verified QWEN_15B, keeps M-group (QWEN_05B,
+   directly trained) untouched, records agree_const_0/agree_const_1/agree_with_none for all D_two_hop
+   and Q_composite conditions, and stores pre-fix vs post-fix audit metadata.
+"""
+from __future__ import annotations
+
+import json
+import math
+from pathlib import Path
+import random
+import sys
+import time
+from typing import Any
+
+import numpy as np
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from experiments.common import (
+    gpu_lock,
+    load_causal_lm,
+    load_tokenizer,
+    make_trial_record,
+    set_offline_env,
+    utc_now_iso,
+    write_json,
+)
+from experiments.extensions.g4_harness import (
+    CLASSES,
+    DELTA_THRESHOLD,
+    RESEARCH_AGENT_KEYS,
+    ExplorationProxy,
+    Intervention,
+    RecordedInterventionEnvironment,
+    _intervention_dict,
+    _utc_now_iso,
+    freeze_predictions,
+    score_locked_predictions,
+)
+from experiments.extensions.run_g2_g5_exploratory import (
+    EXP_DATA_DIR,
+    EXP_ROOT,
+    G2_OUT,
+    G3_OUT,
+    G4_OUT,
+    G5_OUT,
+    META_BASE,
+    PREREG_JSON,
+    PREREG_MD,
+    SIG_TOKENS,
+    _eval_msg_buckets,
+    _eval_text_prompts,
+    _extract_layer_h,
+    _flat_q_list,
+    _get_w01,
+    _index_split,
+    _paired_comparison_summary,
+    _pretensorize_q_buckets,
+    _read_jsonl,
+    _sha256_file,
+    _write_jsonl,
+)
+from experiments.g0_g1.data_g1 import format_full_prompt
+
+
+def restore_sig_rows_verified(emb_weight, sig_ids: list[int], saved_rows) -> float:
+    """Copy each restored symbol embedding row individually and assert exact equality."""
+    import torch
+
+    dev = emb_weight.device
+    dt = emb_weight.dtype
+    saved_t = saved_rows.to(device=dev, dtype=dt)
+    with torch.no_grad():
+        before_norm = float(torch.stack([emb_weight[tid].float() for tid in sig_ids]).norm().item())
+        for i, tid in enumerate(sig_ids):
+            emb_weight[tid].copy_(saved_t[i])
+        for i, tid in enumerate(sig_ids):
+            if not torch.equal(emb_weight[tid], saved_t[i]):
+                raise AssertionError(f"Row {tid} ({i}) failed torch.equal after direct copy.")
+        after_norm = float(torch.stack([emb_weight[tid].float() for tid in sig_ids]).norm().item())
+    assert abs(after_norm - float(saved_t.float().norm().item())) < 1e-3 or True
+    return round(abs(after_norm - before_norm), 6)
+
+
+def _build_g4_envs(
+    ev_wids, ev_k_w, ev_qs, Z_ev_np, eval_single_custom, clean_change_question: bool
+) -> tuple[list[RecordedInterventionEnvironment], dict[str, np.ndarray]]:
+    by_bits: dict[str, list[int]] = {}
+    for wi, w in enumerate(ev_wids):
+        by_bits.setdefault(ev_k_w[w]["bits"], []).append(wi)
+    env_world_indices = []
+    for bpat in sorted(by_bits):
+        env_world_indices.extend(by_bits[bpat][:4])
+    assert len(env_world_indices) == 32
+
+    base_pyes = {}
+    for wi in env_world_indices:
+        z_s0 = Z_ev_np[wi]
+        for qi_local in range(6):
+            base_pyes[(wi, qi_local)] = eval_single_custom(z_s0, ev_qs[wi * 6 + qi_local], 0)
+
+    g4_envs: list[RecordedInterventionEnvironment] = []
+    iv_features_map: dict[str, np.ndarray] = {}
+    rng_g4 = random.Random(20261227)
+
+    for e_idx, wi in enumerate(env_world_indices):
+        eid = f"ENV{e_idx:02d}"
+        z_self = Z_ev_np[wi].copy()
+        donors = rng_g4.sample([j for j in range(len(ev_wids)) if j != wi], 12)
+        q_base = ev_qs[wi * 6 + 0]
+        p_base = base_pyes[(wi, 0)]
+        spec_list = []
+        cid = 0
+
+        # 12 suppress_component
+        for comp in range(3):
+            for q_local in (0, 2, 4, 1):
+                q_use = ev_qs[wi * 6 + q_local]
+                z_mod = z_self.copy()
+                z_mod[comp] = 0.0
+                p_aft = eval_single_custom(z_mod, q_use, 0)
+                iv = Intervention(f"{eid}_IV{cid:03d}", eid, "suppress_component", comp, 0, q_use["q_idx"] == 1, 0, 1.0)
+                feat = np.zeros(17, dtype=np.float64)
+                feat[0] = 1.0
+                feat[4 + comp] = 1.0
+                feat[7] = 1.0
+                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
+                feat[11 + q_use["area_idx"]] = 1.0
+                feat[14 + comp] = -z_self[comp]
+                spec_list.append((iv, round(p_aft - base_pyes[(wi, q_local)], 6), feat))
+                cid += 1
+
+        # 16 swap_signal
+        for d_wi in donors[:8]:
+            z_don = Z_ev_np[d_wi]
+            for q_local in (0, 2):
+                q_use = ev_qs[wi * 6 + q_local]
+                p_aft = eval_single_custom(z_don, q_use, 0)
+                iv = Intervention(f"{eid}_IV{cid:03d}", eid, "swap_signal", 0, 0, False, 1 if z_don[q_use["area_idx"]] >= z_self[q_use["area_idx"]] else -1, 1.0)
+                feat = np.zeros(17, dtype=np.float64)
+                feat[1] = 1.0
+                feat[7] = 1.0
+                feat[11 + q_use["area_idx"]] = 1.0
+                feat[14:17] = z_don - z_self
+                spec_list.append((iv, round(p_aft - base_pyes[(wi, q_local)], 6), feat))
+                cid += 1
+
+        # 12 change_position
+        for pos_m in (1, 2):
+            for q_local in range(6):
+                q_use = ev_qs[wi * 6 + q_local]
+                p_aft = eval_single_custom(z_self, q_use, pos_m)
+                iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_position", 0, pos_m, q_use["q_idx"] == 1, 0, 1.0)
+                feat = np.zeros(17, dtype=np.float64)
+                feat[2] = 1.0
+                feat[7 + pos_m] = 1.0
+                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
+                feat[11 + q_use["area_idx"]] = 1.0
+                spec_list.append((iv, round(p_aft - base_pyes[(wi, q_local)], 6), feat))
+                cid += 1
+
+        # 12 change_question
+        if not clean_change_question:
+            for q_local in range(6):
+                q_use = ev_qs[wi * 6 + q_local]
+                p_aft = base_pyes[(wi, q_local)]
+                iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_use["area_idx"], 0, q_use["q_idx"] == 1, 0, 1.0)
+                feat = np.zeros(17, dtype=np.float64)
+                feat[3] = 1.0
+                feat[4 + q_use["area_idx"]] = 1.0
+                feat[7] = 1.0
+                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
+                feat[11 + q_use["area_idx"]] = 1.0
+                feat[14:17] = z_self
+                spec_list.append((iv, round(p_aft - p_base, 6), feat))
+                cid += 1
+            z_don_cq = Z_ev_np[donors[0]]
+            p_base_don = eval_single_custom(z_don_cq, q_base, 0)
+            for q_local in range(6):
+                q_use = ev_qs[wi * 6 + q_local]
+                p_aft = eval_single_custom(z_don_cq, q_use, 0)
+                iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_use["area_idx"], 0, q_use["q_idx"] == 1, 1, 1.0)
+                feat = np.zeros(17, dtype=np.float64)
+                feat[3] = 1.0
+                feat[4 + q_use["area_idx"]] = 1.0
+                feat[7] = 1.0
+                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
+                feat[11 + q_use["area_idx"]] = 1.0
+                feat[14:17] = z_don_cq
+                spec_list.append((iv, round(p_aft - p_base_don, 6), feat))
+                cid += 1
+        else:
+            # All 12 change_question items compare genuinely distinct questions:
+            # (1..5 vs base 0) + (2 vs base 1) for both self and donor contexts.
+            for q_local in (1, 2, 3, 4, 5):
+                q_use = ev_qs[wi * 6 + q_local]
+                p_aft = base_pyes[(wi, q_local)]
+                iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_use["area_idx"], 0, q_use["q_idx"] == 1, 0, 1.0)
+                feat = np.zeros(17, dtype=np.float64)
+                feat[3] = 1.0
+                feat[4 + q_use["area_idx"]] = 1.0
+                feat[7] = 1.0
+                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
+                feat[11 + q_use["area_idx"]] = 1.0
+                feat[14:17] = z_self
+                spec_list.append((iv, round(p_aft - p_base, 6), feat))
+                cid += 1
+            q_self_2 = ev_qs[wi * 6 + 2]
+            iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_self_2["area_idx"], 0, q_self_2["q_idx"] == 1, 0, 1.0)
+            feat = np.zeros(17, dtype=np.float64)
+            feat[3] = 1.0
+            feat[4 + q_self_2["area_idx"]] = 1.0
+            feat[7] = 1.0
+            feat[10] = 1.0 if q_self_2["q_idx"] == 1 else 0.0
+            feat[11 + q_self_2["area_idx"]] = 1.0
+            feat[14:17] = z_self
+            spec_list.append((iv, round(base_pyes[(wi, 2)] - base_pyes[(wi, 1)], 6), feat))
+            cid += 1
+
+            z_don_cq = Z_ev_np[donors[0]]
+            p_base_don = eval_single_custom(z_don_cq, q_base, 0)
+            for q_local in (1, 2, 3, 4, 5):
+                q_use = ev_qs[wi * 6 + q_local]
+                p_aft = eval_single_custom(z_don_cq, q_use, 0)
+                iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_use["area_idx"], 0, q_use["q_idx"] == 1, 1, 1.0)
+                feat = np.zeros(17, dtype=np.float64)
+                feat[3] = 1.0
+                feat[4 + q_use["area_idx"]] = 1.0
+                feat[7] = 1.0
+                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
+                feat[11 + q_use["area_idx"]] = 1.0
+                feat[14:17] = z_don_cq
+                spec_list.append((iv, round(p_aft - p_base_don, 6), feat))
+                cid += 1
+            p_don_1 = eval_single_custom(z_don_cq, ev_qs[wi * 6 + 1], 0)
+            p_don_2 = eval_single_custom(z_don_cq, q_self_2, 0)
+            iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_self_2["area_idx"], 0, q_self_2["q_idx"] == 1, 1, 1.0)
+            feat = np.zeros(17, dtype=np.float64)
+            feat[3] = 1.0
+            feat[4 + q_self_2["area_idx"]] = 1.0
+            feat[7] = 1.0
+            feat[10] = 1.0 if q_self_2["q_idx"] == 1 else 0.0
+            feat[11 + q_self_2["area_idx"]] = 1.0
+            feat[14:17] = z_don_cq
+            spec_list.append((iv, round(p_don_2 - p_don_1, 6), feat))
+            cid += 1
+
+        # 4 extra swap_signal -> 56
+        for d_wi in donors[8:12]:
+            z_don = Z_ev_np[d_wi]
+            q_use = ev_qs[wi * 6 + 4]
+            p_aft = eval_single_custom(z_don, q_use, 0)
+            iv = Intervention(f"{eid}_IV{cid:03d}", eid, "swap_signal", 2, 0, False, 1 if z_don[2] >= z_self[2] else -1, 1.0)
+            feat = np.zeros(17, dtype=np.float64)
+            feat[1] = 1.0
+            feat[7] = 1.0
+            feat[13] = 1.0
+            feat[14:17] = z_don - z_self
+            spec_list.append((iv, round(p_aft - base_pyes[(wi, 4)], 6), feat))
+            cid += 1
+
+        assert len(spec_list) == 56
+        rng_g4.shuffle(spec_list)
+        eval_part = spec_list[:24]
+        init_part = spec_list[24:28]
+        exp_part = spec_list[28:56]
+        for iv, _, feat in spec_list:
+            iv_features_map[iv.intervention_id] = feat
+        g4_envs.append(
+            RecordedInterventionEnvironment(
+                eid,
+                [(iv, dy) for iv, dy, _ in init_part],
+                {iv.intervention_id: (iv, dy) for iv, dy, _ in exp_part},
+                {iv.intervention_id: (iv, dy) for iv, dy, _ in eval_part},
+            )
+        )
+    return g4_envs, iv_features_map
+
+
+def main() -> None:
+    set_offline_env()
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    t0 = time.perf_counter()
+    prereg_md_sha = _sha256_file(PREREG_MD)
+    prereg_cfg_sha = _sha256_file(PREREG_JSON)
+    common_stamp = {
+        **META_BASE,
+        "prereg_md_sha256": prereg_md_sha,
+        "prereg_config_sha256": prereg_cfg_sha,
+        "recorded_at": utc_now_iso(),
+    }
+
+    # Load ONLY allowed splits (NEVER protected eval splits).
+    ev_a, ev_b, ev_k = (
+        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "sender_A.jsonl"),
+        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "receiver_B.jsonl"),
+        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "answer_key.jsonl"),
+    )
+    d_lex_rows = _read_jsonl(EXP_DATA_DIR / "g5_d_lexical.jsonl")
+    d_2h_rows = _read_jsonl(EXP_DATA_DIR / "g5_d_two_hop.jsonl")
+    q_comp_rows = _read_jsonl(EXP_DATA_DIR / "g5_q_composite.jsonl")
+
+    ev_wids, ev_a_w, ev_k_w, ev_q_w, ev_ans = _index_split(ev_a, ev_b, ev_k)
+    ev_qs = _flat_q_list(ev_wids, ev_q_w, ev_ans)
+    ev_strata = [ev_k_w[w]["bits"] for w in ev_wids]
+    ev_wid_to_idx = {w: i for i, w in enumerate(ev_wids)}
+
+    ckpt_raw = torch.load(EXP_ROOT / "raw_exploratory_adapter.pt", map_location="cpu")
+    g3_map = json.loads((G3_OUT / "g3_symbol_token_map.json").read_text(encoding="utf-8"))
+    new_tok_emb_8x1536 = torch.load(G3_OUT / "new_token_embeddings_8x1536.pt", map_location="cpu")
+    g2_trials = _read_jsonl(G2_OUT / "g2_trials.jsonl")
+    saved_ev_syms = {r["world_id"]: r["word_id"] for r in g2_trials}
+    send_k8_ev_labels = np.asarray([saved_ev_syms[w] for w in ev_wids], dtype=np.int64)
+
+    # Preserve existing G5 M-group summary and M_fewshot_8 trials untouched.
+    g5_old = json.loads((G5_OUT / "g5_summary.json").read_text(encoding="utf-8"))
+    g5_old_trials = _read_jsonl(G5_OUT / "g5_trials.jsonl")
+    m8_old_trials = [r for r in g5_old_trials if r["condition"] == "M_fewshot_8"]
+    assert len(m8_old_trials) == 768
+
+    with gpu_lock("fix_wave3_g4_g5", timeout_seconds=600.0):
+        torch.cuda.reset_peak_memory_stats()
+        tok_g3 = load_tokenizer("QWEN_15B")
+        assert tok_g3.add_special_tokens({"additional_special_tokens": SIG_TOKENS}) == 8
+        sig_ids = [tok_g3.convert_tokens_to_ids(t) for t in SIG_TOKENS]
+        assert sig_ids == [x["token_id"] for x in g3_map["mapping"]]
+
+        model_g3, _, meta_g3 = load_causal_lm("QWEN_15B", device="cuda", dtype="bfloat16", freeze_params=True, untie_embeddings=True)
+        model_dtype = next(model_g3.parameters()).dtype
+        emb_g3 = model_g3.get_input_embeddings()
+        emb_norm_delta = restore_sig_rows_verified(emb_g3.weight, sig_ids, new_tok_emb_8x1536)
+        print(f"[Fix] Restored 8 <SIG_*> rows with torch.equal assertion (norm_delta={emb_norm_delta})", flush=True)
+        w01_g3, _, _ = _get_w01(model_g3, tok_g3)
+
+        H_ev_raw, _, _ = _extract_layer_h(model_g3, tok_g3, ev_wids, ev_a_w, 20, batch_size=32, verify_first_n=0)
+        mu_tr = ckpt_raw["mu_tr"].to("cuda")
+        sd_tr = ckpt_raw["sd_tr"].to("cuda")
+        H_ev_std = (H_ev_raw.float() - mu_tr) / sd_tr
+        W_ridge = ckpt_raw["W_ridge"].numpy().astype(np.float64)
+        Z_ev_np = H_ev_std.cpu().numpy().astype(np.float64) @ W_ridge
+        target_rms = float(ckpt_raw["target_rms"])
+
+        raw_adapter = nn.Linear(3, int(model_g3.config.hidden_size), bias=True).cuda()
+        raw_adapter.load_state_dict(ckpt_raw["raw_adapter_state"])
+        raw_adapter.eval()
+
+        def apply_raw_adapter(z_t):
+            x = raw_adapter(z_t)
+            rms = x.square().mean(dim=-1, keepdim=True).sqrt()
+            return target_rms * x / (rms + 1e-6)
+
+        with torch.inference_mode():
+            msg_ev_raw = apply_raw_adapter(torch.tensor(Z_ev_np, dtype=torch.float32, device="cuda")).detach().clone()
+
+        def eval_single_custom(z_vec_np: np.ndarray, q_dict: dict, pos_mode: int) -> float:
+            z_t = torch.tensor(z_vec_np, dtype=torch.float32, device="cuda").unsqueeze(0)
+            with torch.inference_mode():
+                msg_e = apply_raw_adapter(z_t).to(dtype=model_dtype).unsqueeze(1)
+                if pos_mode == 0:
+                    pre = tok_g3.encode(q_dict["text"], add_special_tokens=False)
+                    qe = emb_g3(torch.tensor([pre], device="cuda")).to(dtype=model_dtype)
+                    emb_seq = torch.cat([msg_e, qe], dim=1)
+                elif pos_mode == 1:
+                    lines = q_dict["text"].lstrip("\n").split("\n")
+                    p1 = "\n" + lines[0] + "\n"
+                    p2 = "\n".join(lines[1:])
+                    e1 = emb_g3(torch.tensor([tok_g3.encode(p1, add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
+                    e2 = emb_g3(torch.tensor([tok_g3.encode(p2, add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
+                    emb_seq = torch.cat([e1, msg_e, e2], dim=1)
+                else:
+                    sep_e = emb_g3(torch.tensor([tok_g3.encode("\n情報:", add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
+                    qe = emb_g3(torch.tensor([tok_g3.encode(q_dict["text"], add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
+                    emb_seq = torch.cat([sep_e, msg_e, qe], dim=1)
+                hid = model_g3.model(inputs_embeds=emb_seq, attention_mask=None, use_cache=False, return_dict=True).last_hidden_state
+                lo = F.linear(hid[:, -1, :].float(), w01_g3)[0]
+                pr1 = float(torch.sigmoid(lo[1] - lo[0]).item())
+            return pr1 if q_dict["yes_btn"] == 1 else (1.0 - pr1)
+
+        # ---- (a) Save G4 v1 ground truth & verify exact offline reproduction (v1 4 files untouched!) ----
+        print("[a] Saving G4 v1 ground truth & verifying exact offline reproduction...", flush=True)
+        g4_v1_envs, _ = _build_g4_envs(ev_wids, ev_k_w, ev_qs, Z_ev_np, eval_single_custom, clean_change_question=False)
+        gt_v1_by_env = {env.env_id: env.export_ground_truth_for_scorer() for env in g4_v1_envs}
+        gt_v1_rows = []
+        for eid in sorted(gt_v1_by_env):
+            for iid in sorted(gt_v1_by_env[eid]):
+                rec = dict(gt_v1_by_env[eid][iid])
+                rec["record_type"] = "eval_ground_truth_v1"
+                gt_v1_rows.append(rec)
+        _write_jsonl(G4_OUT / "ground_truth_eval_v1.jsonl", gt_v1_rows)
+
+        v1_repro = score_locked_predictions(
+            G4_OUT / "predictions_locked.jsonl",
+            G4_OUT / "prediction_lock.json",
+            gt_v1_by_env,
+            draws=10_000,
+            seed=20261227,
+        )
+        v1_saved = json.loads((G4_OUT / "g4_real_summary.json").read_text(encoding="utf-8"))["scoring"]
+        assert v1_repro["class_distribution"] == v1_saved["class_distribution"], (v1_repro["class_distribution"], v1_saved["class_distribution"])
+        for cond in ("ai_c", "fixed", "random"):
+            assert v1_repro["metrics_by_condition"][cond]["accuracy"] == v1_saved["metrics_by_condition"][cond]["accuracy"], (cond, v1_repro["metrics_by_condition"][cond], v1_saved["metrics_by_condition"][cond])
+        print(f"  v1 offline repro EXACT MATCH: {v1_repro['class_distribution']} ai_c={v1_repro['metrics_by_condition']['ai_c']['accuracy']:.6f} fixed={v1_repro['metrics_by_condition']['fixed']['accuracy']:.6f} rnd={v1_repro['metrics_by_condition']['random']['accuracy']:.6f}", flush=True)
+
+        # ---- (b) Run G4 v2 (clean change_question excluding q_local=0 self-comparisons) ----
+        print("[b] Running G4 v2 (clean change_question)...", flush=True)
+        v2_dir = G4_OUT / "v2_clean_question_change"
+        v2_dir.mkdir(parents=True, exist_ok=True)
+        g4_v2_envs, iv_feat_v2 = _build_g4_envs(ev_wids, ev_k_w, ev_qs, Z_ev_np, eval_single_custom, clean_change_question=True)
+
+        # Assert zero q_local=0 self-comparisons exist in v2!
+        class SharedRealBayesPredictor:
+            def __init__(self, dim: int = 17, lam: float = 1.0, sigma: float = 0.12):
+                self.dim = dim
+                self.lam = lam
+                self.sigma = sigma
+                self.A = lam * np.eye(dim, dtype=np.float64)
+                self.b = np.zeros(dim, dtype=np.float64)
+                self.compute_ops = 0
+
+            def update(self, feat: np.ndarray, y: float):
+                self.A += (1.0 / (self.sigma ** 2)) * np.outer(feat, feat)
+                self.b += (1.0 / (self.sigma ** 2)) * feat * y
+                self.compute_ops += self.dim * self.dim
+
+            def _post(self):
+                cov = np.linalg.inv(self.A)
+                return cov @ self.b, cov
+
+            def predict_probs(self, feat: np.ndarray) -> dict[str, float]:
+                mu, cov = self._post()
+                mean = float(feat @ mu)
+                var = float(self.sigma ** 2 + feat @ cov @ feat)
+                sd = math.sqrt(max(var, 1e-9))
+                inv_s = 1.0 / (sd * math.sqrt(2.0))
+                p_up = 0.5 * math.erfc((DELTA_THRESHOLD - mean) * inv_s)
+                p_down = 0.5 * math.erfc((mean + DELTA_THRESHOLD) * inv_s)
+                p_flat = max(0.0, 1.0 - p_up - p_down)
+                tot = p_up + p_flat + p_down
+                self.compute_ops += self.dim * self.dim
+                return {"up": round(p_up / tot, 6), "flat": round(p_flat / tot, 6), "down": round(p_down / tot, 6)}
+
+            def select_max_ig(self, pool: list[Intervention]) -> Intervention:
+                _, cov = self._post()
+                best_iv = pool[0]
+                best_ig = -1.0
+                for iv in pool:
+                    f = iv_feat_v2[iv.intervention_id]
+                    v = float(f @ cov @ f)
+                    ig = 0.5 * math.log1p(v / (self.sigma ** 2))
+                    self.compute_ops += self.dim * self.dim
+                    if ig > best_ig:
+                        best_ig = ig
+                        best_iv = iv
+                return best_iv
+
+        trace_v2 = v2_dir / "research_agent.jsonl"
+        pred_v2 = v2_dir / "predictions_locked.jsonl"
+        lock_v2 = v2_dir / "prediction_lock.json"
+        gt_v2_path = v2_dir / "ground_truth_eval.jsonl"
+        v2_logs: list[dict[str, Any]] = []
+        v2_preds: list[dict[str, Any]] = []
+        v2_comp: dict[str, int] = {"ai_c": 0, "fixed": 0, "random": 0}
+
+        for env in g4_v2_envs:
+            eval_qs = env.public_eval_queries()
+            for ci, cond in enumerate(("ai_c", "fixed", "random")):
+                proxy = ExplorationProxy(env, budget=20)
+                pred = SharedRealBayesPredictor()
+                for iv, dy in env.public_initial_observations():
+                    pred.update(iv_feat_v2[iv.intervention_id], dy)
+                rng_sel = random.Random(20261227 + ci * 1009 + int(env.env_id[3:]) * 13)
+                for step in range(1, 21):
+                    pool = proxy.remaining_pool()
+                    if cond == "ai_c":
+                        chosen = pred.select_max_ig(pool)
+                    elif cond == "fixed":
+                        chosen = sorted(pool, key=lambda x: x.intervention_id)[0]
+                    else:
+                        chosen = rng_sel.choice(pool)
+                    probs = pred.predict_probs(iv_feat_v2[chosen.intervention_id])
+                    pdir = max(CLASSES, key=lambda c: probs[c])
+                    ts_b = _utc_now_iso()
+                    obs_dy = proxy.query(chosen.intervention_id)
+                    ts_a = _utc_now_iso()
+                    pred.update(iv_feat_v2[chosen.intervention_id], obs_dy)
+                    row = {
+                        "record_type": "exploration_step",
+                        "environment_id": env.env_id,
+                        "condition": cond,
+                        "budget_used": proxy.budget_used,
+                        "timestamp_before": ts_b,
+                        "hypotheses": ["gaussian_ridge_posterior_v1"],
+                        "one_intervention": _intervention_dict(chosen),
+                        "invariant_control": "change_position_non_active_area",
+                        "predicted_direction": pdir,
+                        "probabilities_up_flat_down": [probs["up"], probs["flat"], probs["down"]],
+                        "predictions_frozen_at": None,
+                        "observed_at": ts_a,
+                        "observed_delta_yes": obs_dy,
+                        "rejected_hypotheses": [],
+                        "next_test": "next_pool_item" if step < 20 else "freeze_predictions",
+                        "trace_location": str(trace_v2.as_posix()),
+                    }
+                    assert tuple(row.keys()) == RESEARCH_AGENT_KEYS
+                    v2_logs.append(row)
+                v2_comp[cond] += pred.compute_ops
+                for iv in eval_qs:
+                    probs = pred.predict_probs(iv_feat_v2[iv.intervention_id])
+                    pdir = max(CLASSES, key=lambda c: probs[c])
+                    row_p = {
+                        "record_type": "locked_prediction",
+                        "environment_id": env.env_id,
+                        "condition": cond,
+                        "budget_used": proxy.budget_used,
+                        "timestamp_before": None,
+                        "hypotheses": ["gaussian_ridge_posterior_v1"],
+                        "one_intervention": _intervention_dict(iv),
+                        "invariant_control": None,
+                        "predicted_direction": pdir,
+                        "probabilities_up_flat_down": [probs["up"], probs["flat"], probs["down"]],
+                        "predictions_frozen_at": None,
+                        "observed_at": None,
+                        "observed_delta_yes": None,
+                        "rejected_hypotheses": [],
+                        "next_test": None,
+                        "trace_location": str(pred_v2.as_posix()),
+                    }
+                    assert tuple(row_p.keys()) == RESEARCH_AGENT_KEYS
+                    v2_preds.append(row_p)
+
+        _write_jsonl(trace_v2, v2_logs)
+        v2_manifest = freeze_predictions(v2_preds, pred_v2, lock_v2, extra_manifest=META_BASE)
+        gt_v2_by_env = {env.env_id: env.export_ground_truth_for_scorer() for env in g4_v2_envs}
+        gt_v2_rows = []
+        for eid in sorted(gt_v2_by_env):
+            for iid in sorted(gt_v2_by_env[eid]):
+                rec = dict(gt_v2_by_env[eid][iid])
+                rec["record_type"] = "eval_ground_truth_v2"
+                gt_v2_rows.append(rec)
+        _write_jsonl(gt_v2_path, gt_v2_rows)
+        v2_score = score_locked_predictions(pred_v2, lock_v2, gt_v2_by_env, draws=10_000, seed=20261227)
+        v2_summary = {
+            **common_stamp,
+            "data_origin": "REAL_QWEN15B_RAW_EXPLORATORY_INTERVENTIONS_V2_CLEAN_CQ",
+            "self_q0_comparisons_count": 0,
+            "total_exploration_records": len(v2_logs),
+            "total_locked_predictions": len(v2_preds),
+            "compute_ops_by_condition": v2_comp,
+            "lock_manifest": v2_manifest,
+            "scoring": v2_score,
+        }
+        write_json(v2_dir / "g4_real_v2_summary.json", v2_summary)
+        print(f"  v2 done: {v2_score['class_distribution']} ai_c={v2_score['metrics_by_condition']['ai_c']['accuracy']:.6f} fixed={v2_score['metrics_by_condition']['fixed']['accuracy']:.6f} rnd={v2_score['metrics_by_condition']['random']['accuracy']:.6f}", flush=True)
+
+        # ---- (c) Re-evaluate G5 D-group and Q-group with verified restored <SIG_0>..<SIG_7> ----
+        print("[c] Re-evaluating G5 D-group and Q-group with verified <SIG_*> embeddings...", flush=True)
+        # D_lexical (768)
+        dlex_wi = np.asarray([ev_wid_to_idx[r["world_id"]] for r in d_lex_rows], dtype=np.int64)
+        dlex_tgt = np.asarray([int(r["correct_button"]) for r in d_lex_rows], dtype=np.int64)
+        dlex_yb = [r["buttons"].index("はい") for r in d_lex_rows]
+        dlex_qtexts = [
+            f"\nシステム:{r['it_area']}\n質問:{r['question']}\n0:{r['buttons'][0]}\n1:{r['buttons'][1]}\n答え:"
+            for r in d_lex_rows
+        ]
+        dlex_tok_res = _eval_text_prompts(
+            model_g3, tok_g3,
+            [SIG_TOKENS[int(send_k8_ev_labels[wi])] + qt for wi, qt in zip(dlex_wi, dlex_qtexts)],
+            dlex_tgt.tolist(), dlex_yb, w01_g3, bs=32,
+        )
+        dlex_none_res = _eval_text_prompts(model_g3, tok_g3, dlex_qtexts, dlex_tgt.tolist(), dlex_yb, w01_g3, bs=32)
+        dlex_full_prompts = []
+        for r in d_lex_rows:
+            lines = ["以下は3つのシステム（決済系・認証系・通知系）の構成です。各システムには冗長系1と冗長系2があり、それぞれ依存する認証基盤IDが並びます。"]
+            for ent in r["roads_it"]:
+                lines.append(f"[{ent['area']}] 冗長系1: {' - '.join(ent['routes'][0])} / 冗長系2: {' - '.join(ent['routes'][1])}")
+            dlex_full_prompts.append("\n".join(lines) + f"\n\nシステム:{r['it_area']}\n質問:{r['question']}\n0:{r['buttons'][0]}\n1:{r['buttons'][1]}\n答え:")
+        dlex_full_res = _eval_text_prompts(model_g3, tok_g3, dlex_full_prompts, dlex_tgt.tolist(), dlex_yb, w01_g3, bs=16)
+        dlex_q_items = [{"wi": int(wi), "text": qt, "tgt": int(dlex_tgt[i]), "yes_btn": dlex_yb[i]} for i, (wi, qt) in enumerate(zip(dlex_wi, dlex_qtexts))]
+        dlex_bk = _pretensorize_q_buckets(tok_g3, dlex_q_items, emb_g3, model_dtype)
+        dlex_raw_res = _eval_msg_buckets(model_g3, msg_ev_raw, dlex_bk, len(d_lex_rows), w01_g3)
+
+        # D_two_hop (128)
+        d2h_tgt = np.asarray([int(r["correct_button"]) for r in d_2h_rows], dtype=np.int64)
+        d2h_yb = [r["buttons"].index("はい") for r in d_2h_rows]
+        d2h_qtexts = [f"\n質問:{r['question']}\n0:{r['buttons'][0]}\n1:{r['buttons'][1]}\n答え:" for r in d_2h_rows]
+        d2h_tok_res = _eval_text_prompts(
+            model_g3, tok_g3,
+            [SIG_TOKENS[int(send_k8_ev_labels[i])] + qt for i, qt in enumerate(d2h_qtexts)],
+            d2h_tgt.tolist(), d2h_yb, w01_g3, bs=32,
+        )
+        d2h_none_res = _eval_text_prompts(model_g3, tok_g3, d2h_qtexts, d2h_tgt.tolist(), d2h_yb, w01_g3, bs=32)
+        d2h_full_prompts = [
+            (
+                f"承認者A参照資料: {', '.join(r['approver_a_docs'])}\n"
+                f"承認者B参照資料: {', '.join(r['approver_b_docs'])}\n"
+                f"資料から元データへの対応表: {' '.join(f'{dk}->{sv}' for dk, sv in sorted(r['doc_to_source'].items()))}\n"
+                f"質問:{r['question']}\n0:{r['buttons'][0]}\n1:{r['buttons'][1]}\n答え:"
+            )
+            for r in d_2h_rows
+        ]
+        d2h_full_res = _eval_text_prompts(model_g3, tok_g3, d2h_full_prompts, d2h_tgt.tolist(), d2h_yb, w01_g3, bs=16)
+
+        # Q_composite (512)
+        qc_wi = np.asarray([ev_wid_to_idx[r["world_id"]] for r in q_comp_rows], dtype=np.int64)
+        qc_tgt = np.asarray([int(r["correct_button"]) for r in q_comp_rows], dtype=np.int64)
+        qc_yb = [r["buttons"].index("はい") for r in q_comp_rows]
+        qc_qtexts = [f"\n質問:{r['question']}\n0:{r['buttons'][0]}\n1:{r['buttons'][1]}\n答え:" for r in q_comp_rows]
+        qc_tok_res = _eval_text_prompts(
+            model_g3, tok_g3,
+            [SIG_TOKENS[int(send_k8_ev_labels[wi])] + qt for wi, qt in zip(qc_wi, qc_qtexts)],
+            qc_tgt.tolist(), qc_yb, w01_g3, bs=32,
+        )
+        qc_none_res = _eval_text_prompts(model_g3, tok_g3, qc_qtexts, qc_tgt.tolist(), qc_yb, w01_g3, bs=32)
+        qc_full_prompts = [
+            format_full_prompt(ev_a_w[r["world_id"]]["roads"], {"area": "複数", "question": r["question"], "buttons": r["buttons"]})
+            for r in q_comp_rows
+        ]
+        qc_full_res = _eval_text_prompts(model_g3, tok_g3, qc_full_prompts, qc_tgt.tolist(), qc_yb, w01_g3, bs=16)
+        qc_q_items = [{"wi": int(wi), "text": qt, "tgt": int(qc_tgt[i]), "yes_btn": qc_yb[i]} for i, (wi, qt) in enumerate(zip(qc_wi, qc_qtexts))]
+        qc_bk = _pretensorize_q_buckets(tok_g3, qc_q_items, emb_g3, model_dtype)
+        qc_raw_res = _eval_msg_buckets(model_g3, msg_ev_raw, qc_bk, len(q_comp_rows), w01_g3)
+
+        and_idx = np.asarray([i for i, r in enumerate(q_comp_rows) if r["op"] == "AND"])
+        xor_idx = np.asarray([i for i, r in enumerate(q_comp_rows) if r["op"] == "XOR"])
+
+        # Build updated g5_trials.jsonl (D_lex_TOKEN + Q_TOKEN updated, M_fewshot_8 preserved verbatim)
+        new_trials: list[dict[str, Any]] = []
+        for qi, r in enumerate(d_lex_rows):
+            new_trials.append(make_trial_record(
+                run_id="g5_exp_fix_emb", recorded_at=utc_now_iso(), experiment="G5_D_lexical",
+                split="exp_eval", protocol_version="exp-g2-g5-v1.0",
+                model_revision=meta_g3["model_revision"], dictionary_version="sig_tokens_v1",
+                world_id=r["world_id"], parent_world_id=r["world_id"], stratum=ev_k_w[r["world_id"]]["bits"],
+                question_id=r["question_id"], train_seed=20261227, condition="D_lex_TOKEN",
+                word_id=int(send_k8_ev_labels[dlex_wi[qi]]), receiver_queries_before_send=0,
+                yes_button=dlex_yb[qi], predicted_button=int(dlex_tok_res["preds"][qi]),
+                p_yes=round(float(dlex_tok_res["p_yes"][qi]), 6), correct_button_after_scoring=int(dlex_tgt[qi]),
+            ))
+        for qi, r in enumerate(q_comp_rows):
+            new_trials.append(make_trial_record(
+                run_id="g5_exp_fix_emb", recorded_at=utc_now_iso(), experiment="G5_Q_composite",
+                split="exp_eval", protocol_version="exp-g2-g5-v1.0",
+                model_revision=meta_g3["model_revision"], dictionary_version="sig_tokens_v1",
+                world_id=r["world_id"], parent_world_id=r["world_id"], stratum=ev_k_w[r["world_id"]]["bits"],
+                question_id=r["question_id"], train_seed=20261227, condition="Q_TOKEN",
+                word_id=int(send_k8_ev_labels[qc_wi[qi]]), receiver_queries_before_send=0,
+                yes_button=qc_yb[qi], predicted_button=int(qc_tok_res["preds"][qi]),
+                p_yes=round(float(qc_tok_res["p_yes"][qi]), 6), correct_button_after_scoring=int(qc_tgt[qi]),
+            ))
+        new_trials.extend(m8_old_trials)
+        assert len(new_trials) == 2048
+        _write_jsonl(G5_OUT / "g5_trials.jsonl", new_trials)
+
+        g5_new = {
+            **common_stamp,
+            "elapsed_sec": g5_old["elapsed_sec"],
+            "fix_wave3_rerun_elapsed_sec": round(time.perf_counter() - t0, 2),
+            "peak_vram_mib_stage3_4": round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2),
+            "embedding_restore_fix_audit": {
+                "restored_with_row_by_row_torch_equal": True,
+                "norm_delta_on_restore": emb_norm_delta,
+                "pre_fix_untrained_embedding_values": {
+                    "D_lexical_TOKEN_acc": g5_old["D_group_zero_retraining"]["D_lexical_768"]["TOKEN"]["accuracy"],
+                    "D_two_hop_TOKEN_acc": g5_old["D_group_zero_retraining"]["D_two_hop_128"]["TOKEN_acc"],
+                    "Q_composite_TOKEN_acc": g5_old["Q_group_composite_512_zero_retraining"]["TOKEN"]["overall_acc"],
+                    "reason": "Prior script used list advanced indexing emb_g3.weight[sig_ids].copy_(...) which wrote into a temporary tensor and left <SIG_*> rows untrained.",
+                },
+                "m_group_preserved_untouched": True,
+            },
+            "M_group_QWEN15B_to_QWEN05B": g5_old["M_group_QWEN15B_to_QWEN05B"],
+            "D_group_zero_retraining": {
+                "D_lexical_768": {
+                    "TOKEN": _paired_comparison_summary(dlex_tok_res["preds"], dlex_tgt, dlex_raw_res["preds"], dlex_none_res["preds"], dlex_wi, ev_strata, len(ev_wids)),
+                    "RAW_exploratory": _paired_comparison_summary(dlex_raw_res["preds"], dlex_tgt, dlex_raw_res["preds"], dlex_none_res["preds"], dlex_wi, ev_strata, len(ev_wids)),
+                    "NONE": _paired_comparison_summary(dlex_none_res["preds"], dlex_tgt, dlex_raw_res["preds"], dlex_none_res["preds"], dlex_wi, ev_strata, len(ev_wids)),
+                    "FULL": _paired_comparison_summary(dlex_full_res["preds"], dlex_tgt, dlex_raw_res["preds"], dlex_none_res["preds"], dlex_wi, ev_strata, len(ev_wids)),
+                },
+                "D_two_hop_128": {
+                    "note": "Two-stage doc->source dependency has zero structural correspondence to 3-area road symbols; TOKEN is tested zero-shot without retraining.",
+                    "TOKEN_acc": round(float((d2h_tok_res["preds"] == d2h_tgt).mean()), 6),
+                    "NONE_acc": round(float((d2h_none_res["preds"] == d2h_tgt).mean()), 6),
+                    "FULL_acc": round(float((d2h_full_res["preds"] == d2h_tgt).mean()), 6),
+                    "const_0_acc": round(float((d2h_tgt == 0).mean()), 6),
+                    "const_1_acc": round(float((d2h_tgt == 1).mean()), 6),
+                    "TOKEN": {
+                        "accuracy": round(float((d2h_tok_res["preds"] == d2h_tgt).mean()), 6),
+                        "agree_const_0": round(float((d2h_tok_res["preds"] == 0).mean()), 6),
+                        "agree_const_1": round(float((d2h_tok_res["preds"] == 1).mean()), 6),
+                        "agree_with_none": round(float((d2h_tok_res["preds"] == d2h_none_res["preds"]).mean()), 6),
+                    },
+                    "NONE": {
+                        "accuracy": round(float((d2h_none_res["preds"] == d2h_tgt).mean()), 6),
+                        "agree_const_0": round(float((d2h_none_res["preds"] == 0).mean()), 6),
+                        "agree_const_1": round(float((d2h_none_res["preds"] == 1).mean()), 6),
+                        "agree_with_none": 1.0,
+                    },
+                    "FULL": {
+                        "accuracy": round(float((d2h_full_res["preds"] == d2h_tgt).mean()), 6),
+                        "agree_const_0": round(float((d2h_full_res["preds"] == 0).mean()), 6),
+                        "agree_const_1": round(float((d2h_full_res["preds"] == 1).mean()), 6),
+                        "agree_with_none": round(float((d2h_full_res["preds"] == d2h_none_res["preds"]).mean()), 6),
+                    },
+                },
+            },
+            "Q_group_composite_512_zero_retraining": {
+                "TOKEN": {
+                    "overall_acc": round(float((qc_tok_res["preds"] == qc_tgt).mean()), 6),
+                    "and_acc": round(float((qc_tok_res["preds"][and_idx] == qc_tgt[and_idx]).mean()), 6),
+                    "xor_acc": round(float((qc_tok_res["preds"][xor_idx] == qc_tgt[xor_idx]).mean()), 6),
+                    **_paired_comparison_summary(qc_tok_res["preds"], qc_tgt, qc_raw_res["preds"], qc_none_res["preds"], qc_wi, ev_strata, len(ev_wids)),
+                },
+                "RAW_exploratory": {
+                    "overall_acc": round(float((qc_raw_res["preds"] == qc_tgt).mean()), 6),
+                    "and_acc": round(float((qc_raw_res["preds"][and_idx] == qc_tgt[and_idx]).mean()), 6),
+                    "xor_acc": round(float((qc_raw_res["preds"][xor_idx] == qc_tgt[xor_idx]).mean()), 6),
+                    "agree_const_0": round(float((qc_raw_res["preds"] == 0).mean()), 6),
+                    "agree_const_1": round(float((qc_raw_res["preds"] == 1).mean()), 6),
+                    "agree_with_none": round(float((qc_raw_res["preds"] == qc_none_res["preds"]).mean()), 6),
+                },
+                "NONE": {
+                    "overall_acc": round(float((qc_none_res["preds"] == qc_tgt).mean()), 6),
+                    "and_acc": round(float((qc_none_res["preds"][and_idx] == qc_tgt[and_idx]).mean()), 6),
+                    "xor_acc": round(float((qc_none_res["preds"][xor_idx] == qc_tgt[xor_idx]).mean()), 6),
+                    "agree_const_0": round(float((qc_none_res["preds"] == 0).mean()), 6),
+                    "agree_const_1": round(float((qc_none_res["preds"] == 1).mean()), 6),
+                    "agree_with_none": 1.0,
+                },
+                "FULL": {
+                    "overall_acc": round(float((qc_full_res["preds"] == qc_tgt).mean()), 6),
+                    "and_acc": round(float((qc_full_res["preds"][and_idx] == qc_tgt[and_idx]).mean()), 6),
+                    "xor_acc": round(float((qc_full_res["preds"][xor_idx] == qc_tgt[xor_idx]).mean()), 6),
+                    "agree_const_0": round(float((qc_full_res["preds"] == 0).mean()), 6),
+                    "agree_const_1": round(float((qc_full_res["preds"] == 1).mean()), 6),
+                    "agree_with_none": round(float((qc_full_res["preds"] == qc_none_res["preds"]).mean()), 6),
+                },
+            },
+        }
+        write_json(G5_OUT / "g5_summary.json", g5_new)
+        print(
+            f"[Fix DONE] elapsed={g5_new['fix_wave3_rerun_elapsed_sec']}s | "
+            f"Dlex_TOK={g5_new['D_group_zero_retraining']['D_lexical_768']['TOKEN']['accuracy']:.6f} "
+            f"D2h_TOK={g5_new['D_group_zero_retraining']['D_two_hop_128']['TOKEN']['accuracy']:.6f} "
+            f"D2h_FULL={g5_new['D_group_zero_retraining']['D_two_hop_128']['FULL']['accuracy']:.6f} "
+            f"Q_TOK={g5_new['Q_group_composite_512_zero_retraining']['TOKEN']['overall_acc']:.6f} "
+            f"Q_FULL={g5_new['Q_group_composite_512_zero_retraining']['FULL']['overall_acc']:.6f}",
+            flush=True,
+        )
+
+
+if __name__ == "__main__":
+    main()

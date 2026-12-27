@@ -1,0 +1,44 @@
+{
+  "is_simulated": true,
+  "data_origin": "SIMULATED_ONLY_NOT_HUMAN_EVALUATION",
+  "gate_verdict_allowed": false,
+  "pipeline_status": "PIPELINE_CHECK_ONLY",
+  "enrolled_total": 32,
+  "enrolled_per_arm": {
+    "ai_classification": 16,
+    "control": 16
+  },
+  "completed_per_arm": {
+    "ai_classification": 15,
+    "control": 15
+  },
+  "missingness_counts": {
+    "ai_classification": {
+      "withdrawn": 1
+    },
+    "control": {
+      "missing_post": 1
+    }
+  },
+  "mean_gain": {
+    "ai_classification": 0.222222222222,
+    "control": 0.022222222222
+  },
+  "diff_ai_minus_control": {
+    "mean": 0.2,
+    "lower95": 0.172222222222,
+    "upper95": 0.227777777778
+  },
+  "bootstrap": {
+    "draws": 10000,
+    "seed": 20261227,
+    "method": "arm_stratified_percentile_linear"
+  },
+  "numeric_threshold_10pt_and_ci_gt_0": true,
+  "counterexamples": {
+    "ai_negative_gain_ids": [],
+    "control_high_gain_ge_20pt_ids": []
+  },
+  "human_gate_verdict": "未評価",
+  "scenario": "positive_effect_pipeline_test"
+}

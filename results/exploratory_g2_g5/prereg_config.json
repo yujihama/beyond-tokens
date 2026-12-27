@@ -1,0 +1,69 @@
+{
+  "schema_version": "exp-g2-g5-prereg-v1.0",
+  "recorded_at": "2026-12-28T07:05:00+00:00",
+  "official_gate_status": "未評価",
+  "gate_verdict_allowed": false,
+  "exploratory_pipeline_verification": true,
+  "protected_splits_never_read": [
+    "results/G1_v2/data/eval_v2",
+    "results/H5/data/eval_pairs",
+    "results/H6/data/eval_h6",
+    "results/H6/data/eval_l6"
+  ],
+  "seed_global": 20261227,
+  "exp_eval_seed": 20261503,
+  "exp_eval_worlds": 128,
+  "exp_eval_questions": 768,
+  "bootstrap_draws": 10000,
+  "bootstrap_seed": 20261227,
+  "sender_model": "QWEN_15B",
+  "sender_layer": 20,
+  "sender_suffix_mode": "neutral_slot",
+  "receiver_model_main": "QWEN_15B",
+  "receiver_model_transfer": "QWEN_05B",
+  "raw_exploratory": {
+    "ridge_alpha": 100.0,
+    "adapter": "Linear(3, 1536)_rms_scaled",
+    "lr": 0.005,
+    "weight_decay": 0.01,
+    "batch_size": 64,
+    "epochs": 2,
+    "continuous_non_binarized": true
+  },
+  "g2": {
+    "k_values": [2, 4, 8],
+    "methods": ["DIST", "REF", "SEND", "DIRECT"],
+    "kmeans_restarts": 20,
+    "codebook_epochs": 2,
+    "codebook_batch_size": 128,
+    "codebook_lr": 0.01,
+    "direct_seeds": [101, 202, 303],
+    "hungarian_seeds": [101, 202, 303]
+  },
+  "g3": {
+    "num_symbols": 8,
+    "tokens": ["<SIG_0>", "<SIG_1>", "<SIG_2>", "<SIG_3>", "<SIG_4>", "<SIG_5>", "<SIG_6>", "<SIG_7>"],
+    "untie_embeddings": true,
+    "distill_epochs": 3,
+    "distill_batch_size": 128,
+    "distill_lr": 0.03,
+    "general_tasks_count": 256,
+    "reload_sample_size": 32
+  },
+  "g4": {
+    "n_envs": 32,
+    "n_initial": 4,
+    "budget": 20,
+    "n_eval_per_env": 24,
+    "delta_threshold": 0.10,
+    "conditions": ["ai_c", "fixed", "random"]
+  },
+  "g5": {
+    "m_shots_per_symbol": [2, 8],
+    "m_epochs": 6,
+    "m_lr": 0.05,
+    "d_lexical_questions": 768,
+    "d_two_hop_cases": 128,
+    "q_composite_questions": 512
+  }
+}

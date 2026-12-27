@@ -1,0 +1,119 @@
+{
+  "official_gate_status": "未評価",
+  "gate_verdict_allowed": false,
+  "exploratory_pipeline_verification": true,
+  "prereg_md_sha256": "abb8af7fee608f92f193f2d419027f6beb756697f297a4715014392ef21473ec",
+  "prereg_config_sha256": "482f5e638542869255df06da213e6c93d0d8a1ab678e349ad8395c5db7e065b9",
+  "recorded_at": "2026-12-27T22:24:34.037854+00:00",
+  "elapsed_sec": 128.28,
+  "peak_vram_mib": 4196.69,
+  "data_origin": "REAL_QWEN15B_RAW_EXPLORATORY_INTERVENTIONS",
+  "total_exploration_records": 1920,
+  "total_locked_predictions": 2304,
+  "compute_ops_by_condition": {
+    "ai_c": 3828672,
+    "fixed": 406912,
+    "random": 406912
+  },
+  "lock_manifest": {
+    "official_gate_status": "未評価",
+    "gate_verdict_allowed": false,
+    "exploratory_pipeline_verification": true,
+    "locked_predictions_file": "C:/Users/nyham/work/beyond-tokens/results/G4/exploratory/predictions_locked.jsonl",
+    "sha256": "a8546e4b8214f73fb23b2306dd62958eec9bd620d5c3003a0ca11b1a8dea3992",
+    "record_count": 2304,
+    "predictions_frozen_at": "2026-12-27T22:27:56.264212+00:00",
+    "conditions": [
+      "ai_c",
+      "fixed",
+      "random"
+    ],
+    "environments": [
+      "ENV00",
+      "ENV01",
+      "ENV02",
+      "ENV03",
+      "ENV04",
+      "ENV05",
+      "ENV06",
+      "ENV07",
+      "ENV08",
+      "ENV09",
+      "ENV10",
+      "ENV11",
+      "ENV12",
+      "ENV13",
+      "ENV14",
+      "ENV15",
+      "ENV16",
+      "ENV17",
+      "ENV18",
+      "ENV19",
+      "ENV20",
+      "ENV21",
+      "ENV22",
+      "ENV23",
+      "ENV24",
+      "ENV25",
+      "ENV26",
+      "ENV27",
+      "ENV28",
+      "ENV29",
+      "ENV30",
+      "ENV31"
+    ]
+  },
+  "scoring": {
+    "n_environments": 32,
+    "n_scoring_items_per_condition": 768,
+    "class_distribution": {
+      "up": 243,
+      "flat": 301,
+      "down": 224
+    },
+    "flat_baseline_accuracy": 0.391927083333,
+    "lock_sha256": "a8546e4b8214f73fb23b2306dd62958eec9bd620d5c3003a0ca11b1a8dea3992",
+    "predictions_frozen_at": "2026-12-27T22:27:56.264212+00:00",
+    "scored_at": "2026-12-27T22:27:56.302458+00:00",
+    "metrics_by_condition": {
+      "ai_c": {
+        "n_items": 768,
+        "accuracy": 0.381510416667,
+        "balanced_accuracy": 0.39363672304,
+        "brier_score_sum_sq": 0.805219672298
+      },
+      "fixed": {
+        "n_items": 768,
+        "accuracy": 0.3984375,
+        "balanced_accuracy": 0.419262466447,
+        "brier_score_sum_sq": 0.826994782736
+      },
+      "random": {
+        "n_items": 768,
+        "accuracy": 0.38671875,
+        "balanced_accuracy": 0.404230554074,
+        "brier_score_sum_sq": 0.824120912869
+      }
+    },
+    "paired_differences": {
+      "ai_c_minus_fixed": {
+        "mean": -0.016927083333,
+        "lower95": -0.046875,
+        "upper95": 0.013020833333,
+        "meets_10pt_and_ci_gt_0": false
+      },
+      "ai_c_minus_random": {
+        "mean": -0.005208333333,
+        "lower95": -0.0390625,
+        "upper95": 0.02734375,
+        "meets_10pt_and_ci_gt_0": false
+      }
+    },
+    "bootstrap": {
+      "draws": 10000,
+      "seed": 20261227,
+      "unit": "environment",
+      "method": "percentile_linear"
+    }
+  }
+}

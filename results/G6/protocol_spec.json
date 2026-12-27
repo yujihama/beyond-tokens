@@ -1,0 +1,72 @@
+{
+  "schema_version": "g6-protocol-spec-v1",
+  "status": "NOT_STARTED_HUMAN_EVALUATION",
+  "target_participants": {
+    "total": 32,
+    "ai_classification": 16,
+    "control": 16
+  },
+  "start_conditions": [
+    "G5の達成判定を完了し、概念カードと教材案を照合する。",
+    "所属先の手続き・倫理確認を完了する。",
+    "自主的参加の成人から事前同意を取得する。",
+    "連絡先保管先と匿名回答データ保管先を物理的に分離する。"
+  ],
+  "consent_items": [
+    "研究目的と手順（事前テスト12問、教材学習、事後テスト12問、確信度と理由の記入）を説明する。",
+    "自主的参加であり、途中撤回しても不利益がないことを明示する。",
+    "業務データは使用せず、成績を人事評価に利用しないことを明示する。",
+    "教材の出所（AIの分類に基づくか対照か）は試験終了後に説明する。",
+    "連絡先と匿名IDを分離して保管し、保持上限と削除手順は所属先の承認前に確定する。"
+  ],
+  "pii_separation": {
+    "contact_store_fields": [
+      "contact_name",
+      "email_or_channel",
+      "consent_signed_flag",
+      "participant_id"
+    ],
+    "response_store_fields": [
+      "participant_id",
+      "arm",
+      "set_order",
+      "pre_stratum",
+      "status",
+      "missingness_reason",
+      "pre_correct",
+      "pre_total",
+      "post_correct",
+      "post_total",
+      "pre_confidence_mean",
+      "post_confidence_mean",
+      "is_simulated"
+    ],
+    "participant_id_format": "P0001..P9999（乱数対応表は連絡先保管先のみで管理する）",
+    "retention_and_deletion": "所属先の規定に基づき承認前に保存期限と削除担当者を登録する。"
+  },
+  "randomization": {
+    "stratification": "事前テスト正答率の中央値または三分位で層別し、事前知識の偏りを抑える。",
+    "allocation_ratio": "1:1（ai_classification : control）",
+    "counterbalancing": "各群の半数をA→B、半数をB→Aに割り当てる。",
+    "blinding": "参加者には教材P・教材Qの記号のみを表示し、採点者にも群名を伏せる。"
+  },
+  "scoring": {
+    "pre_items": 12,
+    "post_items": 12,
+    "item_scoring": "ボタン位置が論理正解と一致すれば1点、不一致・無回答は0点。",
+    "primary_endpoint": "参加者ごとの改善幅 gain = (post_correct / post_total) - (pre_correct / pre_total)",
+    "group_comparison": "mean(gain | ai_classification) - mean(gain | control)",
+    "interval_method": "群内復元抽出ブートストラップ10,000回（乱数シード20261227、線形補間2.5%点・97.5%点）",
+    "candidate_rule": "実施条件を満たし、平均改善幅の差が0.10（10ポイント）以上、かつ95%信頼区間下限が0超の場合に追試候補とする。"
+  },
+  "missingness_codes": [
+    "completed",
+    "withdrawn",
+    "missing_pre",
+    "missing_post",
+    "missing_material",
+    "protocol_deviation",
+    "invalid_response"
+  ],
+  "missingness_policy": "completed以外の行は主集計の平均改善幅計算から除外し、群別・理由別の件数と割合をすべて併記する。"
+}

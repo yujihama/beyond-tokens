@@ -1,0 +1,248 @@
+{
+  "experiment": "L5_rescored_cpu",
+  "purpose": "Post-review exploratory/audit CPU rescore of saved results/L5/messages.jsonl using revised blind extractors (Wave 2 review Astra P0-2 & Fable P0-1).",
+  "preregistered_outputs_preserved": [
+    "results/L5/L5.csv",
+    "results/L5/paired_analysis_L5.json",
+    "results/L5/l5_summary.json"
+  ],
+  "reviewer_mode": "automated_extractors_not_human_revised",
+  "eval_pairs_count": 120,
+  "unused_eval_pairs_accessed": false,
+  "conditions": {
+    "free_32": {
+      "n_maps": 240,
+      "mean_fact_recall": 0.0,
+      "districts_correct": 0,
+      "districts_total": 720,
+      "maps_all3_correct": 0,
+      "extractor_initial_agreement_rate": 1.0,
+      "extractor_disagreements": 0,
+      "adjudicated_by_v3_non_unknown": 0,
+      "route_tuples_recovered_total": 0,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0
+    },
+    "free_128": {
+      "n_maps": 240,
+      "mean_fact_recall": 0.0,
+      "districts_correct": 0,
+      "districts_total": 720,
+      "maps_all3_correct": 0,
+      "extractor_initial_agreement_rate": 1.0,
+      "extractor_disagreements": 0,
+      "adjudicated_by_v3_non_unknown": 0,
+      "route_tuples_recovered_total": 20,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0
+    },
+    "free_512": {
+      "n_maps": 240,
+      "mean_fact_recall": 0.015278,
+      "districts_correct": 11,
+      "districts_total": 720,
+      "maps_all3_correct": 3,
+      "extractor_initial_agreement_rate": 0.984722,
+      "extractor_disagreements": 11,
+      "adjudicated_by_v3_non_unknown": 11,
+      "route_tuples_recovered_total": 95,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0
+    },
+    "free_2048": {
+      "n_maps": 240,
+      "mean_fact_recall": 0.015278,
+      "districts_correct": 11,
+      "districts_total": 720,
+      "maps_all3_correct": 3,
+      "extractor_initial_agreement_rate": 0.984722,
+      "extractor_disagreements": 11,
+      "adjudicated_by_v3_non_unknown": 11,
+      "route_tuples_recovered_total": 95,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0,
+      "maps_with_recovered_districts": [
+        {
+          "world_id": "W07FB17D6",
+          "correct_districts": 3,
+          "final_values": {
+            "北": 0,
+            "中央": 2,
+            "南": 2
+          },
+          "route_tuples_recovered": 24,
+          "route_tuples_total": 24,
+          "route_tuples_added": 0
+        },
+        {
+          "world_id": "W3F8D4845",
+          "correct_districts": 1,
+          "final_values": {
+            "北": "不明",
+            "中央": 0,
+            "南": "不明"
+          },
+          "route_tuples_recovered": 8,
+          "route_tuples_total": 22,
+          "route_tuples_added": 0
+        },
+        {
+          "world_id": "W3FDB2D14",
+          "correct_districts": 1,
+          "final_values": {
+            "北": "不明",
+            "中央": 0,
+            "南": "不明"
+          },
+          "route_tuples_recovered": 8,
+          "route_tuples_total": 22,
+          "route_tuples_added": 0
+        },
+        {
+          "world_id": "WEFD1A064",
+          "correct_districts": 3,
+          "final_values": {
+            "北": 1,
+            "中央": 0,
+            "南": 0
+          },
+          "route_tuples_recovered": 30,
+          "route_tuples_total": 30,
+          "route_tuples_added": 0
+        },
+        {
+          "world_id": "WF7D82092",
+          "correct_districts": 3,
+          "final_values": {
+            "北": 0,
+            "中央": 1,
+            "南": 2
+          },
+          "route_tuples_recovered": 22,
+          "route_tuples_total": 22,
+          "route_tuples_added": 0
+        }
+      ]
+    },
+    "specified_32": {
+      "n_maps": 240,
+      "mean_fact_recall": 0.0,
+      "districts_correct": 0,
+      "districts_total": 720,
+      "maps_all3_correct": 0,
+      "extractor_initial_agreement_rate": 1.0,
+      "extractor_disagreements": 0,
+      "adjudicated_by_v3_non_unknown": 0,
+      "route_tuples_recovered_total": 0,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0
+    },
+    "specified_512": {
+      "n_maps": 240,
+      "mean_fact_recall": 0.531944,
+      "districts_correct": 383,
+      "districts_total": 720,
+      "maps_all3_correct": 48,
+      "extractor_initial_agreement_rate": 0.466667,
+      "extractor_disagreements": 384,
+      "adjudicated_by_v3_non_unknown": 384,
+      "route_tuples_recovered_total": 3331,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 8
+    },
+    "rule_full": {
+      "n_maps": 240,
+      "mean_fact_recall": 1.0,
+      "districts_correct": 720,
+      "districts_total": 720,
+      "maps_all3_correct": 240,
+      "extractor_initial_agreement_rate": 0.0,
+      "extractor_disagreements": 720,
+      "adjudicated_by_v3_non_unknown": 720,
+      "route_tuples_recovered_total": 5880,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0
+    },
+    "rule_presence": {
+      "n_maps": 240,
+      "mean_fact_recall": 0.333333,
+      "districts_correct": 240,
+      "districts_total": 720,
+      "maps_all3_correct": 0,
+      "extractor_initial_agreement_rate": 1.0,
+      "extractor_disagreements": 0,
+      "adjudicated_by_v3_non_unknown": 0,
+      "route_tuples_recovered_total": 0,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0
+    },
+    "rule_count": {
+      "n_maps": 240,
+      "mean_fact_recall": 1.0,
+      "districts_correct": 720,
+      "districts_total": 720,
+      "maps_all3_correct": 240,
+      "extractor_initial_agreement_rate": 1.0,
+      "extractor_disagreements": 0,
+      "adjudicated_by_v3_non_unknown": 0,
+      "route_tuples_recovered_total": 0,
+      "route_tuples_expected_total": 5880,
+      "route_tuples_added_total": 0
+    }
+  },
+  "paired_analysis": {
+    "mode": "L5",
+    "parents": 120,
+    "strata": {
+      "central_00": 10,
+      "central_01": 10,
+      "central_10": 10,
+      "central_11": 10,
+      "north_00": 10,
+      "north_01": 10,
+      "north_10": 10,
+      "north_11": 10,
+      "south_00": 10,
+      "south_01": 10,
+      "south_10": 10,
+      "south_11": 10
+    },
+    "seed": 20261227,
+    "draws": 10000,
+    "means": {
+      "latent": 0.506666666667,
+      "short": 0.5,
+      "long": 0.504166666667,
+      "short_tokens": 32.0,
+      "long_tokens": 173.25,
+      "short_facts": 0.0,
+      "long_facts": 0.015277777778
+    },
+    "differences": {
+      "long_minus_short": {
+        "mean": 0.004166666667,
+        "lower95": 0.0,
+        "upper95": 0.0125
+      },
+      "short_minus_latent": {
+        "mean": -0.006666666667,
+        "lower95": -0.02,
+        "upper95": 0.005833333333
+      },
+      "long_minus_latent": {
+        "mean": -0.0025,
+        "lower95": -0.0175,
+        "upper95": 0.0125
+      }
+    },
+    "checks": {
+      "short_deficit": false,
+      "long_improves": false,
+      "long_noninferior": true,
+      "more_tokens": true,
+      "more_facts": true
+    },
+    "candidate": "保留",
+    "manual_review_required": true
+  }
+}

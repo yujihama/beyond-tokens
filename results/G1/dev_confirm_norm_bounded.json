@@ -1,0 +1,30 @@
+{
+  "recorded_at": "2026-12-27T16:37:32.933767+00:00",
+  "config": "std_bn16_norm_bounded_lr3e-3_wd0.05",
+  "target_embed_rms": 0.025836,
+  "trainable_params": 224944,
+  "elapsed_ms": 364652.15,
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 0.724489,
+      "train_acc": 0.506917,
+      "dev_loss": 0.719111,
+      "dev_acc": 0.516276
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.765209,
+      "train_acc": 0.505859,
+      "dev_loss": 0.733043,
+      "dev_acc": 0.504557
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.750816,
+      "train_acc": 0.500732,
+      "dev_loss": 0.801111,
+      "dev_acc": 0.503906
+    }
+  ]
+}

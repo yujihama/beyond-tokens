@@ -1,0 +1,232 @@
+"""Offline local Hugging Face model and tokenizer loading utilities."""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+import inspect
+import os
+from pathlib import Path
+import platform
+import sys
+from typing import Any
+
+QWEN_05B_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
+QWEN_15B_REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+
+QWEN_05B_PATH = Path(
+    r"C:\Users\nyham\.cache\huggingface\hub\models--Qwen--Qwen2.5-0.5B-Instruct\snapshots"
+) / QWEN_05B_REVISION
+QWEN_15B_PATH = Path(
+    r"C:\Users\nyham\.cache\huggingface\hub\models--Qwen--Qwen2.5-1.5B-Instruct\snapshots"
+) / QWEN_15B_REVISION
+
+MODELS: dict[str, dict[str, Any]] = {
+    "QWEN_05B": {
+        "key": "QWEN_05B",
+        "name": "Qwen2.5-0.5B-Instruct",
+        "path": QWEN_05B_PATH,
+        "revision": QWEN_05B_REVISION,
+        "model_type": "qwen2",
+        "num_hidden_layers": 24,
+        "hidden_size": 896,
+        "tie_word_embeddings": True,
+    },
+    "QWEN_15B": {
+        "key": "QWEN_15B",
+        "name": "Qwen2.5-1.5B-Instruct",
+        "path": QWEN_15B_PATH,
+        "revision": QWEN_15B_REVISION,
+        "model_type": "qwen2",
+        "num_hidden_layers": 28,
+        "hidden_size": 1536,
+        "tie_word_embeddings": True,
+    },
+}
+
+
+def set_offline_env() -> None:
+    """Enforce strictly offline Hugging Face / Transformers execution."""
+    os.environ["HF_HUB_OFFLINE"] = "1"
+    os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    os.environ["HF_HUB_DISABLE_TELEMETRY"] = "1"
+    os.environ["DO_NOT_TRACK"] = "1"
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
+
+
+def resolve_model_spec(model_key_or_path: str | Path) -> dict[str, Any]:
+    """Resolve a known model alias ('QWEN_05B', 'QWEN_15B') or local path."""
+    if isinstance(model_key_or_path, str) and model_key_or_path in MODELS:
+        spec = dict(MODELS[model_key_or_path])
+        if not spec["path"].is_dir():
+            raise FileNotFoundError(f"Model directory not found: {spec['path']}")
+        return spec
+    path = Path(model_key_or_path)
+    if not path.is_dir() or not (path / "config.json").is_file():
+        raise FileNotFoundError(f"Local HF model directory not found: {path}")
+    for spec in MODELS.values():
+        if spec["path"].resolve() == path.resolve():
+            return dict(spec)
+    return {
+        "key": path.name,
+        "name": path.name,
+        "path": path,
+        "revision": path.name,
+    }
+
+
+def resolve_device_and_dtype(device: str = "auto", dtype: str = "auto") -> tuple[str, str]:
+    """Pick execution device and dtype, preferring CUDA and BF16."""
+    import torch
+
+    dev = device
+    if dev == "auto":
+        dev = "cuda" if torch.cuda.is_available() else "cpu"
+    dt = dtype
+    if dt == "auto":
+        if dev == "cuda":
+            dt = "bfloat16" if torch.cuda.is_bf16_supported() else "float16"
+        else:
+            dt = "float32"
+    return dev, dt
+
+
+def load_tokenizer(model_key_or_path: str | Path):
+    """Load tokenizer offline without remote code."""
+    set_offline_env()
+    spec = resolve_model_spec(model_key_or_path)
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(
+        str(spec["path"]),
+        local_files_only=True,
+        trust_remote_code=False,
+    )
+
+
+def load_causal_lm(
+    model_key_or_path: str | Path,
+    device: str = "auto",
+    dtype: str = "auto",
+    freeze_params: bool = True,
+    untie_embeddings: bool = False,
+):
+    """Load CausalLM offline with safetensors. Callers must hold gpu_lock for CUDA.
+
+    Returns (model, config, metadata_dict).
+    """
+    set_offline_env()
+    spec = resolve_model_spec(model_key_or_path)
+    import torch
+    import transformers
+
+    dev, dt = resolve_device_and_dtype(device=device, dtype=dtype)
+    config = transformers.AutoConfig.from_pretrained(
+        str(spec["path"]),
+        local_files_only=True,
+        trust_remote_code=False,
+    )
+    if config.model_type not in {"qwen2", "qwen3", "llama"}:
+        raise ValueError(f"Unsupported model_type: {config.model_type!r}")
+    if getattr(config, "quantization_config", None):
+        raise ValueError("Quantized models are not supported.")
+    was_tied = bool(getattr(config, "tie_word_embeddings", False))
+    load_kwargs: dict[str, Any] = {
+        "config": config,
+        "trust_remote_code": False,
+        "use_safetensors": True,
+        "local_files_only": True,
+    }
+    sig = inspect.signature(transformers.AutoModelForCausalLM.from_pretrained)
+    if "dtype" in sig.parameters:
+        load_kwargs["dtype"] = getattr(torch, dt)
+    else:
+        load_kwargs["torch_dtype"] = getattr(torch, dt)
+
+    model = transformers.AutoModelForCausalLM.from_pretrained(
+        str(spec["path"]), **load_kwargs
+    )
+    if untie_embeddings:
+        in_weight = model.get_input_embeddings().weight
+        out_emb = model.get_output_embeddings()
+        cloned = torch.nn.Parameter(in_weight.detach().clone())
+        # Ensure lm_head.weight starts numerically identical to embed_tokens.weight
+        # without sharing storage, even when model.safetensors omits lm_head.weight.
+        out_emb.weight = cloned
+        model.config.tie_word_embeddings = False
+        if hasattr(config, "tie_word_embeddings"):
+            config.tie_word_embeddings = False
+        new_in = model.get_input_embeddings().weight
+        new_out = model.get_output_embeddings().weight
+        if new_in.data_ptr() == new_out.data_ptr():
+            raise RuntimeError("Failed to untie input and output embeddings (shared storage).")
+        max_diff = float((new_in.detach().float() - new_out.detach().float()).abs().max().item())
+        if max_diff != 0.0:
+            raise RuntimeError(f"Untied lm_head differs from embed_tokens: max_diff={max_diff}")
+    model = model.to(dev)
+    if freeze_params:
+        for p in model.parameters():
+            p.requires_grad_(False)
+    model.eval()
+    meta = {
+        "model_key": spec["key"],
+        "model_name": spec["name"],
+        "model_path": str(spec["path"]),
+        "model_revision": spec["revision"],
+        "model_type": config.model_type,
+        "num_hidden_layers": int(config.num_hidden_layers),
+        "hidden_size": int(config.hidden_size),
+        "vocab_size": int(config.vocab_size),
+        "max_position_embeddings": int(getattr(config, "max_position_embeddings", 0)),
+        "config_tie_word_embeddings_original": was_tied,
+        "config_tie_word_embeddings_loaded": bool(getattr(config, "tie_word_embeddings", False)),
+        "device": dev,
+        "dtype": dt,
+    }
+    return model, config, meta
+
+
+def layer_indices_by_fraction(
+    num_layers: int,
+    fractions: tuple[float, ...] = (0.25, 0.50, 0.75, 1.00),
+) -> list[int]:
+    """Return 0-based decoder layer indices closest to the requested depth fractions."""
+    indices: list[int] = []
+    for f in fractions:
+        idx = int(round(f * num_layers)) - 1
+        idx = max(0, min(num_layers - 1, idx))
+        indices.append(idx)
+    return indices
+
+
+def get_env_metadata() -> dict[str, Any]:
+    """Collect runtime software and GPU metadata."""
+    set_offline_env()
+    import numpy as np
+    import safetensors
+    import torch
+    import transformers
+
+    info: dict[str, Any] = {
+        "recorded_at": datetime.now(timezone.utc).isoformat(),
+        "python": sys.version,
+        "platform": platform.platform(),
+        "torch": torch.__version__,
+        "transformers": transformers.__version__,
+        "safetensors": safetensors.__version__,
+        "numpy": np.__version__,
+        "cuda_available": bool(torch.cuda.is_available()),
+        "cuda_version": getattr(torch.version, "cuda", None),
+        "bf16_supported": bool(torch.cuda.is_bf16_supported()) if torch.cuda.is_available() else False,
+    }
+    try:
+        import accelerate
+
+        info["accelerate"] = accelerate.__version__
+    except ImportError:
+        info["accelerate"] = None
+    if torch.cuda.is_available():
+        props = torch.cuda.get_device_properties(0)
+        info["gpu_name"] = props.name
+        info["gpu_total_memory_mib"] = round(props.total_memory / (1024 * 1024), 2)
+        info["gpu_compute_capability"] = f"{props.major}.{props.minor}"
+        info["gpu_multi_processor_count"] = int(props.multi_processor_count)
+    return info

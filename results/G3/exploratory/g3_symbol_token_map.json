@@ -1,0 +1,61 @@
+{
+  "official_gate_status": "未評価",
+  "gate_verdict_allowed": false,
+  "exploratory_pipeline_verification": true,
+  "prereg_md_sha256": "abb8af7fee608f92f193f2d419027f6beb756697f297a4715014392ef21473ec",
+  "prereg_config_sha256": "482f5e638542869255df06da213e6c93d0d8a1ab678e349ad8395c5db7e065b9",
+  "recorded_at": "2026-12-27T22:11:03.669074+00:00",
+  "new_rows_mode": "qwen25_unused_padding_slots_strictly_masked",
+  "V_orig_weight_rows": 151936,
+  "tokenizer_vocab_len_orig": 151665,
+  "mapping": [
+    {
+      "token": "<SIG_0>",
+      "token_id": 151665,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    },
+    {
+      "token": "<SIG_1>",
+      "token_id": 151666,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    },
+    {
+      "token": "<SIG_2>",
+      "token_id": 151667,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    },
+    {
+      "token": "<SIG_3>",
+      "token_id": 151668,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    },
+    {
+      "token": "<SIG_4>",
+      "token_id": 151669,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    },
+    {
+      "token": "<SIG_5>",
+      "token_id": 151670,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    },
+    {
+      "token": "<SIG_6>",
+      "token_id": 151671,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    },
+    {
+      "token": "<SIG_7>",
+      "token_id": 151672,
+      "single_token_ok": true,
+      "surrounding_ids_unchanged": true
+    }
+  ]
+}

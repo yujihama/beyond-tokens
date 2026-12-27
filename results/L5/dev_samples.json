@@ -1,0 +1,398 @@
+{
+  "reviewer_mode": "automated_extractors_not_human",
+  "l5_dev_gen_elapsed_s": 52.54,
+  "samples": [
+    {
+      "mode": "free",
+      "world_id": "WCD3CF4CD",
+      "sent_tokens": 148,
+      "reached_limit": false,
+      "stop_reason": "eos",
+      "text_excerpt": "申し訳ありませんが、私の能力は文字列やデータの解析、生成、または分析ではありません。私は自然言語処理(NLP)と機械学習に基づいていますので、具体的な地図情報を理解し、それを日本語で説明することはできません。\n\nしかし、あなたが質問に答えるためには、地図の詳細情報が必要です。例えば、どの区画についての経路なのか、どの経路がどの地点からどこに向かっているのかなど、具体的な情報が必要です。\n\nもし、特定の問題や疑問がある場合は、それについて詳しく教えていただければと思います。それにより、より適切な回答を提供することが可能になります。",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    },
+    {
+      "mode": "free",
+      "world_id": "WC9525FFF",
+      "sent_tokens": 108,
+      "reached_limit": false,
+      "stop_reason": "eos",
+      "text_excerpt": "申し訳ありませんが、私の能力は文字列やデータを解析し、それを理解するものではありません。そのため、地図の経路を日本語で説明することはできません。しかし、あなたが質問に答えるためには、具体的な地図データが必要です。例えば、各区画とその経路の始点と終点、そしてどの道路や道が使用されているかなどの詳細情報を提供していただければ、それらを日本語で説明することができます。",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    },
+    {
+      "mode": "free",
+      "world_id": "W1FF6ED92",
+      "sent_tokens": 124,
+      "reached_limit": false,
+      "stop_reason": "eos",
+      "text_excerpt": "申し訳ありませんが、私の能力は文字列やデータの解析、生成、または分析を行うことができません。私は自然言語処理(NLP)に関する知識と技術を持っていますが、具体的な地図情報や経路を理解し、それを日本語で説明することはできません。\n\nしかし、あなたが質問しているような地図情報を提供していただければ、その情報を日本語で説明することができます。例えば、特定の経路について詳細を説明したり、地図全体の概要を説明したりすることも可能です。",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    },
+    {
+      "mode": "free",
+      "world_id": "WA5E4DBF6",
+      "sent_tokens": 102,
+      "reached_limit": false,
+      "stop_reason": "eos",
+      "text_excerpt": "申し訳ありませんが、私の能力は文字列やデータを解析し、それを理解するものではありません。そのため、地図の経路を日本語で説明することはできません。しかし、あなたが質問に答えるためには、具体的な地図の情報が必要です。例えば、どの区画についての経路なのか、どの経路がどの地点からどの地点へ通じているのかなど、詳細な情報を提供していただければと思います。",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    },
+    {
+      "mode": "specified",
+      "world_id": "WCD3CF4CD",
+      "sent_tokens": 481,
+      "reached_limit": false,
+      "stop_reason": "eos",
+      "text_excerpt": "まず、中央区画の経路について説明します：\n\n経路1:\n1. BDBF534E0 -> B65B1248E\n2. B65B1248E -> B0474D47C\n3. B0474D47C -> BE34DDFB2\n4. BE34DDFB2 -> B7494E938\n\n経路2:\n1. B7494E938 -> BD2BF0C33\n2. BD2BF0C33 -> B4AE861B9\n3. B4AE861B9 -> BC4017693\n4. BC4017693 -> B83F816D5\n\n次に、南区画の経路について説明します：\n\n経路1:\n1. B4C096C11 -> B3D760562\n2. B3D760562 -> B15572655\n3. B15572655 -> BDCB78339\n\n経路2:\n1. BDCB78339 -> B4C096C11\n2. B4C096C11 -> B43C4A12B\n\n最後に、北区画の経路について説明します：\n\n経路1:\n1. B52A3AFC9 -> B0AEFB32D\n2. B0AEFB32D -> B4C53CF3B\n3. B4C53CF3B -> ",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    },
+    {
+      "mode": "specified",
+      "world_id": "WC9525FFF",
+      "sent_tokens": 512,
+      "reached_limit": true,
+      "stop_reason": "length",
+      "text_excerpt": "まず、北区画の経路順序と橋の使用方法を説明します：\n\n1. 北区画の経路1:\n   - B54FFF322 -> BF9829B68 -> BDD08E10D\n\n2. 北区画の経路2:\n   - BDD08E10D -> B5D570732 -> B531E7F6B -> BBC70A99E\n\nこの経路では、それぞれ異なる橋を使用しています。具体的には：\n- 第1段階：B54FFF322 -> BF9829B68 (橋は「B」)\n- 第2段階：BF9829B68 -> BDD08E10D (橋は「D」)\n- 第3段階：BDD08E10D -> B5D570732 (橋は「B」)\n- 第4段階：B5D570732 -> B531E7F6B (橋は「B」)\n- 第5段階：B531E7F6B -> BBC70A99E (橋は「B」)\n\n次に、南区画の経路順序と橋の使用方法を説明します：\n\n1. 南区画の経路1:\n   - B49710639 -> B737F5669 -> BE9DF1999 -> B1019293B -> BFFA1B739\n\n2. 南区画の経路2:\n   - B49710",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    },
+    {
+      "mode": "specified",
+      "world_id": "W1FF6ED92",
+      "sent_tokens": 512,
+      "reached_limit": true,
+      "stop_reason": "length",
+      "text_excerpt": "まず、北区画の経路順序と橋の使用方法を説明します：\n\n1. 北区画の経路1:\n   - BBC70A99E -> BF9829B68 -> BDD08E10D\n\n2. 北区画の経路2:\n   - BDD08E10D -> B5D570732 -> B531E7F6B -> BBC70A99E\n\nこの経路では、それぞれの橋は以下の通りです：\n- BBC70A99E -> BF9829B68 に渡ります。\n- BF9829B68 -> BDD08E10D に渡ります。\n- BDD08E10D -> B5D570732 に渡ります。\n- B5D570732 -> B531E7F6B に渡ります。\n- B531E7F6B -> BBC70A99E に渡ります。\n\n次に、南区画の経路順序と橋の使用方法を説明します：\n\n1. 南区画の経路1:\n   - B49710639 -> B737F5669 -> BE9DF1999 -> B1019293B -> BFFA1B739\n\n2. 南区画の経路2:\n   - B49710639 -> B1019293B -> B4D3EC6EF -> BCF4A",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    },
+    {
+      "mode": "specified",
+      "world_id": "WA5E4DBF6",
+      "sent_tokens": 481,
+      "reached_limit": false,
+      "stop_reason": "eos",
+      "text_excerpt": "まず、中央区画の経路について説明します：\n\n経路1:\n1. BDBF534E0 -> B65B1248E\n2. B65B1248E -> B0474D47C\n3. B0474D47C -> BE34DDFB2\n4. BE34DDFB2 -> B7494E938\n\n経路2:\n1. B7494E938 -> BD2BF0C33\n2. BD2BF0C33 -> B4AE861B9\n3. B4AE861B9 -> BC4017693\n4. BC4017693 -> B83F816D5\n\n次に、南区画の経路について説明します：\n\n経路1:\n1. B1847C613 -> B3D760562\n2. B3D760562 -> B15572655\n3. B15572655 -> BDCB78339\n\n経路2:\n1. BDCB78339 -> B4C096C11\n2. B4C096C11 -> B43C4A12B\n\n最後に、北区画の経路について説明します：\n\n経路1:\n1. B52A3AFC9 -> B0AEFB32D\n2. B0AEFB32D -> B4C53CF3B\n3. B4C53CF3B -> ",
+      "fact_review": {
+        "targets": [
+          "北",
+          "中央",
+          "南"
+        ],
+        "reviewer_1_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_1_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "reviewer_2_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "reviewer_2_evidence": {
+          "北": "該当記載なし",
+          "中央": "該当記載なし",
+          "南": "該当記載なし"
+        },
+        "initial_matches": 3,
+        "disagreements": null,
+        "adjudicated_values": null,
+        "adjudication_reasons": null,
+        "final_values": {
+          "北": "不明",
+          "中央": "不明",
+          "南": "不明"
+        },
+        "correct_after_freeze": 0,
+        "n_facts": 3,
+        "route_tuples_recovered": 0,
+        "route_tuples_total": 26,
+        "route_tuples_added": 0
+      }
+    }
+  ]
+}

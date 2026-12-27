@@ -1,0 +1,55 @@
+{
+  "mode": "L5",
+  "parents": 120,
+  "strata": {
+    "central_00": 10,
+    "central_01": 10,
+    "central_10": 10,
+    "central_11": 10,
+    "north_00": 10,
+    "north_01": 10,
+    "north_10": 10,
+    "north_11": 10,
+    "south_00": 10,
+    "south_01": 10,
+    "south_10": 10,
+    "south_11": 10
+  },
+  "seed": 20261227,
+  "draws": 10000,
+  "means": {
+    "latent": 0.506666666667,
+    "short": 0.5,
+    "long": 0.504166666667,
+    "short_tokens": 32.0,
+    "long_tokens": 173.25,
+    "short_facts": 0.0,
+    "long_facts": 0.015277777778
+  },
+  "differences": {
+    "long_minus_short": {
+      "mean": 0.004166666667,
+      "lower95": 0.0,
+      "upper95": 0.0125
+    },
+    "short_minus_latent": {
+      "mean": -0.006666666667,
+      "lower95": -0.02,
+      "upper95": 0.005833333333
+    },
+    "long_minus_latent": {
+      "mean": -0.0025,
+      "lower95": -0.0175,
+      "upper95": 0.0125
+    }
+  },
+  "checks": {
+    "short_deficit": false,
+    "long_improves": false,
+    "long_noninferior": true,
+    "more_tokens": true,
+    "more_facts": true
+  },
+  "candidate": "保留",
+  "manual_review_required": true
+}

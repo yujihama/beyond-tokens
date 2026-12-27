@@ -1,0 +1,337 @@
+"""CPU unit tests for H5/L5 pipeline helpers (slot specs, leaks, tensor checks, blind extractors, CSV)."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from experiments.common import make_message_record, make_trial_record
+from experiments.study5 import data_h5_l5 as d5
+from experiments.study5 import h5_config as h5c
+from experiments.study5 import l5_pipeline as l5p
+from experiments.study5 import l5_text as t5
+
+
+class Study5PipelineCpuTests(unittest.TestCase):
+    def test_h5_slot_specs_and_ordering(self):
+        # Qwen2.5-1.5B has 28 layers -> [6, 13, 20, 27]
+        spec_main = h5c.build_h5_slot_spec(28, "main")
+        self.assertEqual(len(spec_main), 16)
+        self.assertEqual(sorted({s["layer"] for s in spec_main}), [6, 13, 20, 27])
+        self.assertEqual(sorted({s["slot_1based"] for s in spec_main}), [4, 8, 12, 16])
+
+        spec_c1 = h5c.build_h5_slot_spec(28, "control1", single_layer=13)
+        self.assertEqual(len(spec_c1), 16)
+        self.assertEqual({s["layer"] for s in spec_c1}, {13})
+        self.assertEqual([s["slot_1based"] for s in spec_c1], list(range(1, 17)))
+
+        spec_c2 = h5c.build_h5_slot_spec(28, "control2")
+        self.assertEqual(len(spec_c2), 16)
+        self.assertEqual({s["slot_1based"] for s in spec_c2}, {16})
+        self.assertEqual(sorted({s["layer"] for s in spec_c2}), [6, 13, 20, 27])
+
+        spec_a4 = h5c.build_h5_slot_spec(28, "aux_1x4", single_layer=13)
+        spec_a1 = h5c.build_h5_slot_spec(28, "aux_1x1", single_layer=13)
+        self.assertEqual(len(spec_a4), 16)
+        self.assertEqual(len(spec_a1), 16)
+
+        # Shared adapter param count must not vary across conditions.
+        self.assertEqual(h5c.adapter_param_count(1536, "layernorm_linear"), 1536 * 1536 + 3 * 1536)
+
+    def test_h5_single_layer_selection_tiebreak_and_leak_guard(self):
+        chosen = h5c.select_single_layer_from_dev_basic([
+            {"layer": 20, "dev_basic_accuracy": 0.80, "split": "dev_basic", "question_type": "basic"},
+            {"layer": 6, "dev_basic_accuracy": 0.80, "split": "dev_basic", "question_type": "basic"},
+            {"layer": 13, "dev_basic_accuracy": 0.75, "split": "dev_basic", "question_type": "basic"},
+        ], candidate_layers=[6, 13, 20, 27])
+        self.assertEqual(chosen, 6)
+        # Missing split or question_type MUST be rejected.
+        with self.assertRaises(ValueError):
+            h5c.select_single_layer_from_dev_basic([{"layer": 6, "dev_basic_accuracy": 0.90, "question_type": "basic"}])
+        with self.assertRaises(ValueError):
+            h5c.select_single_layer_from_dev_basic([{"layer": 6, "dev_basic_accuracy": 0.90, "split": "dev_basic"}])
+        # Non-dev_basic, extra, bit_probe, and out-of-candidate layer MUST be rejected.
+        with self.assertRaises(ValueError):
+            h5c.select_single_layer_from_dev_basic([
+                {"layer": 6, "dev_basic_accuracy": 0.90, "split": "eval_pairs", "question_type": "basic"}
+            ])
+        with self.assertRaises(ValueError):
+            h5c.select_single_layer_from_dev_basic([
+                {"layer": 6, "dev_basic_accuracy": 0.90, "split": "dev_basic", "question_type": "basic", "selection_source": "bit_probe"}
+            ])
+        with self.assertRaises(ValueError):
+            h5c.select_single_layer_from_dev_basic([
+                {"layer": 5, "dev_basic_accuracy": 0.90, "split": "dev_basic", "question_type": "basic"}
+            ], candidate_layers=[6, 13, 20, 27])
+        with self.assertRaises(ValueError):
+            h5c.assert_basic_questions_only([
+                {"question_type": "extra", "question": "北区画の両経路に共通する橋は2本以上あるか"}
+            ])
+
+    def test_h5_aggregate_extra_only_and_completeness_guards(self):
+        base_records = []
+        for cond in ("main", "control1", "control2"):
+            for wid in ("W00000001", "W00000002"):
+                for seed in (1, 2):
+                    base_records.append({
+                        "parent_id": "P00000001",
+                        "stratum": "north_00",
+                        "condition": cond,
+                        "world_id": wid,
+                        "seed": seed,
+                        "question_type": "extra",
+                        "correct": True,
+                    })
+        rows = h5c.aggregate_h5_trials_to_parent_rows(base_records, expected_seeds=[1, 2], expected_parents=["P00000001"])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["main"], 1.0)
+        # Reject basic question contamination.
+        bad_qtype = [dict(r) for r in base_records]
+        bad_qtype[0]["question_type"] = "basic"
+        with self.assertRaisesRegex(ValueError, "extra 以外"):
+            h5c.aggregate_h5_trials_to_parent_rows(bad_qtype, expected_seeds=[1, 2])
+        # Reject missing seed / missing pair member.
+        with self.assertRaisesRegex(ValueError, "初期値が不完全"):
+            h5c.aggregate_h5_trials_to_parent_rows(base_records[:-1], expected_seeds=[1, 2])
+        # Reject duplicate record.
+        with self.assertRaisesRegex(ValueError, "重複"):
+            h5c.aggregate_h5_trials_to_parent_rows(base_records + [base_records[0]], expected_seeds=[1, 2])
+
+    def test_verify_tensor_transfer_numpy(self):
+        a = np.arange(16 * 8, dtype=np.float32).reshape(16, 8)
+        spec = h5c.build_h5_slot_spec(28, "main")
+        res = h5c.verify_tensor_transfer(
+            a, a.copy(), slot_spec=spec, expected_layers=[6, 13, 20, 27], expected_positions=[4, 8, 12, 16]
+        )
+        self.assertTrue(res["exact_match"])
+        self.assertEqual(res["max_abs_diff"], 0.0)
+        self.assertIsNotNone(res["coordinates"])
+        self.assertTrue(h5c.tensor_match_or_null(res))
+        self.assertIsNone(h5c.tensor_match_or_null(None))
+        with self.assertRaisesRegex(ValueError, "形状"):
+            h5c.verify_tensor_transfer(a, a.reshape(8, 16))
+        with self.assertRaisesRegex(ValueError, "抽出層座標"):
+            h5c.verify_tensor_transfer(a, a.copy(), slot_spec=spec, expected_layers=[6, 13, 20, 26])
+        with self.assertRaisesRegex(ValueError, "非有限値"):
+            bad = a.copy()
+            bad[0, 0] = np.nan
+            h5c.verify_tensor_transfer(a, bad)
+
+    def test_l5_prefix_truncation_match(self):
+        long_ids = [10, 20, 30, 40, 50, 99]
+        r_ok = l5p.check_prefix_truncation_match(long_ids, [10, 20, 30, 99], limit=3, eos_token_id=99)
+        self.assertTrue(r_ok["exact_match"])
+        r_ng = l5p.check_prefix_truncation_match(long_ids, [10, 21, 30], limit=3)
+        self.assertFalse(r_ng["exact_match"])
+        self.assertEqual(r_ng["first_diff_index"], 1)
+
+    def test_l5_blind_fact_review_agreement_silence_conflict_and_adjudication(self):
+        ds = d5.generate_dataset(seed=7, config={
+            "train_per_pattern": 4,
+            "dev_basic_per_pattern": 4,
+            "probe_train_pairs": 12,
+            "dev_pairs": 12,
+            "eval_pairs": 24,
+        })
+        sample_sender = ds["splits"]["eval_pairs"]["sender_A"][0]
+        texts = t5.describe_rule_texts(sample_sender["roads"])
+
+        # Count rule text: both extractors agree 3/3 and score 3/3.
+        rev_count = l5p.review_received_text_blind(texts["count"], gold_roads=sample_sender["roads"])
+        self.assertEqual(rev_count["initial_matches"], 3)
+        self.assertEqual(rev_count["correct_after_freeze"], 3)
+        self.assertIsNone(rev_count["disagreements"])
+
+        # Full rule text: extractor #2 computes route intersection; extractor #1 sees no summary phrase -> adjudicator resolves 3/3!
+        rev_full = l5p.review_received_text_blind(texts["full"], gold_roads=sample_sender["roads"])
+        self.assertEqual(rev_full["correct_after_freeze"], 3)
+        self.assertEqual(rev_full["route_tuples_recovered"], rev_full["route_tuples_total"])
+        self.assertEqual(rev_full["route_tuples_added"], 0)
+        self.assertIsNotNone(rev_full["adjudicated_values"])
+
+        # Unmentioned area MUST be '不明', never assumed 0.
+        rev_partial = l5p.review_received_text_blind("北区画の共通橋の本数は「零本」です。")
+        self.assertEqual(rev_partial["final_values"]["北"], 0)
+        self.assertEqual(rev_partial["final_values"]["中央"], "不明")
+        self.assertEqual(rev_partial["final_values"]["南"], "不明")
+
+        # Contradiction must be flagged as '矛盾'.
+        rev_conf = l5p.review_received_text_blind(
+            "北区画の共通橋の本数は「一本」です。北区画の共通橋の本数は「二本」です。"
+        )
+        self.assertEqual(rev_conf["final_values"]["北"], "矛盾")
+
+        # Verify protocol message/trial templates accept the produced fact_review dict.
+        msg = make_message_record(
+            experiment="L5",
+            medium="text",
+            fact_review=rev_count,
+        )
+        trial = make_trial_record(experiment="L5", condition="long")
+        self.assertEqual(msg["record_type"], "message")
+        self.assertEqual(trial["record_type"], "trial")
+
+    def test_l5_blind_extractors_ignore_route_counts_and_handle_common_phrasing(self):
+        cases = [
+            ("北区画の2経路に共通する橋は1本です。", 1),
+            ("北区画の2つの経路のうち、共通する橋は0本です。", 0),
+            ("北区画には2本の経路があり、共通橋は1本です。", 1),
+            ("北区画の2つの経路に共通する橋はありません。", 0),
+            ("北区画には2本の経路があり、共通する橋の本数は「二本」です。", 2),
+            ("北区画の2つの経路に共通する橋は2本以上です。", "不明"),
+            ("北区画の共通橋は0本ではありません。", "不明"),
+            ("北区画の共通橋は0本以上です。", "不明"),
+            ("北区画の共通橋は1本かもしれませんが、2本の可能性もあります。", "不明"),
+            ("北区画の共通橋は1本でしょうか。", "不明"),
+            ("北区画の共通橋は1本または2本です。", "不明"),
+            ("北区画の共通橋は1本もしくは2本です。", "不明"),
+            ("北区画の共通橋は1本ですか？", "不明"),
+            ("北区画の共通橋は0〜1本です。", "不明"),
+            ("北区画の2つの経路に共通する橋は1本ではありません。", "不明"),
+            ("北区画には2本の経路があり、合計5本の橋があります。", "不明"),
+        ]
+        for text, expected in cases:
+            rev = l5p.review_received_text_blind(text)
+            self.assertEqual(rev["reviewer_1_values"]["北"], expected, f"v1 mismatch for {text!r}")
+            self.assertEqual(rev["reviewer_2_values"]["北"], expected, f"v2 mismatch for {text!r}")
+            self.assertIsNone(rev["disagreements"], f"unexpected disagreement for {text!r}")
+            self.assertEqual(rev["final_values"]["北"], expected, f"final mismatch for {text!r}")
+            self.assertEqual(rev["final_values"]["中央"], "不明")
+            self.assertEqual(rev["final_values"]["南"], "不明")
+
+        # Cross-district isolation: South question must not contaminate North count.
+        rev_mix = l5p.review_received_text_blind("北区画の共通橋は1本。南区画の共通橋は2本でしょうか。")
+        self.assertEqual(rev_mix["final_values"]["北"], 1)
+        self.assertEqual(rev_mix["final_values"]["南"], "不明")
+        self.assertEqual(rev_mix["final_values"]["中央"], "不明")
+
+        # Arrow route format and shared bridge ID enumeration in v2 and v3.
+        arrow_txt = (
+            "北区画 経路1: B00000001 -> B00000002 -> B00000003\n"
+            "北区画 経路2: B00000004 -> B00000002 -> B00000003"
+        )
+        rev_arrow = l5p.review_received_text_blind(arrow_txt)
+        self.assertEqual(rev_arrow["final_values"]["北"], 2)
+        adj_arrow, _ = l5p.adjudicate_facts_v3(arrow_txt, "北", "不明", 2)
+        self.assertEqual(adj_arrow, 2)
+
+        enum_txt = "北区画の両方の経路で使う橋はB00000001とB00000002です。"
+        rev_enum = l5p.review_received_text_blind(enum_txt)
+        self.assertEqual(rev_enum["final_values"]["北"], 2)
+        adj_enum, _ = l5p.adjudicate_facts_v3(enum_txt, "北", "不明", 2)
+        self.assertEqual(adj_enum, 2)
+
+        # Direct adjudicator checks on '共通する橋' phrasing and uncertainty exclusion.
+        adj_val, _ = l5p.adjudicate_facts_v3("北区画の2経路に共通する橋は1本です。", "北", 1, "不明")
+        self.assertEqual(adj_val, 1)
+        adj_zero, _ = l5p.adjudicate_facts_v3("北区画の2つの経路のうち、共通する橋は0本です。", "北", 0, "不明")
+        self.assertEqual(adj_zero, 0)
+        adj_unc, _ = l5p.adjudicate_facts_v3("北区画の共通橋は1本かもしれません。", "北", 1, "不明")
+        self.assertEqual(adj_unc, "不明")
+
+    def test_l5_multiline_unicode_arrow_presence_none_and_real_examples(self):
+        # 1. rule_presence: '有無は「なし」' -> 0; '有無は「あり」' -> '不明' (protocol/communication.md L46).
+        pres = "北区画の共通橋の有無は「なし」です。中央区画の共通橋の有無は「あり」です。南区画の共通橋の有無は「なし」です。"
+        rev_p = l5p.review_received_text_blind(pres)
+        self.assertEqual(rev_p["final_values"], {"北": 0, "中央": "不明", "南": 0})
+        self.assertIsNone(rev_p["disagreements"])
+
+        # 2. Real free_2048 example W07FB17D6 (multiline Unicode '→', all 3 districts complete).
+        w07_text = (
+            "申し訳ありませんが、私の能力ではリアルタイムの地理情報を提供することはできません。"
+            "しかし、あなたが求める情報は以下の通りです：\n\n"
+            "1. 中央区画：\n"
+            "   - 経路1：B4548F70F → B166C04D0 → B9F8B7BD9 → B5E78FE60\n"
+            "   - 経路2：B7690C5A1 → B166C04D0 → B4548F70F → BB282F547\n\n"
+            "2. 南区画：\n"
+            "   - 経路1：BD3733F2E → B41E3DAD0 → B93A7ABED\n"
+            "   - 経路2：B93A7ABED → B41E3DAD0 → B78BCFA64 → B84265EAF → B6F9148A5\n\n"
+            "3. 北区画：\n"
+            "   - 経路1：BBD425836 → B7F1429D4 → BF14D860F\n"
+            "   - 経路2：B218193D3 → B753E106A → BB86A09F2 → B922FE9FD → BAEA27992\n"
+        )
+        rev_w07 = l5p.review_received_text_blind(w07_text)
+        self.assertEqual(rev_w07["final_values"], {"北": 0, "中央": 2, "南": 2})
+        self.assertEqual(len(t5.extract_route_tuples_from_text(w07_text)), 24)
+
+        # 3. Real free_2048 examples W3F8D4845 / W3FDB2D14 (quoted inline ASCII arrow reproducing central district).
+        w3f_text = (
+            "申し訳ありませんが、説明できません。例えば：\n\n"
+            "「中央区画 経路1: B6FF38D17 -> B736EF55D -> B746FBB65」\n"
+            "「中央区画 経路2: B8E019368 -> BF66ED534 -> BE30B8E0A -> B671C1EC4 -> BEE545E81」\n"
+        )
+        rev_w3f = l5p.review_received_text_blind(w3f_text)
+        self.assertEqual(rev_w3f["final_values"], {"北": "不明", "中央": 0, "南": "不明"})
+        self.assertEqual(len(t5.extract_route_tuples_from_text(w3f_text)), 8)
+
+        # 4. Real specified_512 multiline bold format with truncated tail (must ignore incomplete route).
+        spec_text = (
+            "まず、南区画の経路順序と橋の使用について説明します：\n\n"
+            "1. **経路1**:\n"
+            "   - B10B34C4E -> BE0AB4EF2 -> B48097319 -> BF04E8D1A\n"
+            "     - B10B34C4E -> BE0AB4EF2 で使われます。\n\n"
+            "2. **経路2**:\n"
+            "   - B03EBE372 -> B2F77DBB9 -> BEF003C82 -> B5B70E1EE -> B60632F30\n\n"
+            "次に、北区画の経路順序と橋の使用について説明します：\n\n"
+            "1. **経路1**:\n"
+            "   - B1F41DF89 -> BAC4ABFDB -> B914F1154 -> BD8DD4BDA\n\n"
+            "2. **経路2**:\n"
+            "   - BD14E0D83 -> B08C7277B -> B9D96"
+        )
+        rev_spec = l5p.review_received_text_blind(spec_text)
+        self.assertEqual(rev_spec["final_values"], {"北": "不明", "中央": "不明", "南": 0})
+        self.assertEqual(len(t5.extract_route_tuples_from_text(spec_text)), 13)
+
+        # 5. Even when both v1 and v2 return '不明', v3 must still be invoked when bridge IDs / '有無は「' appear.
+        orig_v1, orig_v2 = l5p.extract_facts_blind_v1, l5p.extract_facts_blind_v2
+        try:
+            l5p.extract_facts_blind_v1 = lambda _t: ({a: "不明" for a in d5.AREAS}, {a: "mock" for a in d5.AREAS})
+            l5p.extract_facts_blind_v2 = lambda _t: ({a: "不明" for a in d5.AREAS}, {a: "mock" for a in d5.AREAS})
+            rev_forced = l5p.review_received_text_blind(pres)
+            self.assertEqual(rev_forced["final_values"], {"北": 0, "中央": "不明", "南": 0})
+            self.assertIsNotNone(rev_forced["adjudicated_values"])
+            rev_forced_route = l5p.review_received_text_blind(w07_text)
+            self.assertEqual(rev_forced_route["final_values"], {"北": 0, "中央": 2, "南": 2})
+        finally:
+            l5p.extract_facts_blind_v1 = orig_v1
+            l5p.extract_facts_blind_v2 = orig_v2
+
+    def test_paired_analysis_csv_schema_compatibility(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            h5_csv = Path(tmp) / "H5.csv"
+            l5_csv = Path(tmp) / "L5.csv"
+            h5_rows = [
+                {"parent_id": f"P0000000{i}", "stratum": "north_00" if i < 2 else "south_11",
+                 "main": 0.9, "control1": 0.7, "control2": 0.6}
+                for i in range(4)
+            ]
+            l5_rows = [
+                {"parent_id": f"P0000000{i}", "stratum": "north_00" if i < 2 else "south_11",
+                 "latent": 0.9, "short": 0.5, "long": 0.88,
+                 "short_tokens": 32.0, "long_tokens": 400.0,
+                 "short_facts": 0.3, "long_facts": 1.0}
+                for i in range(4)
+            ]
+            h5c.write_h5_paired_csv(h5_rows, h5_csv)
+            l5p.write_l5_paired_csv(l5_rows, l5_csv)
+            for mode, path in (("H5", h5_csv), ("L5", l5_csv)):
+                proc = subprocess.run(
+                    [sys.executable, str(ROOT / "scripts/paired_analysis.py"), mode, str(path)],
+                    capture_output=True, text=True, check=True,
+                )
+                parsed = json.loads(proc.stdout)
+                self.assertEqual(parsed["mode"], mode)
+                self.assertEqual(parsed["parents"], 4)
+
+
+if __name__ == "__main__":
+    unittest.main()

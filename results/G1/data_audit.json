@@ -1,0 +1,483 @@
+{
+  "recorded_at": "2026-12-27T14:54:27.497737+00:00",
+  "split_counts": {
+    "train": 2048,
+    "dev": 256,
+    "eval": 512
+  },
+  "split_seeds": {
+    "train": 20261301,
+    "dev": 20261302,
+    "eval": 20261303
+  },
+  "verifications": {
+    "pilot": {
+      "label": "pilot_32",
+      "worlds": 32,
+      "questions": 192,
+      "oracle_mismatches": 0,
+      "pattern_counts": {
+        "000": 4,
+        "001": 4,
+        "010": 4,
+        "011": 4,
+        "100": 4,
+        "101": 4,
+        "110": 4,
+        "111": 4
+      },
+      "area_overlap_counts": {
+        "0": 48,
+        "1": 25,
+        "2": 23
+      },
+      "button_balance": {
+        "overall": {
+          "いいえ|はい": 96,
+          "はい|いいえ": 96
+        },
+        "by_area_question": {
+          "中央::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 16,
+            "はい|いいえ": 16
+          },
+          "中央::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 16,
+            "はい|いいえ": 16
+          },
+          "北::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 16,
+            "はい|いいえ": 16
+          },
+          "北::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 16,
+            "はい|いいえ": 16
+          },
+          "南::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 16,
+            "はい|いいえ": 16
+          },
+          "南::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 16,
+            "はい|いいえ": 16
+          }
+        },
+        "balanced_overall": true
+      }
+    },
+    "train": {
+      "label": "train",
+      "worlds": 2048,
+      "questions": 12288,
+      "oracle_mismatches": 0,
+      "pattern_counts": {
+        "000": 256,
+        "001": 256,
+        "010": 256,
+        "011": 256,
+        "100": 256,
+        "101": 256,
+        "110": 256,
+        "111": 256
+      },
+      "area_overlap_counts": {
+        "0": 3072,
+        "1": 1537,
+        "2": 1535
+      },
+      "button_balance": {
+        "overall": {
+          "いいえ|はい": 6144,
+          "はい|いいえ": 6144
+        },
+        "by_area_question": {
+          "中央::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 1024,
+            "はい|いいえ": 1024
+          },
+          "中央::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 1024,
+            "はい|いいえ": 1024
+          },
+          "北::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 1024,
+            "はい|いいえ": 1024
+          },
+          "北::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 1024,
+            "はい|いいえ": 1024
+          },
+          "南::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 1024,
+            "はい|いいえ": 1024
+          },
+          "南::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 1024,
+            "はい|いいえ": 1024
+          }
+        },
+        "balanced_overall": true
+      }
+    },
+    "dev": {
+      "label": "dev",
+      "worlds": 256,
+      "questions": 1536,
+      "oracle_mismatches": 0,
+      "pattern_counts": {
+        "000": 32,
+        "001": 32,
+        "010": 32,
+        "011": 32,
+        "100": 32,
+        "101": 32,
+        "110": 32,
+        "111": 32
+      },
+      "area_overlap_counts": {
+        "0": 384,
+        "1": 189,
+        "2": 195
+      },
+      "button_balance": {
+        "overall": {
+          "いいえ|はい": 768,
+          "はい|いいえ": 768
+        },
+        "by_area_question": {
+          "中央::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 128,
+            "はい|いいえ": 128
+          },
+          "中央::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 128,
+            "はい|いいえ": 128
+          },
+          "北::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 128,
+            "はい|いいえ": 128
+          },
+          "北::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 128,
+            "はい|いいえ": 128
+          },
+          "南::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 128,
+            "はい|いいえ": 128
+          },
+          "南::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 128,
+            "はい|いいえ": 128
+          }
+        },
+        "balanced_overall": true
+      }
+    },
+    "eval": {
+      "label": "eval",
+      "worlds": 512,
+      "questions": 3072,
+      "oracle_mismatches": 0,
+      "pattern_counts": {
+        "000": 64,
+        "001": 64,
+        "010": 64,
+        "011": 64,
+        "100": 64,
+        "101": 64,
+        "110": 64,
+        "111": 64
+      },
+      "area_overlap_counts": {
+        "0": 768,
+        "1": 391,
+        "2": 377
+      },
+      "button_balance": {
+        "overall": {
+          "いいえ|はい": 1536,
+          "はい|いいえ": 1536
+        },
+        "by_area_question": {
+          "中央::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 256,
+            "はい|いいえ": 256
+          },
+          "中央::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 256,
+            "はい|いいえ": 256
+          },
+          "北::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 256,
+            "はい|いいえ": 256
+          },
+          "北::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 256,
+            "はい|いいえ": 256
+          },
+          "南::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+            "いいえ|はい": 256,
+            "はい|いいえ": 256
+          },
+          "南::橋1つの閉鎖で2経路を同時に止められるか": {
+            "いいえ|はい": 256,
+            "はい|いいえ": 256
+          }
+        },
+        "balanced_overall": true
+      }
+    }
+  },
+  "sender_leakage_audits": {
+    "pilot": {
+      "suffix_mode": "map_state",
+      "prompts_checked": 32,
+      "forbidden_terms_checked": [
+        "橋1つの閉鎖で2経路を同時に止められるか",
+        "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "閉鎖",
+        "止められる",
+        "残るか",
+        "2本以上",
+        "共通",
+        "はい",
+        "いいえ",
+        "buttons",
+        "question_id",
+        "world_id",
+        "answer",
+        "bits",
+        "正解",
+        "選択番号",
+        "ボタン"
+      ],
+      "world_ids_in_set": 32,
+      "question_ids_in_set": 192,
+      "leakage_count": 0
+    },
+    "train": {
+      "suffix_mode": "map_state",
+      "prompts_checked": 2048,
+      "forbidden_terms_checked": [
+        "橋1つの閉鎖で2経路を同時に止められるか",
+        "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "閉鎖",
+        "止められる",
+        "残るか",
+        "2本以上",
+        "共通",
+        "はい",
+        "いいえ",
+        "buttons",
+        "question_id",
+        "world_id",
+        "answer",
+        "bits",
+        "正解",
+        "選択番号",
+        "ボタン"
+      ],
+      "world_ids_in_set": 2048,
+      "question_ids_in_set": 12288,
+      "leakage_count": 0
+    },
+    "dev": {
+      "suffix_mode": "map_state",
+      "prompts_checked": 256,
+      "forbidden_terms_checked": [
+        "橋1つの閉鎖で2経路を同時に止められるか",
+        "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "閉鎖",
+        "止められる",
+        "残るか",
+        "2本以上",
+        "共通",
+        "はい",
+        "いいえ",
+        "buttons",
+        "question_id",
+        "world_id",
+        "answer",
+        "bits",
+        "正解",
+        "選択番号",
+        "ボタン"
+      ],
+      "world_ids_in_set": 256,
+      "question_ids_in_set": 1536,
+      "leakage_count": 0
+    },
+    "eval": {
+      "suffix_mode": "map_state",
+      "prompts_checked": 512,
+      "forbidden_terms_checked": [
+        "橋1つの閉鎖で2経路を同時に止められるか",
+        "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "閉鎖",
+        "止められる",
+        "残るか",
+        "2本以上",
+        "共通",
+        "はい",
+        "いいえ",
+        "buttons",
+        "question_id",
+        "world_id",
+        "answer",
+        "bits",
+        "正解",
+        "選択番号",
+        "ボタン"
+      ],
+      "world_ids_in_set": 512,
+      "question_ids_in_set": 3072,
+      "leakage_count": 0
+    }
+  },
+  "world_id_disjointness": {
+    "label": "world_id",
+    "counts": {
+      "pilot": 32,
+      "train": 2048,
+      "dev": 256,
+      "eval": 512
+    },
+    "overlaps": {
+      "pilot__train": 0,
+      "pilot__dev": 0,
+      "pilot__eval": 0,
+      "train__dev": 0,
+      "train__eval": 0,
+      "dev__eval": 0
+    }
+  },
+  "question_id_disjointness": {
+    "label": "question_id",
+    "counts": {
+      "pilot": 192,
+      "train": 12288,
+      "dev": 1536,
+      "eval": 3072
+    },
+    "overlaps": {
+      "pilot__train": 0,
+      "pilot__dev": 0,
+      "pilot__eval": 0,
+      "train__dev": 0,
+      "train__eval": 0,
+      "dev__eval": 0
+    }
+  },
+  "bridge_id_disjointness": {
+    "label": "bridge_id",
+    "counts": {
+      "pilot": 697,
+      "train": 44545,
+      "dev": 5565,
+      "eval": 11143
+    },
+    "overlaps": {
+      "pilot__train": 0,
+      "pilot__dev": 0,
+      "pilot__eval": 0,
+      "train__dev": 0,
+      "train__eval": 0,
+      "dev__eval": 0
+    }
+  },
+  "relabeled_topology_note": "bits=000 (disjoint routes of lengths [3,3,4,4,5,5]) admits only 21 unordered area-labeled (90 ordered-route) and 5 unlabeled length-pair classes across all possible bridge IDs, so relabeled topology overlap is reported transparently rather than artificially claimed to be zero. world_id, question_id, and bridge_id are strictly disjoint across pilot/train/dev/eval.",
+  "relabeled_signature_counts_labeled": {
+    "pilot": 31,
+    "train": 1474,
+    "dev": 228,
+    "eval": 443
+  },
+  "relabeled_signature_overlaps_labeled": {
+    "pilot__train": 13,
+    "pilot__dev": 3,
+    "pilot__eval": 6,
+    "train__dev": 76,
+    "train__eval": 129,
+    "dev__eval": 34
+  },
+  "relabeled_signature_counts_unlabeled": {
+    "pilot": 30,
+    "train": 1038,
+    "dev": 197,
+    "eval": 359
+  },
+  "relabeled_signature_overlaps_unlabeled": {
+    "pilot__train": 18,
+    "pilot__dev": 9,
+    "pilot__eval": 12,
+    "train__dev": 101,
+    "train__eval": 155,
+    "dev__eval": 56
+  },
+  "relabeled_signature_overlap_by_bits_labeled": {
+    "000": {
+      "train_unique": 21,
+      "dev_unique": 15,
+      "eval_unique": 18,
+      "train__dev": 15,
+      "train__eval": 18,
+      "dev__eval": 14
+    },
+    "001": {
+      "train_unique": 164,
+      "dev_unique": 29,
+      "eval_unique": 56,
+      "train__dev": 17,
+      "train__eval": 30,
+      "dev__eval": 5
+    },
+    "010": {
+      "train_unique": 150,
+      "dev_unique": 27,
+      "eval_unique": 56,
+      "train__dev": 18,
+      "train__eval": 33,
+      "dev__eval": 5
+    },
+    "011": {
+      "train_unique": 240,
+      "dev_unique": 32,
+      "eval_unique": 64,
+      "train__dev": 2,
+      "train__eval": 6,
+      "dev__eval": 0
+    },
+    "100": {
+      "train_unique": 162,
+      "dev_unique": 29,
+      "eval_unique": 58,
+      "train__dev": 15,
+      "train__eval": 33,
+      "dev__eval": 8
+    },
+    "101": {
+      "train_unique": 245,
+      "dev_unique": 32,
+      "eval_unique": 64,
+      "train__dev": 3,
+      "train__eval": 3,
+      "dev__eval": 1
+    },
+    "110": {
+      "train_unique": 239,
+      "dev_unique": 32,
+      "eval_unique": 64,
+      "train__dev": 6,
+      "train__eval": 6,
+      "dev__eval": 1
+    },
+    "111": {
+      "train_unique": 253,
+      "dev_unique": 32,
+      "eval_unique": 63,
+      "train__dev": 0,
+      "train__eval": 0,
+      "dev__eval": 0
+    }
+  }
+}
