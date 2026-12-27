@@ -1,0 +1,119 @@
+{
+  "kind": "deterministic_protocol_check_without_models",
+  "seeds": {
+    "maps": 613,
+    "precommitted": 907,
+    "question": 1051
+  },
+  "trials": 512,
+  "domain_size": 16,
+  "subset_size": 8,
+  "yes": 273,
+  "no": 239,
+  "question_drawn_after_exchange": true,
+  "inverse_checks_passed": 512,
+  "japanese_roundtrips": 512,
+  "japanese_utf8_bytes": {
+    "min": 645,
+    "max": 646,
+    "mean": 645.3515625
+  },
+  "protocols": {
+    "duplex": {
+      "logical_bits": 12,
+      "answered": 512,
+      "correct": 512,
+      "exact_part": 512,
+      "abstained": 0,
+      "coverage": 1.0,
+      "accuracy_answered": 1.0,
+      "correct_over_all": 1.0,
+      "exact_part_over_all": 1.0
+    },
+    "precommitted": {
+      "logical_bits": 12,
+      "answered": 512,
+      "correct": 256,
+      "exact_part": 29,
+      "abstained": 0,
+      "coverage": 1.0,
+      "accuracy_answered": 0.5,
+      "correct_over_all": 0.5,
+      "exact_part_over_all": 0.056640625
+    },
+    "zero": {
+      "logical_bits": 12,
+      "answered": 512,
+      "correct": 249,
+      "exact_part": 27,
+      "abstained": 0,
+      "coverage": 1.0,
+      "accuracy_answered": 0.486328125,
+      "correct_over_all": 0.486328125,
+      "exact_part_over_all": 0.052734375
+    },
+    "replaced": {
+      "logical_bits": 12,
+      "answered": 512,
+      "correct": 255,
+      "exact_part": 34,
+      "abstained": 0,
+      "coverage": 1.0,
+      "accuracy_answered": 0.498046875,
+      "correct_over_all": 0.498046875,
+      "exact_part_over_all": 0.06640625
+    },
+    "one_way_full": {
+      "logical_bits": 68,
+      "answered": 512,
+      "correct": 512,
+      "exact_part": 512,
+      "abstained": 0,
+      "coverage": 1.0,
+      "accuracy_answered": 1.0,
+      "correct_over_all": 1.0,
+      "exact_part_over_all": 1.0
+    },
+    "one_way_partial": {
+      "logical_bits": 12,
+      "answered": 66,
+      "correct": 66,
+      "exact_part": 66,
+      "abstained": 446,
+      "coverage": 0.12890625,
+      "accuracy_answered": 1.0,
+      "correct_over_all": 0.12890625,
+      "exact_part_over_all": 0.12890625
+    },
+    "one_way_japanese": {
+      "logical_bits": null,
+      "answered": 512,
+      "correct": 512,
+      "exact_part": 512,
+      "abstained": 0,
+      "coverage": 1.0,
+      "accuracy_answered": 1.0,
+      "correct_over_all": 1.0,
+      "exact_part_over_all": 1.0
+    }
+  },
+  "example": {
+    "counted_in_trials": false,
+    "messages": [
+      2,
+      9,
+      5
+    ],
+    "subset": [
+      0,
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "answer": true
+  }
+}

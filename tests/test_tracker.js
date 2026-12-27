@@ -1,0 +1,179 @@
+/* Run with Node.js 18+; no browser or third-party libraries are required. */
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const root = path.resolve(__dirname, '..');
+const html = fs.readFileSync(path.join(root, 'Signal_Tracker.html'), 'utf8');
+const {phases} = JSON.parse(fs.readFileSync(path.join(root, 'protocol/roadmap.json'), 'utf8'));
+const counts = phases.map(p=>p.tasks.length);
+const total = counts.reduce((a,b)=>a+b,0);
+const ids = phases.map(p=>p.id);
+const primary = ids.filter(id=>['H5','L5','H6','L6'].includes(id));
+const tid = n=>'T'+String(n).padStart(2,'0');
+const nodes = new Map();
+for (const match of html.matchAll(/<[^>]*?\sid="([^"]+)"[^>]*>/g)) {
+  const [, id] = match;
+  assert(!nodes.has(id), 'Duplicate element ID: ' + id);
+  const attrs = {};
+  const handlers = {};
+  const classes = new Set();
+  nodes.set(id, {
+    id, value:'', checked:false, textContent:id, hidden:false, attrs, handlers,
+    dataset: {record: match[0].match(/data-record="([^"]+)"/)?.[1],
+              field: match[0].match(/data-field="([^"]+)"/)?.[1]},
+    classList: {toggle:(name,enabled)=>enabled?classes.add(name):classes.delete(name)},
+    addEventListener:(type,fn)=>handlers[type]=fn,
+    setAttribute:(name,value)=>attrs[name]=value
+  });
+}
+const element = id => {
+  assert(nodes.has(id), 'Missing element: '+id);
+  return nodes.get(id);
+};
+assert.ok(counts.every(n=>Number.isInteger(n) && n>0));
+assert(html.includes('id="bar" max="'+total+'"'));
+assert(!html.includes('__OPTIONS__'));
+const taskTexts = phases.flatMap(p=>p.tasks);
+const escapeText = s => s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+                         .replaceAll('"','&quot;').replaceAll("'",'&#x27;');
+for (const [i,txt] of taskTexts.entries()) {
+  const id = 'T'+String(i+1).padStart(2,'0');
+  assert(html.includes('id="'+id+'-text">'+escapeText(txt)+'</span>'), id);
+}
+for (const p of phases) for (const k of ['name','dep','output','rule','fail']) {
+  assert(html.includes('id="'+p.id+'-'+k+'">'+escapeText(p[k])));
+}
+const storage = new Map();
+let consent = false;
+let question = '';
+const context = vm.createContext({
+  document: {getElementById:element, querySelectorAll:()=>[], documentElement:{classList:{add(){}}}},
+  localStorage: {getItem:key=>storage.get(key)??null, setItem:(key,v)=>storage.set(key,v)},
+  confirm:q=>{question=q;return consent;}
+});
+const run = js=>vm.runInContext(js,context);
+const code = html.match(/<script>([\s\S]+?)<\/script>/)[1];
+run(code);
+const state = ()=>JSON.parse(run('JSON.stringify(state)'));
+const set = (id,value)=>{
+  const node = element(id);
+  if (node.dataset.field==='done') node.checked = value;
+  else node.value = value;
+  element('stages').handlers.input({target:node});
+};
+assert.equal(state().tasks.length, total);
+assert.deepEqual(state().gates.map(g=>g.id), ids);
+assert.equal(element('archive').hidden,true);
+assert.equal(state().archive,null);
+const first = ids[0];
+const last = ids.at(-1);
+const checkTask = tid(total);
+set('T01-done',true);
+assert.equal(element('bar').value,1);
+assert.equal(element(first+'-bar').value,1);
+assert.equal(element(first+'-status').value,'未判定');
+set(first+'-status','達成');
+assert.match(element(first+'-alert').textContent,/判定の理由/);
+assert.equal(element('passed').textContent,'1 / '+ids.length);
+set(first+'-evidence','file.csv');
+set(checkTask+'-note','<b>実験結果</b>');
+set(checkTask+'-evidence','=1+1');
+const copy = state();
+run('state=blank(); restore(); fill()');
+assert.deepEqual(state(),copy);
+assert.equal(element(checkTask+'-note').value,'<b>実験結果</b>');
+assert.match(element(checkTask+'-print').textContent,/<b>実験結果<\/b>/);
+element('todo').checked=true;
+element('todo').onchange();
+assert.equal(element('T01').hidden,true);
+assert.equal(element('T02').hidden,false);
+element('todo').checked=false;
+element('todo').onchange();
+if (primary.length) {
+  element('major').onclick();
+  for (const id of ids) assert.equal(element(id).hidden,!primary.includes(id),id);
+  element('major').onclick();
+  for (const id of ids) assert.equal(element(id).hidden,false);
+  element('filter').value='extra';
+  element('filter').onchange();
+  for (const id of ids) assert.equal(element(id).hidden,primary.includes(id),id);
+}
+for (const [i,id] of ids.entries()) {
+  element(id+'-nav').onclick();
+  assert.equal(element('filter').value,id);
+  assert.equal(element(id).hidden,false);
+  assert.equal(element(tid(1+counts.slice(0,i).reduce((a,b)=>a+b,0))).hidden,false);
+  if (id!==first) assert.equal(element(first).hidden,true);
+  set(id+'-note','note-'+id);
+  assert.equal(state().gates[i].note,'note-'+id);
+  if (id!==first) set(id+'-status','保留');
+  assert.equal(state().gates[i].status,(id===first?'達成':'保留'));
+  element(id+'-nav').onclick();
+}
+run('state=blank(); fill()');
+context.snapshot=copy;
+run('state=validate(snapshot); fill()');
+const csv = run('makeCSV(state)');
+assert.equal(csv.trim().split('\r\n').length,total+1);
+assert(csv.includes('"T01"') && csv.includes('"'+checkTask+'"') && csv.includes('"\'=1+1"'));
+assert.equal((csv.match(/"未判定"/g)||[]).length,ids.length-1);
+for (const expr of [
+  'x.version="different"', 'x.tasks[0].done=1', 'x.tasks.pop()', 'x.gates[0].id="other"',
+  'x.gates[0].status="other"', 'x.tasks[0].evidence="X".repeat(5001)', 'x.archive={version:"invalid"}'
+]) assert.throws(()=>run('(()=>{const x=blank();'+expr+';validate(x)})()'));
+const gates = Array.from({length:7},(_,i)=>({
+  id:'G'+i,status:'達成',who:'AB',note:'reason-'+i,evidence:'link-'+i
+}));
+const legacy = {
+  version:'signal-plan-v1-b8cf59dcf2092e',start:'legacy',
+  weeks:Array.from({length:24}, (_,i)=>({
+    id:'W'+String(i+1).padStart(2,'0'),a:i===0,b:i===23,note:'note-'+i,evidence:'ref-'+i,
+    actual:'14',machine:'2'
+  })),
+  gates:gates.map(g=>({...g,date:'legacy'}))
+};
+const previous = {
+  version:'signal-plan-v2-384beb8468217b',gates,
+  tasks:Array.from({length:48}, (_,i)=>({
+    id:tid(i+1),done:true,note:'old-note-'+i,evidence:'old-ref-'+i
+  }))
+};
+const importJSON = async obj=>{
+  const text = JSON.stringify(obj);
+  const file = {size:Buffer.byteLength(text),text:async()=>text};
+  await element('file').onchange({target:{files:[file],value:'data.json'}});
+};
+(async()=>{
+  await importJSON(legacy);
+  assert.deepEqual(state(), copy);
+  assert(question.includes('旧版') && question.includes('変更されません'));
+  consent=true;
+  await importJSON(legacy);
+  assert.deepEqual(state(),{...copy,archive:legacy});
+  assert.equal(element('archive').hidden,false);
+  assert.match(element('archive-text').textContent,/note-23/);
+  await importJSON({...legacy,weeks:[]});
+  assert.deepEqual(state(),{...copy,archive:legacy});
+  await importJSON(previous);
+  const migrated = state();
+  assert.deepEqual(migrated,{...copy,archive:previous});
+  assert.match(element('archive-text').textContent,/old-note-47/);
+  assert.match(element('archive-text').textContent,/旧版 G6　達成/);
+  assert(!run('makeCSV(state)').includes('old-note-'));
+  await importJSON({...previous, tasks: previous.tasks.slice(1)});
+  assert.deepEqual(state(),migrated);
+  run('state=blank(); restore(); fill()');
+  assert.deepEqual(state(),migrated);
+  run('state=blank(); fill()');
+  await importJSON(previous);
+  assert(state().tasks.every(t=>!t.done && !t.note));
+  assert(state().gates.every(g=>g.status==='未判定'));
+  await importJSON(migrated);
+  assert.deepEqual(state(),migrated);
+  await importJSON(copy);
+  assert.deepEqual(state(),copy);
+  assert.equal(element('archive').hidden,true);
+  console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives.');
+})().catch(error=>{console.error(error);process.exitCode=1;});

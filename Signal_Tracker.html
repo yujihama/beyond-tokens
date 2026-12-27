@@ -1,0 +1,1938 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>ローカルLLMの実験と判定を記録する</title>
+<style>
+:root{--ink:#123448;--text:#26485b;--muted:#466377;--subtle:#f0f5f7;--line:#d4e1e6;--sea:#006d64;--mint:#e4f6ef;--alert:#973e0a}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--subtle);font:15px/1.65 "Hiragino Sans","Yu Gothic","Noto Sans CJK JP",system-ui,sans-serif;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+h1,h2,h3,p,ol,li,dl,dd{margin:0}
+h1{font-size:clamp(22px,3vw,31px);line-height:1.45;margin-top:6px}
+h2{font-size:clamp(18px,2vw,21px);line-height:1.45;display:flex;align-items:baseline;gap:12px}
+h3{font-size:17px;line-height:1.6}
+small,summary,.tally,.tip,#feedback{font-size:13px;color:var(--muted)}
+header{color:white;background:var(--ink);padding:22px 0 28px}
+header small{letter-spacing:.12em;font:600 12px/1.5 ui-monospace,monospace;color:#91e2d1}
+main,header>div{width:min(1120px,94%);margin:auto}
+main{padding-bottom:38px}
+.row,.actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.row{justify-content:space-between}
+.actions{gap:7px;min-width:0;max-width:100%}
+header .row{align-items:flex-end}
+button,select,input,textarea{font:inherit;color:inherit;min-width:0;max-width:100%;accent-color:var(--sea)}
+button,select,textarea{border:1px solid #b5c9d1;background:white;padding:8px 10px;border-radius:7px}
+button{font-size:13px;font-weight:600}
+button,select,summary,input[type=checkbox],label.work,label.filter{cursor:pointer}
+button:hover,select:hover{border-color:var(--sea)}
+button:disabled{cursor:default;opacity:.6}
+button:focus-visible,input:focus-visible,summary:focus-visible,textarea:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid #de9138;outline-offset:2px}
+header button{color:white;border-color:#789dac;background:transparent}
+header button.primary{background:#98e7d2;border-color:#98e7d2;color:#09343a}
+header button:hover{border-color:white}
+#feedback{margin-top:11px}
+#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+.numbers{display:grid;grid-template-columns:2fr 1fr 1fr;gap:18px}
+.numbers b{font-size:24px;display:block;line-height:1.3;letter-spacing:-.015em;margin:2px 0}
+progress{background:#dfe9ed;border:none;height:6px;width:100%;vertical-align:middle;border-radius:20px;overflow:hidden}
+progress::-webkit-progress-bar{background:#dfe9ed}
+progress::-webkit-progress-value{background:var(--sea);border-radius:20px}
+progress::-moz-progress-bar{background:var(--sea);border-radius:20px}
+nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(132px,100%),1fr));gap:7px;margin:10px 0}
+nav:empty{display:none}
+nav.major{grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
+nav.major button{background:#f1faf7;border-color:#a6d6c9}
+nav.major .id{font-size:17px}
+.major-title{margin:14px 0 0;border-top:1px solid var(--line);padding-top:11px}
+.extra-nav{padding:2px 0 11px}
+nav .label{display:block;margin:4px 0 8px;font-size:13px;line-height:1.5}
+nav.major .label{font-size:14px}
+nav .row:first-child{align-items:baseline}
+nav .row:not(:first-child){margin-top:auto}
+nav .row+progress{margin-top:4px}
+nav button{text-align:left;font-size:12px;border:1px solid var(--line);background:#f8fbfc;color:var(--text);padding:10px 11px}
+nav button{display:flex;flex-direction:column;align-items:stretch}
+nav .row{gap:2px}
+nav .row:not(:first-child){font-weight:400}
+nav button[aria-pressed=true],nav.major button[aria-pressed=true]{background:var(--mint);box-shadow:inset 0 0 0 1px var(--sea);border-color:var(--sea)}
+nav .pass{color:var(--sea)}
+.id{color:var(--sea);font:700 14px/1.5 ui-monospace,monospace}
+select{width:100%;padding:7px 9px}
+.actions select{width:auto;max-width:min(360px,100%);font-size:14px}
+input[type=checkbox]{width:19px;height:19px;flex-shrink:0;margin:0;cursor:pointer}
+label.filter{display:inline-flex;align-items:center;gap:7px;margin-left:5px;font-size:14px}
+#selection{margin:10px 0 6px;display:block}
+.tip{border-top:1px solid var(--line);margin-top:9px;padding-top:10px}
+summary{font-weight:600;color:#215571;max-width:fit-content}
+summary span{margin-left:8px;color:var(--sea)}
+details p{margin-top:7px}
+.stage{padding:0}
+.heading{padding:17px 20px;border-left:5px solid var(--sea);border-radius:11px 0 0 0}
+.heading .id{font-size:17px}
+.heading h2{flex:1 1 340px}
+.stage-label{font-size:12px;font-weight:700;border-radius:5px;padding:2px 8px;background:var(--subtle);color:#345364}
+.main .stage-label{background:var(--mint);color:var(--sea)}
+.stage:not(.main) .heading{border-color:#7996a7}
+.archive{padding-top:8px}
+.archive pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;font:inherit;font-size:14px;overflow:auto;color:var(--text);background:var(--subtle);border:1px solid var(--line);padding:10px}
+.archive button{margin-top:8px}
+dl{display:grid;grid-template-columns:7.5rem 1fr;font-size:14px;margin:0 22px 15px}
+dt,dd{padding:6px 12px;background:#f2f7f9}
+dt{font-weight:600;color:#234f63}
+dd{color:var(--text)}
+dt:nth-of-type(3),dd:nth-of-type(3){background:var(--mint);color:#0d4d49}
+ol{padding:0;list-style:none}
+li{border-top:1px solid var(--line);padding:13px 23px}
+.work{display:flex;align-items:flex-start;gap:11px}
+.work input{margin-top:3px}
+.work b{padding-top:2px}
+li.done{background:#f8fcfb}
+li.done .work span{color:#456864}
+li details{margin:4px 0 0 30px}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:10px 15px;margin-top:9px;align-items:start}
+.fields label{font-weight:600;font-size:13px;display:block;color:#224a5e;margin-bottom:4px}
+textarea{width:100%;resize:vertical;min-height:44px;display:block;line-height:1.55}
+.verdict{padding:16px 23px 20px;background:#edf8f5;border-top:1px solid #c9e3df;border-radius:0 0 11px 11px}
+.verdict h3{color:#0c5c55}
+.verdict select{min-height:44px}
+.alert,#feedback.alert{color:var(--alert);font-size:13px;font-weight:600}
+.alert:not(:empty){margin-top:8px}
+footer{margin-top:17px}
+a{color:var(--sea)}
+[hidden],.paper,html:not(.ready) .interactive{display:none!important}
+@media(max-width:970px){nav.major{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:650px){
+  #summary,li,.verdict{padding:14px}
+  .heading{padding:14px 12px}
+  .fields{grid-template-columns:1fr}
+  .numbers{grid-template-columns:1fr 1fr;gap:9px 14px}
+  .numbers div:first-child{grid-column:1/-1}
+  .numbers b{font-size:21px}
+  nav{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  nav button{padding:6px 9px}
+  nav.major .label{font-size:13px}
+  dl{grid-template-columns:1fr;margin:0 12px 12px}
+  dt{padding-bottom:0}
+  dd{padding-top:1px}
+  .actions select{width:100%;max-width:none}
+  label.filter{margin:3px 0}
+  textarea,select,.actions select{font-size:16px}
+  .work{gap:8px}
+  li details{margin-left:27px}
+}
+@media print{
+  html.ready .interactive,header small,footer{display:none!important}
+  html.ready .paper{display:block!important;white-space:pre-wrap;font-size:10pt;color:var(--text)}
+  header,body,li,li.done{background:white;color:#102f44;font-size:10pt}
+  header{padding:0} h1{font-size:17pt} h2{font-size:13pt}
+  main,header>div{width:100%}
+  .heading{padding:8px 12px;break-after:avoid}
+  .stage{border:0}
+  dl{font-size:10pt;margin:0 0 4px;break-inside:avoid}
+  li,.paper{break-inside:avoid;padding:5px 0}
+}
+</style>
+</head>
+<body>
+<header id="top"><div class="row">
+  <div><small>LOCAL LLM　/　SIGNAL LAB</small><h1>モデル間通信の実験結果を記録する</h1></div>
+  <div class="actions interactive">
+    <button class="primary" id="save">JSONを保存する</button>
+    <button id="load">JSONを読み込む</button>
+    <input id="file" type="file" accept=".json,application/json" hidden>
+    <button id="csv">CSVを保存する</button>
+  </div>
+</div></header>
+<main>
+<noscript><p>チェックと記録の保存には、JavaScriptを有効にしてこのファイルをブラウザーで開いてください。</p></noscript>
+<p id="feedback" class="interactive" role="status"></p>
+<section id="summary" class="interactive" aria-label="実験全体の進捗">
+  <div class="numbers">
+    <div><small>全体で完了した作業</small><b id="total"></b><progress id="bar" max="80" value="0" aria-label="完了した作業数"></progress></div>
+    <div><small>判定を記入した段階</small><b id="recorded"></b></div>
+    <div><small>条件を達成した段階</small><b id="passed"></b></div>
+  </div>
+  <div>
+    <div class="row major-title">
+      <h3>⑤の複数層・複数位置の伝達と⑥の双方向交換を検証する</h3>
+      <button id="major" aria-pressed="false">主試験だけを表示する</button>
+    </div>
+    <p class="tip">H5とH6で内部状態の渡し方を比較します。L5とL6では自然文のトークン数を増やすと正答率の差が縮まるかを調べます。</p>
+    <nav class="major" aria-label="主試験を選ぶ">
+    <button data-filter="H5" id="H5-nav" aria-pressed="false" aria-controls="H5"
+            aria-label="H5 ⑤ 複数の層と位置を使う効果を測る">
+      <span class="row"><b class="id">H5</b><span id="H5-badge"></span></span>
+      <span class="label">⑤ 複数の層と位置を使う効果を測る</span>
+      <span class="row"><span id="H5-progress"></span><span id="H5-pct"></span></span>
+      <progress id="H5-bar" max="8" value="0" aria-label="H5の進捗"></progress>
+    </button>
+    <button data-filter="L5" id="L5-nav" aria-pressed="false" aria-controls="L5"
+            aria-label="L5 ⑤ 自然文の長さと記載内容を分けて調べる">
+      <span class="row"><b class="id">L5</b><span id="L5-badge"></span></span>
+      <span class="label">⑤ 自然文の長さと記載内容を分けて調べる</span>
+      <span class="row"><span id="L5-progress"></span><span id="L5-pct"></span></span>
+      <progress id="L5-bar" max="8" value="0" aria-label="L5の進捗"></progress>
+    </button>
+    <button data-filter="H6" id="H6-nav" aria-pressed="false" aria-controls="H6"
+            aria-label="H6 ⑥ 相手の信号に応じた返信の効果を測る">
+      <span class="row"><b class="id">H6</b><span id="H6-badge"></span></span>
+      <span class="label">⑥ 相手の信号に応じた返信の効果を測る</span>
+      <span class="row"><span id="H6-progress"></span><span id="H6-pct"></span></span>
+      <progress id="H6-bar" max="8" value="0" aria-label="H6の進捗"></progress>
+    </button>
+    <button data-filter="L6" id="L6-nav" aria-pressed="false" aria-controls="L6"
+            aria-label="L6 ⑥ 自然文の往復と内部表現の往復を比較する">
+      <span class="row"><b class="id">L6</b><span id="L6-badge"></span></span>
+      <span class="label">⑥ 自然文の往復と内部表現の往復を比較する</span>
+      <span class="row"><span id="L6-progress"></span><span id="L6-pct"></span></span>
+      <progress id="L6-bar" max="8" value="0" aria-label="L6の進捗"></progress>
+    </button></nav>
+  </div>
+  <details class="extra-nav">
+    <summary>事前検査と追加試験の進捗を確認する</summary>
+    <nav aria-label="事前検査または追加試験を選ぶ">
+    <button data-filter="G0" id="G0-nav" aria-pressed="false" aria-controls="G0"
+            aria-label="G0 内部状態の測定方法を検証する">
+      <span class="row"><b class="id">G0</b><span id="G0-badge"></span></span>
+      <span class="label">内部状態の測定方法を検証する</span>
+      <span class="row"><span id="G0-progress"></span><span id="G0-pct"></span></span>
+      <progress id="G0-bar" max="4" value="0" aria-label="G0の進捗"></progress>
+    </button>
+    <button data-filter="G1" id="G1-nav" aria-pressed="false" aria-controls="G1"
+            aria-label="G1 信号を送受信できるか確かめる">
+      <span class="row"><b class="id">G1</b><span id="G1-badge"></span></span>
+      <span class="label">信号を送受信できるか確かめる</span>
+      <span class="row"><span id="G1-progress"></span><span id="G1-pct"></span></span>
+      <progress id="G1-bar" max="8" value="0" aria-label="G1の進捗"></progress>
+    </button>
+    <button data-filter="G2" id="G2-nav" aria-pressed="false" aria-controls="G2"
+            aria-label="G2 送信側だけで通信記号を選ぶ">
+      <span class="row"><b class="id">G2</b><span id="G2-badge"></span></span>
+      <span class="label">送信側だけで通信記号を選ぶ</span>
+      <span class="row"><span id="G2-progress"></span><span id="G2-pct"></span></span>
+      <progress id="G2-bar" max="8" value="0" aria-label="G2の進捗"></progress>
+    </button>
+    <button data-filter="G3" id="G3-nav" aria-pressed="false" aria-controls="G3"
+            aria-label="G3 入力トークンを追加して検証する">
+      <span class="row"><b class="id">G3</b><span id="G3-badge"></span></span>
+      <span class="label">入力トークンを追加して検証する</span>
+      <span class="row"><span id="G3-progress"></span><span id="G3-pct"></span></span>
+      <progress id="G3-bar" max="8" value="0" aria-label="G3の進捗"></progress>
+    </button>
+    <button data-filter="G4" id="G4-nav" aria-pressed="false" aria-controls="G4"
+            aria-label="G4 介入を選ぶAIの予測精度を比較する">
+      <span class="row"><b class="id">G4</b><span id="G4-badge"></span></span>
+      <span class="label">介入を選ぶAIの予測精度を比較する</span>
+      <span class="row"><span id="G4-progress"></span><span id="G4-pct"></span></span>
+      <progress id="G4-bar" max="6" value="0" aria-label="G4の進捗"></progress>
+    </button>
+    <button data-filter="G5" id="G5-nav" aria-pressed="false" aria-controls="G5"
+            aria-label="G5 受信モデルと課題を変えて検証する">
+      <span class="row"><b class="id">G5</b><span id="G5-badge"></span></span>
+      <span class="label">受信モデルと課題を変えて検証する</span>
+      <span class="row"><span id="G5-progress"></span><span id="G5-pct"></span></span>
+      <progress id="G5-bar" max="8" value="0" aria-label="G5の進捗"></progress>
+    </button>
+    <button data-filter="G6" id="G6-nav" aria-pressed="false" aria-controls="G6"
+            aria-label="G6 参加者の正答率の変化を比較する">
+      <span class="row"><b class="id">G6</b><span id="G6-badge"></span></span>
+      <span class="label">参加者の正答率の変化を比較する</span>
+      <span class="row"><span id="G6-progress"></span><span id="G6-pct"></span></span>
+      <progress id="G6-bar" max="6" value="0" aria-label="G6の進捗"></progress>
+    </button></nav>
+  </details>
+  <div class="row">
+    <div class="actions">
+      <select id="filter" aria-label="表示する段階"><option value="all">すべての段階を表示する</option><option value="major">主試験だけを表示する</option><option value="extra">事前検査と追加試験を表示する</option><option value="G0">G0　内部状態の測定方法を検証する</option><option value="G1">G1　信号を送受信できるか確かめる</option><option value="H5">H5　⑤ 複数の層と位置を使う効果を測る</option><option value="L5">L5　⑤ 自然文の長さと記載内容を分けて調べる</option><option value="H6">H6　⑥ 相手の信号に応じた返信の効果を測る</option><option value="L6">L6　⑥ 自然文の往復と内部表現の往復を比較する</option><option value="G2">G2　送信側だけで通信記号を選ぶ</option><option value="G3">G3　入力トークンを追加して検証する</option><option value="G4">G4　介入を選ぶAIの予測精度を比較する</option><option value="G5">G5　受信モデルと課題を変えて検証する</option><option value="G6">G6　参加者の正答率の変化を比較する</option></select>
+      <label class="filter"><input id="todo" type="checkbox">未完了の作業だけを表示する</label>
+    </div>
+    <div class="actions">
+      <button id="expand">記録欄を開く</button><button id="next">未完了の作業に移動する</button><button id="print">表示範囲を印刷する</button>
+    </div>
+  </div>
+  <small id="selection"></small>
+  <p class="tip">作業を終えたらチェックしてください。各段階の判定は、実験の結果を確認してから選択してください。チェックだけで判定が変更されることはありません。</p>
+  <details><summary>記録の保存方法を確認する</summary>
+    <p>入力内容はこのブラウザーに保存されます。ファイルの移動やブラウザーの変更で記録を引き継げない場合があります。終了前にJSONを保存してください。現行版のJSONを読み込むと、確認後に保存済みの記録が置き換えられます。</p>
+    <p>CSVには現行版の作業80件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
+    <p>旧版のJSONを読み込むと、旧版の内容も現行版のJSONに保存されます。作業内容や判定条件が変わったため、旧版の記録は作業欄や判定欄に転記されません。</p>
+  </details>
+  <details class="archive" id="archive" hidden>
+    <summary>旧版の記録を確認する</summary>
+    <p>旧版の作業番号と判定を表示しています。これらは現行版の集計には含まれません。</p>
+    <button id="archive-save">旧版のJSONを保存する</button>
+    <pre id="archive-text" tabindex="0"></pre>
+  </details>
+</section>
+<div id="stages">
+    <section id="G0" class="stage setup" aria-labelledby="G0-name">
+      <div class="row heading">
+        <h2><b class="id">G0</b><span id="G0-name">内部状態の測定方法を検証する</span></h2>
+        <span class="stage-label">事前検査</span>
+        <span id="G0-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="G0-dep">最初に実施する。</dd><dt>成果物</dt><dd id="G0-output">入力ペア、環境情報、測定誤差、介入結果を保存する。</dd><dt>達成条件</dt><dd id="G0-rule">全32組で入力と候補のトークン条件を満たし、置換誤差が許容範囲内に収まる。24組以上で参照文の候補間ロジット差が基準文を上回る。</dd><dt>未達の場合</dt><dd id="G0-fail">層と位置の指定、置換処理、計算精度を点検する。入力を変えた場合は別の試験として記録する。</dd></dl>
+      <ol>
+    <li id="T01">
+      <label class="work">
+        <input class="interactive" id="T01-done" type="checkbox" data-record="T01" data-field="done">
+        <b class="id">T01</b><span id="T01-text">小型ネットワークの25試行を再計算し、配布値と照合する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T01の記録を編集する<span id="T01-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T01-note">実験の結果と残った作業</label><textarea id="T01-note" data-record="T01" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T01-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T01-evidence" data-record="T01" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T01-print"></div>
+    </li>
+    <li id="T02">
+      <label class="work">
+        <input class="interactive" id="T02-done" type="checkbox" data-record="T02" data-field="done">
+        <b class="id">T02</b><span id="T02-text">モデルの版とGPUの仕様を記録し、入力1組で層ごとの出力を調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T02の記録を編集する<span id="T02-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T02-note">実験の結果と残った作業</label><textarea id="T02-note" data-record="T02" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T02-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T02-evidence" data-record="T02" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T02-print"></div>
+    </li>
+    <li id="T03">
+      <label class="work">
+        <input class="interactive" id="T03-done" type="checkbox" data-record="T03" data-field="done">
+        <b class="id">T03</b><span id="T03-text">入力32組で基準文と参照文を入れ替え、両方向の置換結果を記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T03の記録を編集する<span id="T03-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T03-note">実験の結果と残った作業</label><textarea id="T03-note" data-record="T03" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T03-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T03-evidence" data-record="T03" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T03-print"></div>
+    </li>
+    <li id="T04">
+      <label class="work">
+        <input class="interactive" id="T04-done" type="checkbox" data-record="T04" data-field="done">
+        <b class="id">T04</b><span id="T04-text">同一値、共通接頭部、最終層の置換誤差と最大メモリ使用量を調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T04の記録を編集する<span id="T04-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T04-note">実験の結果と残った作業</label><textarea id="T04-note" data-record="T04" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T04-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T04-evidence" data-record="T04" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T04-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>G0の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="G0-status">判定</label>
+            <select id="G0-status" data-record="G0" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="G0-who">判定者の識別記号</label><textarea id="G0-who" data-record="G0" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="G0-note">判定の理由と次の対応</label><textarea id="G0-note" data-record="G0" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="G0-evidence">集計表または判定票の保存先</label><textarea id="G0-evidence" data-record="G0" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="G0-alert"></p>
+      </div>
+      <div class="paper" id="G0-print"></div>
+    </section>
+    <section id="G1" class="stage setup" aria-labelledby="G1-name">
+      <div class="row heading">
+        <h2><b class="id">G1</b><span id="G1-name">信号を送受信できるか確かめる</span></h2>
+        <span class="stage-label">事前検査</span>
+        <span id="G1-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="G1-dep">G0を達成してから実施する。</dd><dt>成果物</dt><dd id="G1-output">通信の設定、各対照の正答率、信号交換の結果を保存する。</dd><dt>達成条件</dt><dd id="G1-rule">連続信号の正答率が75%以上で、遮断時と無作為に入れ替えた場合のそれぞれを10ポイント以上上回る。それぞれの差の95%信頼区間の下限が0を超える。</dd><dt>未達の場合</dt><dd id="G1-fail">全文入力、入出力の対応、信号の注入位置を調べる。実装の検査が済めば、単一位置での未達も記録して⑤と⑥を試す。</dd></dl>
+      <ol>
+    <li id="T05">
+      <label class="work">
+        <input class="interactive" id="T05-done" type="checkbox" data-record="T05" data-field="done">
+        <b class="id">T05</b><span id="T05-text">地図32件の採点を検証し、訓練用と開発用の地図を追加する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T05の記録を編集する<span id="T05-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T05-note">実験の結果と残った作業</label><textarea id="T05-note" data-record="T05" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T05-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T05-evidence" data-record="T05" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T05-print"></div>
+    </li>
+    <li id="T06">
+      <label class="work">
+        <input class="interactive" id="T06-done" type="checkbox" data-record="T06" data-field="done">
+        <b class="id">T06</b><span id="T06-text">送信側への質問の混入を調べ、橋の閉鎖結果と3ビットの正解を照合する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T06の記録を編集する<span id="T06-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T06-note">実験の結果と残った作業</label><textarea id="T06-note" data-record="T06" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T06-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T06-evidence" data-record="T06" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T06-print"></div>
+    </li>
+    <li id="T07">
+      <label class="work">
+        <input class="interactive" id="T07-done" type="checkbox" data-record="T07" data-field="done">
+        <b class="id">T07</b><span id="T07-text">単体モデル、通信遮断、自然文による通信の正答率と計算量を測る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T07の記録を編集する<span id="T07-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T07-note">実験の結果と残った作業</label><textarea id="T07-note" data-record="T07" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T07-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T07-evidence" data-record="T07" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T07-print"></div>
+    </li>
+    <li id="T08">
+      <label class="work">
+        <input class="interactive" id="T08-done" type="checkbox" data-record="T08" data-field="done">
+        <b class="id">T08</b><span id="T08-text">選択肢の順序を入れ替え、ボタンの位置が回答に与える影響を調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T08の記録を編集する<span id="T08-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T08-note">実験の結果と残った作業</label><textarea id="T08-note" data-record="T08" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T08-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T08-evidence" data-record="T08" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T08-print"></div>
+    </li>
+    <li id="T09">
+      <label class="work">
+        <input class="interactive" id="T09-done" type="checkbox" data-record="T09" data-field="done">
+        <b class="id">T09</b><span id="T09-text">次元数を削減せずに最終位置の隠れ状態を1個渡し、受信モデルの入力を検査する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T09の記録を編集する<span id="T09-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T09-note">実験の結果と残った作業</label><textarea id="T09-note" data-record="T09" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T09-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T09-evidence" data-record="T09" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T09-print"></div>
+    </li>
+    <li id="T10">
+      <label class="work">
+        <input class="interactive" id="T10-done" type="checkbox" data-record="T10" data-field="done">
+        <b class="id">T10</b><span id="T10-text">開発用の地図で同一値の再送、信号の遮断、別の地図の信号への置換を試す。</span>
+      </label>
+      <details class="interactive">
+        <summary>T10の記録を編集する<span id="T10-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T10-note">実験の結果と残った作業</label><textarea id="T10-note" data-record="T10" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T10-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T10-evidence" data-record="T10" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T10-print"></div>
+    </li>
+    <li id="T11">
+      <label class="work">
+        <input class="interactive" id="T11-done" type="checkbox" data-record="T11" data-field="done">
+        <b class="id">T11</b><span id="T11-text">未使用の地図で初期値を5通り試し、同じ地図で各対照と比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T11の記録を編集する<span id="T11-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T11-note">実験の結果と残った作業</label><textarea id="T11-note" data-record="T11" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T11-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T11-evidence" data-record="T11" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T11-print"></div>
+    </li>
+    <li id="T12">
+      <label class="work">
+        <input class="interactive" id="T12-done" type="checkbox" data-record="T12" data-field="done">
+        <b class="id">T12</b><span id="T12-text">信号交換後の回答が変化した方向と正答率差の信頼区間を調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T12の記録を編集する<span id="T12-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T12-note">実験の結果と残った作業</label><textarea id="T12-note" data-record="T12" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T12-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T12-evidence" data-record="T12" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T12-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>G1の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="G1-status">判定</label>
+            <select id="G1-status" data-record="G1" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="G1-who">判定者の識別記号</label><textarea id="G1-who" data-record="G1" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="G1-note">判定の理由と次の対応</label><textarea id="G1-note" data-record="G1" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="G1-evidence">集計表または判定票の保存先</label><textarea id="G1-evidence" data-record="G1" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="G1-alert"></p>
+      </div>
+      <div class="paper" id="G1-print"></div>
+    </section>
+    <section id="H5" class="stage main" aria-labelledby="H5-name">
+      <div class="row heading">
+        <h2><b class="id">H5</b><span id="H5-name">⑤ 複数の層と位置を使う効果を測る</span></h2>
+        <span class="stage-label">主試験</span>
+        <span id="H5-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="H5-dep">G1で送受信と採点の実装を検査してから実施する。</dd><dt>成果物</dt><dd id="H5-output">層数と位置数の比較表、介入結果、受信前後の復元率を保存する。</dd><dt>達成条件</dt><dd id="H5-rule">追加質問で4層×4位置の正答率が、1層×16位置と4層×1位置の反復の両方を5ポイント以上上回り、各差の95%信頼区間の下限が0を超える。</dd><dt>未達の場合</dt><dd id="H5-fail">効果が確認できた条件だけを示す。情報が不足した場合と、受信側が情報を利用できなかった場合を分ける。</dd></dl>
+      <ol>
+    <li id="T13">
+      <label class="work">
+        <input class="interactive" id="T13-done" type="checkbox" data-record="T13" data-field="done">
+        <b class="id">T13</b><span id="T13-text">地図の末尾に固定の16位置を用意し、抽出層と位置の番号を登録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T13の記録を編集する<span id="T13-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T13-note">実験の結果と残った作業</label><textarea id="T13-note" data-record="T13" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T13-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T13-evidence" data-record="T13" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T13-print"></div>
+    </li>
+    <li id="T14">
+      <label class="work">
+        <input class="interactive" id="T14-done" type="checkbox" data-record="T14" data-field="done">
+        <b class="id">T14</b><span id="T14-text">送信時と受信直前のテンソルの形状、精度、並び、値を照合する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T14の記録を編集する<span id="T14-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T14-note">実験の結果と残った作業</label><textarea id="T14-note" data-record="T14" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T14-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T14-evidence" data-record="T14" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T14-print"></div>
+    </li>
+    <li id="T15">
+      <label class="work">
+        <input class="interactive" id="T15-done" type="checkbox" data-record="T15" data-field="done">
+        <b class="id">T15</b><span id="T15-text">1層と4層、1位置と4位置を組み合わせ、受信時の入力長を揃える。</span>
+      </label>
+      <details class="interactive">
+        <summary>T15の記録を編集する<span id="T15-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T15-note">実験の結果と残った作業</label><textarea id="T15-note" data-record="T15" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T15-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T15-evidence" data-record="T15" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T15-print"></div>
+    </li>
+    <li id="T16">
+      <label class="work">
+        <input class="interactive" id="T16-done" type="checkbox" data-record="T16" data-field="done">
+        <b class="id">T16</b><span id="T16-text">16ベクトルのまま、1層×16位置と4層×1位置の反復を比較対象に加える。</span>
+      </label>
+      <details class="interactive">
+        <summary>T16の記録を編集する<span id="T16-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T16-note">実験の結果と残った作業</label><textarea id="T16-note" data-record="T16" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T16-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T16-evidence" data-record="T16" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T16-print"></div>
+    </li>
+    <li id="T17">
+      <label class="work">
+        <input class="interactive" id="T17-done" type="checkbox" data-record="T17" data-field="done">
+        <b class="id">T17</b><span id="T17-text">共通橋が1本と2本の対を作り、元の6問の正解が同じか調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T17の記録を編集する<span id="T17-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T17-note">実験の結果と残った作業</label><textarea id="T17-note" data-record="T17" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T17-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T17-evidence" data-record="T17" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T17-print"></div>
+    </li>
+    <li id="T18">
+      <label class="work">
+        <input class="interactive" id="T18-done" type="checkbox" data-record="T18" data-field="done">
+        <b class="id">T18</b><span id="T18-text">層単位と位置単位の交換で対象区画と他区画の回答がどう変わるか測る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T18の記録を編集する<span id="T18-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T18-note">実験の結果と残った作業</label><textarea id="T18-note" data-record="T18" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T18-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T18-evidence" data-record="T18" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T18-print"></div>
+    </li>
+    <li id="T19">
+      <label class="work">
+        <input class="interactive" id="T19-done" type="checkbox" data-record="T19" data-field="done">
+        <b class="id">T19</b><span id="T19-text">送信前と受信後の状態から共通橋の本数を予測し、正答率を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T19の記録を編集する<span id="T19-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T19-note">実験の結果と残った作業</label><textarea id="T19-note" data-record="T19" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T19-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T19-evidence" data-record="T19" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T19-print"></div>
+    </li>
+    <li id="T20">
+      <label class="work">
+        <input class="interactive" id="T20-done" type="checkbox" data-record="T20" data-field="done">
+        <b class="id">T20</b><span id="T20-text">未使用の親地図で主比較を採点し、回答の変化と信頼区間を記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T20の記録を編集する<span id="T20-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T20-note">実験の結果と残った作業</label><textarea id="T20-note" data-record="T20" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T20-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T20-evidence" data-record="T20" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T20-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>H5の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="H5-status">判定</label>
+            <select id="H5-status" data-record="H5" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="H5-who">判定者の識別記号</label><textarea id="H5-who" data-record="H5" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="H5-note">判定の理由と次の対応</label><textarea id="H5-note" data-record="H5" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="H5-evidence">集計表または判定票の保存先</label><textarea id="H5-evidence" data-record="H5" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="H5-alert"></p>
+      </div>
+      <div class="paper" id="H5-print"></div>
+    </section>
+    <section id="L5" class="stage main" aria-labelledby="L5-name">
+      <div class="row heading">
+        <h2><b class="id">L5</b><span id="L5-name">⑤ 自然文の長さと記載内容を分けて調べる</span></h2>
+        <span class="stage-label">主試験</span>
+        <span id="L5-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="L5-dep">H5の送受信条件を開発用データで固定してから実施する。</dd><dt>成果物</dt><dd id="L5-output">長さ別の正答率、実長、伝達した事実、欠落の内訳を保存する。</dd><dt>達成条件</dt><dd id="L5-rule">正答率差の95%信頼区間で、短文−内部表現の上限が−5ポイント未満、長文−短文の下限が0超、長文−内部表現の下限が−5ポイント超となる。短文で上限が効き、長文で実長と事実の再現率が増え、受信時の欠落がなければ上限不足を支持する。</dd><dt>未達の場合</dt><dd id="L5-fail">同じ長さで内容を変えた結果、全文の復元、情報の追記、受信側の読解を調べる。証拠が足りなければ保留する。</dd></dl>
+      <ol>
+    <li id="T21">
+      <label class="work">
+        <input class="interactive" id="T21-done" type="checkbox" data-record="T21" data-field="done">
+        <b class="id">T21</b><span id="T21-text">質問を隠したまま送信側の自由記述、指定項目付きの説明、全経路の規則文を準備する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T21の記録を編集する<span id="T21-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T21-note">実験の結果と残った作業</label><textarea id="T21-note" data-record="T21" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T21-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T21-evidence" data-record="T21" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T21-print"></div>
+    </li>
+    <li id="T22">
+      <label class="work">
+        <input class="interactive" id="T22-done" type="checkbox" data-record="T22" data-field="done">
+        <b class="id">T22</b><span id="T22-text">32、128、512、2,048トークンの上限と、全文を渡す条件を設定する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T22の記録を編集する<span id="T22-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T22-note">実験の結果と残った作業</label><textarea id="T22-note" data-record="T22" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T22-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T22-evidence" data-record="T22" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T22-print"></div>
+    </li>
+    <li id="T23">
+      <label class="work">
+        <input class="interactive" id="T23-done" type="checkbox" data-record="T23" data-field="done">
+        <b class="id">T23</b><span id="T23-text">上限到達率、実際の生成数、受信側での切り捨てを記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T23の記録を編集する<span id="T23-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T23-note">実験の結果と残った作業</label><textarea id="T23-note" data-record="T23" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T23-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T23-evidence" data-record="T23" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T23-print"></div>
+    </li>
+    <li id="T24">
+      <label class="work">
+        <input class="interactive" id="T24-done" type="checkbox" data-record="T24" data-field="done">
+        <b class="id">T24</b><span id="T24-text">同じ長文の先頭部分と、短い上限で生成し直した文を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T24の記録を編集する<span id="T24-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T24-note">実験の結果と残った作業</label><textarea id="T24-note" data-record="T24" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T24-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T24-evidence" data-record="T24" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T24-print"></div>
+    </li>
+    <li id="T25">
+      <label class="work">
+        <input class="interactive" id="T25-done" type="checkbox" data-record="T25" data-field="done">
+        <b class="id">T25</b><span id="T25-text">同じトークン数で共通橋の有無と本数を伝え、内容による差を調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T25の記録を編集する<span id="T25-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T25-note">実験の結果と残った作業</label><textarea id="T25-note" data-record="T25" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T25-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T25-evidence" data-record="T25" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T25-print"></div>
+    </li>
+    <li id="T26">
+      <label class="work">
+        <input class="interactive" id="T26-done" type="checkbox" data-record="T26" data-field="done">
+        <b class="id">T26</b><span id="T26-text">規則文から地図を復元し、独立した採点処理と受信モデルの回答を照合する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T26の記録を編集する<span id="T26-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T26-note">実験の結果と残った作業</label><textarea id="T26-note" data-record="T26" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T26-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T26-evidence" data-record="T26" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T26-print"></div>
+    </li>
+    <li id="T27">
+      <label class="work">
+        <input class="interactive" id="T27-done" type="checkbox" data-record="T27" data-field="done">
+        <b class="id">T27</b><span id="T27-text">欠落した事実の追記と同じ長さの無関連な追記を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T27の記録を編集する<span id="T27-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T27-note">実験の結果と残った作業</label><textarea id="T27-note" data-record="T27" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T27-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T27-evidence" data-record="T27" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T27-print"></div>
+    </li>
+    <li id="T28">
+      <label class="work">
+        <input class="interactive" id="T28-done" type="checkbox" data-record="T28" data-field="done">
+        <b class="id">T28</b><span id="T28-text">新しい地図で短文、長文、内部表現を比較し、差の原因と保留事項を記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T28の記録を編集する<span id="T28-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T28-note">実験の結果と残った作業</label><textarea id="T28-note" data-record="T28" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T28-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T28-evidence" data-record="T28" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T28-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>L5の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="L5-status">判定</label>
+            <select id="L5-status" data-record="L5" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="L5-who">判定者の識別記号</label><textarea id="L5-who" data-record="L5" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="L5-note">判定の理由と次の対応</label><textarea id="L5-note" data-record="L5" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="L5-evidence">集計表または判定票の保存先</label><textarea id="L5-evidence" data-record="L5" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="L5-alert"></p>
+      </div>
+      <div class="paper" id="L5-print"></div>
+    </section>
+    <section id="H6" class="stage main" aria-labelledby="H6-name">
+      <div class="row heading">
+        <h2><b class="id">H6</b><span id="H6-name">⑥ 相手の信号に応じた返信の効果を測る</span></h2>
+        <span class="stage-label">主試験</span>
+        <span id="H6-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="H6-dep">G1の実装を検査し、双方の入力を分けてから実施する。H5の達成は条件に含めない。</dd><dt>成果物</dt><dd id="H6-output">各送信の記録、返信の介入結果、送信量と計算量の比較表を保存する。</dd><dt>達成条件</dt><dd id="H6-rule">3送信の正答率が、同じ総量の一方向通信と、初回信号を見ずに返信する対照の両方を5ポイント以上上回り、各差の95%信頼区間の下限が0を超える。</dd><dt>未達の場合</dt><dd id="H6-fail">返信の遮断、交換、再送の結果から、送信量、相手の情報、反復計算のどれで差が縮むか調べる。</dd></dl>
+      <ol>
+    <li id="T29">
+      <label class="work">
+        <input class="interactive" id="T29-done" type="checkbox" data-record="T29" data-field="done">
+        <b class="id">T29</b><span id="T29-text">区画から橋、橋から部品を求める課題を作り、二つの対応表を別々に渡す。</span>
+      </label>
+      <details class="interactive">
+        <summary>T29の記録を編集する<span id="T29-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T29-note">実験の結果と残った作業</label><textarea id="T29-note" data-record="T29" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T29-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T29-evidence" data-record="T29" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T29-print"></div>
+    </li>
+    <li id="T30">
+      <label class="work">
+        <input class="interactive" id="T30-done" type="checkbox" data-record="T30" data-field="done">
+        <b class="id">T30</b><span id="T30-text">通信後に採点用の問いを提示し、通信中に正解や質問が含まれないか検査する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T30の記録を編集する<span id="T30-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T30-note">実験の結果と残った作業</label><textarea id="T30-note" data-record="T30" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T30-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T30-evidence" data-record="T30" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T30-print"></div>
+    </li>
+    <li id="T31">
+      <label class="work">
+        <input class="interactive" id="T31-done" type="checkbox" data-record="T31" data-field="done">
+        <b class="id">T31</b><span id="T31-text">AからB、BからA、AからBの順に送信し、状態の更新前後を保存する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T31の記録を編集する<span id="T31-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T31-note">実験の結果と残った作業</label><textarea id="T31-note" data-record="T31" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T31-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T31-evidence" data-record="T31" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T31-print"></div>
+    </li>
+    <li id="T32">
+      <label class="work">
+        <input class="interactive" id="T32-done" type="checkbox" data-record="T32" data-field="done">
+        <b class="id">T32</b><span id="T32-text">合計48ベクトルの一方向通信と、計算回数を揃えた一方向通信を用意する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T32の記録を編集する<span id="T32-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T32-note">実験の結果と残った作業</label><textarea id="T32-note" data-record="T32" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T32-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T32-evidence" data-record="T32" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T32-print"></div>
+    </li>
+    <li id="T33">
+      <label class="work">
+        <input class="interactive" id="T33-done" type="checkbox" data-record="T33" data-field="done">
+        <b class="id">T33</b><span id="T33-text">初回信号を見ずに作る返信と、返信をゼロにした場合を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T33の記録を編集する<span id="T33-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T33-note">実験の結果と残った作業</label><textarea id="T33-note" data-record="T33" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T33-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T33-evidence" data-record="T33" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T33-print"></div>
+    </li>
+    <li id="T34">
+      <label class="work">
+        <input class="interactive" id="T34-done" type="checkbox" data-record="T34" data-field="done">
+        <b class="id">T34</b><span id="T34-text">別の事例の返信を渡し、最終送信を再計算した場合と固定した場合を比べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T34の記録を編集する<span id="T34-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T34-note">実験の結果と残った作業</label><textarea id="T34-note" data-record="T34" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T34-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T34-evidence" data-record="T34" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T34-print"></div>
+    </li>
+    <li id="T35">
+      <label class="work">
+        <input class="interactive" id="T35-done" type="checkbox" data-record="T35" data-field="done">
+        <b class="id">T35</b><span id="T35-text">同じ総送信量での比較と、送信ごとの量を固定した追加比較を分ける。</span>
+      </label>
+      <details class="interactive">
+        <summary>T35の記録を編集する<span id="T35-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T35-note">実験の結果と残った作業</label><textarea id="T35-note" data-record="T35" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T35-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T35-evidence" data-record="T35" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T35-print"></div>
+    </li>
+    <li id="T36">
+      <label class="work">
+        <input class="interactive" id="T36-done" type="checkbox" data-record="T36" data-field="done">
+        <b class="id">T36</b><span id="T36-text">未使用の事例で返信の効果を採点し、二つの対照に対する差を記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T36の記録を編集する<span id="T36-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T36-note">実験の結果と残った作業</label><textarea id="T36-note" data-record="T36" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T36-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T36-evidence" data-record="T36" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T36-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>H6の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="H6-status">判定</label>
+            <select id="H6-status" data-record="H6" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="H6-who">判定者の識別記号</label><textarea id="H6-who" data-record="H6" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="H6-note">判定の理由と次の対応</label><textarea id="H6-note" data-record="H6" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="H6-evidence">集計表または判定票の保存先</label><textarea id="H6-evidence" data-record="H6" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="H6-alert"></p>
+      </div>
+      <div class="paper" id="H6-print"></div>
+    </section>
+    <section id="L6" class="stage main" aria-labelledby="L6-name">
+      <div class="row heading">
+        <h2><b class="id">L6</b><span id="L6-name">⑥ 自然文の往復と内部表現の往復を比較する</span></h2>
+        <span class="stage-label">主試験</span>
+        <span id="L6-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="L6-dep">H6の各送信の入力と更新方法を固定してから実施する。</dd><dt>成果物</dt><dd id="L6-output">媒体と方向の比較表、送信別の復元率、原因ごとの判定を保存する。</dd><dt>達成条件</dt><dd id="L6-rule">L5と同じ判定規則を3送信の合計上限に適用する。自然文と内部表現で双方向化による改善幅を比べ、差の95%信頼区間を示す。</dd><dt>未達の場合</dt><dd id="L6-fail">返信だけを自然文に替えた場合と、前後の送信だけを自然文に替えた場合を比べる。上限の使い残しや受信時の欠落を確認する。</dd></dl>
+      <ol>
+    <li id="T37">
+      <label class="work">
+        <input class="interactive" id="T37-done" type="checkbox" data-record="T37" data-field="done">
+        <b class="id">T37</b><span id="T37-text">各モデルに個別に渡す情報と質問提示の順序を保ち、自然文でも同じ3送信を実施する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T37の記録を編集する<span id="T37-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T37-note">実験の結果と残った作業</label><textarea id="T37-note" data-record="T37" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T37-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T37-evidence" data-record="T37" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T37-print"></div>
+    </li>
+    <li id="T38">
+      <label class="work">
+        <input class="interactive" id="T38-done" type="checkbox" data-record="T38" data-field="done">
+        <b class="id">T38</b><span id="T38-text">自然文の総上限を3送信に配分し、各方向の実際の送信量を記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T38の記録を編集する<span id="T38-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T38-note">実験の結果と残った作業</label><textarea id="T38-note" data-record="T38" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T38-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T38-evidence" data-record="T38" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T38-print"></div>
+    </li>
+    <li id="T39">
+      <label class="work">
+        <input class="interactive" id="T39-done" type="checkbox" data-record="T39" data-field="done">
+        <b class="id">T39</b><span id="T39-text">自然文と内部表現のそれぞれで一方向と双方向の正答率を測る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T39の記録を編集する<span id="T39-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T39-note">実験の結果と残った作業</label><textarea id="T39-note" data-record="T39" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T39-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T39-evidence" data-record="T39" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T39-print"></div>
+    </li>
+    <li id="T40">
+      <label class="work">
+        <input class="interactive" id="T40-done" type="checkbox" data-record="T40" data-field="done">
+        <b class="id">T40</b><span id="T40-text">返信だけを自然文に替えた場合と、返信だけを内部表現に替えた場合を測る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T40の記録を編集する<span id="T40-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T40-note">実験の結果と残った作業</label><textarea id="T40-note" data-record="T40" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T40-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T40-evidence" data-record="T40" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T40-print"></div>
+    </li>
+    <li id="T41">
+      <label class="work">
+        <input class="interactive" id="T41-done" type="checkbox" data-record="T41" data-field="done">
+        <b class="id">T41</b><span id="T41-text">初回、返信、最終送信の順に正しい情報を補い、正答率の変化を調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T41の記録を編集する<span id="T41-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T41-note">実験の結果と残った作業</label><textarea id="T41-note" data-record="T41" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T41-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T41-evidence" data-record="T41" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T41-print"></div>
+    </li>
+    <li id="T42">
+      <label class="work">
+        <input class="interactive" id="T42-done" type="checkbox" data-record="T42" data-field="done">
+        <b class="id">T42</b><span id="T42-text">一方向と双方向の差を通信媒体ごとに計算し、二つの改善幅を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T42の記録を編集する<span id="T42-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T42-note">実験の結果と残った作業</label><textarea id="T42-note" data-record="T42" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T42-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T42-evidence" data-record="T42" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T42-print"></div>
+    </li>
+    <li id="T43">
+      <label class="work">
+        <input class="interactive" id="T43-done" type="checkbox" data-record="T43" data-field="done">
+        <b class="id">T43</b><span id="T43-text">同じ送信バイト数と同じ計算量で比較できる条件を分けて集計する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T43の記録を編集する<span id="T43-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T43-note">実験の結果と残った作業</label><textarea id="T43-note" data-record="T43" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T43-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T43-evidence" data-record="T43" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T43-print"></div>
+    </li>
+    <li id="T44">
+      <label class="work">
+        <input class="interactive" id="T44-done" type="checkbox" data-record="T44" data-field="done">
+        <b class="id">T44</b><span id="T44-text">入力、上限、モデルを明記し、説明できた差と原因を特定できない差を分ける。</span>
+      </label>
+      <details class="interactive">
+        <summary>T44の記録を編集する<span id="T44-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T44-note">実験の結果と残った作業</label><textarea id="T44-note" data-record="T44" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T44-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T44-evidence" data-record="T44" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T44-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>L6の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="L6-status">判定</label>
+            <select id="L6-status" data-record="L6" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="L6-who">判定者の識別記号</label><textarea id="L6-who" data-record="L6" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="L6-note">判定の理由と次の対応</label><textarea id="L6-note" data-record="L6" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="L6-evidence">集計表または判定票の保存先</label><textarea id="L6-evidence" data-record="L6" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="L6-alert"></p>
+      </div>
+      <div class="paper" id="L6-print"></div>
+    </section>
+    <section id="G2" class="stage extra" aria-labelledby="G2-name">
+      <div class="row heading">
+        <h2><b class="id">G2</b><span id="G2-name">送信側だけで通信記号を選ぶ</span></h2>
+        <span class="stage-label">追加試験</span>
+        <span id="G2-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="G2-dep">⑤と⑥の主試験を記録し、G1の連続信号が達成条件を満たした場合に実施する。</dd><dt>成果物</dt><dd id="G2-output">記号と復元ベクトルの対応表、回答の変化、反例を保存する。</dd><dt>達成条件</dt><dd id="G2-rule">送信前の受信側の実行回数が0回で、連続信号との回答一致率が90%以上になる。正答率差（記号−連続信号）の95%信頼区間の下限が−5ポイントを超える。</dd><dt>未達の場合</dt><dd id="G2-fail">記号の選択前に受信側を実行する方式と比較し、信号の集約と記号の選択で生じた誤りを分ける。記号を増やす場合は別の試験を設計する。</dd></dl>
+      <ol>
+    <li id="T45">
+      <label class="work">
+        <input class="interactive" id="T45-done" type="checkbox" data-record="T45" data-field="done">
+        <b class="id">T45</b><span id="T45-text">訓練用の地図ごとに信号と受信側の6問分の回答確率を記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T45の記録を編集する<span id="T45-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T45-note">実験の結果と残った作業</label><textarea id="T45-note" data-record="T45" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T45-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T45-evidence" data-record="T45" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T45-print"></div>
+    </li>
+    <li id="T46">
+      <label class="work">
+        <input class="interactive" id="T46-done" type="checkbox" data-record="T46" data-field="done">
+        <b class="id">T46</b><span id="T46-text">信号の距離と回答確率の距離に基づく分類を記号数2、4、8で比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T46の記録を編集する<span id="T46-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T46-note">実験の結果と残った作業</label><textarea id="T46-note" data-record="T46" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T46-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T46-evidence" data-record="T46" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T46-print"></div>
+    </li>
+    <li id="T47">
+      <label class="work">
+        <input class="interactive" id="T47-done" type="checkbox" data-record="T47" data-field="done">
+        <b class="id">T47</b><span id="T47-text">受信側の重みを固定し、各記号の復元ベクトルを学習させる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T47の記録を編集する<span id="T47-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T47-note">実験の結果と残った作業</label><textarea id="T47-note" data-record="T47" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T47-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T47-evidence" data-record="T47" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T47-print"></div>
+    </li>
+    <li id="T48">
+      <label class="work">
+        <input class="interactive" id="T48-done" type="checkbox" data-record="T48" data-field="done">
+        <b class="id">T48</b><span id="T48-text">送信側の分類器と、最初から8択で学習するモデルを訓練する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T48の記録を編集する<span id="T48-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T48-note">実験の結果と残った作業</label><textarea id="T48-note" data-record="T48" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T48-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T48-evidence" data-record="T48" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T48-print"></div>
+    </li>
+    <li id="T49">
+      <label class="work">
+        <input class="interactive" id="T49-done" type="checkbox" data-record="T49" data-field="done">
+        <b class="id">T49</b><span id="T49-text">問いの肯定と否定を入れ替え、対象区画の共通橋だけを変えた反例を作る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T49の記録を編集する<span id="T49-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T49-note">実験の結果と残った作業</label><textarea id="T49-note" data-record="T49" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T49-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T49-evidence" data-record="T49" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T49-print"></div>
+    </li>
+    <li id="T50">
+      <label class="work">
+        <input class="interactive" id="T50-done" type="checkbox" data-record="T50" data-field="done">
+        <b class="id">T50</b><span id="T50-text">記号の交換と無関係な変更の結果を比較し、記号の割り当てを確定する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T50の記録を編集する<span id="T50-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T50-note">実験の結果と残った作業</label><textarea id="T50-note" data-record="T50" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T50-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T50-evidence" data-record="T50" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T50-print"></div>
+    </li>
+    <li id="T51">
+      <label class="work">
+        <input class="interactive" id="T51-done" type="checkbox" data-record="T51" data-field="done">
+        <b class="id">T51</b><span id="T51-text">未使用の地図で連続信号と記号を使った場合の回答を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T51の記録を編集する<span id="T51-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T51-note">実験の結果と残った作業</label><textarea id="T51-note" data-record="T51" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T51-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T51-evidence" data-record="T51" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T51-print"></div>
+    </li>
+    <li id="T52">
+      <label class="work">
+        <input class="interactive" id="T52-done" type="checkbox" data-record="T52" data-field="done">
+        <b class="id">T52</b><span id="T52-text">正誤の変化を集計し、初期値間で記号の対応を照合する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T52の記録を編集する<span id="T52-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T52-note">実験の結果と残った作業</label><textarea id="T52-note" data-record="T52" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T52-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T52-evidence" data-record="T52" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T52-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>G2の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="G2-status">判定</label>
+            <select id="G2-status" data-record="G2" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="G2-who">判定者の識別記号</label><textarea id="G2-who" data-record="G2" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="G2-note">判定の理由と次の対応</label><textarea id="G2-note" data-record="G2" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="G2-evidence">集計表または判定票の保存先</label><textarea id="G2-evidence" data-record="G2" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="G2-alert"></p>
+      </div>
+      <div class="paper" id="G2-print"></div>
+    </section>
+    <section id="G3" class="stage extra" aria-labelledby="G3-name">
+      <div class="row heading">
+        <h2><b class="id">G3</b><span id="G3-name">入力トークンを追加して検証する</span></h2>
+        <span class="stage-label">追加試験</span>
+        <span id="G3-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="G3-dep">G2を達成してから実施する。</dd><dt>成果物</dt><dd id="G3-output">追加した入力埋め込み、記号との対応表、再読込後の検査結果を保存する。</dd><dt>達成条件</dt><dd id="G3-rule">連続信号との回答一致率が90%以上で、正答率差（追加トークン−連続信号）の95%信頼区間の下限が−5ポイントを超える。誤った記号を渡した場合より正答率が10ポイント以上高く、既存課題の正答率低下が2ポイント以内に収まる。</dd><dt>未達の場合</dt><dd id="G3-fail">入力位置、トークン分割、入力と出力の重み共有を調べる。未達の場合は通信記号としてのみ扱う。</dd></dl>
+      <ol>
+    <li id="T53">
+      <label class="work">
+        <input class="interactive" id="T53-done" type="checkbox" data-record="T53" data-field="done">
+        <b class="id">T53</b><span id="T53-text">8種類の記号に個別のIDを割り当て、各記号が1トークンになるか調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T53の記録を編集する<span id="T53-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T53-note">実験の結果と残った作業</label><textarea id="T53-note" data-record="T53" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T53-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T53-evidence" data-record="T53" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T53-print"></div>
+    </li>
+    <li id="T54">
+      <label class="work">
+        <input class="interactive" id="T54-done" type="checkbox" data-record="T54" data-field="done">
+        <b class="id">T54</b><span id="T54-text">既存の語彙行と出力側の重みが変わっていないか照合する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T54の記録を編集する<span id="T54-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T54-note">実験の結果と残った作業</label><textarea id="T54-note" data-record="T54" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T54-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T54-evidence" data-record="T54" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T54-print"></div>
+    </li>
+    <li id="T55">
+      <label class="work">
+        <input class="interactive" id="T55-done" type="checkbox" data-record="T55" data-field="done">
+        <b class="id">T55</b><span id="T55-text">新しい8行だけを更新し、連続信号を使った場合の回答確率に近づける。</span>
+      </label>
+      <details class="interactive">
+        <summary>T55の記録を編集する<span id="T55-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T55-note">実験の結果と残った作業</label><textarea id="T55-note" data-record="T55" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T55-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T55-evidence" data-record="T55" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T55-print"></div>
+    </li>
+    <li id="T56">
+      <label class="work">
+        <input class="interactive" id="T56-done" type="checkbox" data-record="T56" data-field="done">
+        <b class="id">T56</b><span id="T56-text">未学習の新語、意味を割り当てていない文字列、短い説明、詳しい定義を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T56の記録を編集する<span id="T56-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T56-note">実験の結果と残った作業</label><textarea id="T56-note" data-record="T56" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T56-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T56-evidence" data-record="T56" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T56-print"></div>
+    </li>
+    <li id="T57">
+      <label class="work">
+        <input class="interactive" id="T57-done" type="checkbox" data-record="T57" data-field="done">
+        <b class="id">T57</b><span id="T57-text">同義表現と否定文への回答を調べ、既存課題への影響を測る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T57の記録を編集する<span id="T57-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T57-note">実験の結果と残った作業</label><textarea id="T57-note" data-record="T57" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T57-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T57-evidence" data-record="T57" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T57-print"></div>
+    </li>
+    <li id="T58">
+      <label class="work">
+        <input class="interactive" id="T58-done" type="checkbox" data-record="T58" data-field="done">
+        <b class="id">T58</b><span id="T58-text">同じトークンを別の問いに使い、反対の回答を予測する記号とも交換する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T58の記録を編集する<span id="T58-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T58-note">実験の結果と残った作業</label><textarea id="T58-note" data-record="T58" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T58-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T58-evidence" data-record="T58" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T58-print"></div>
+    </li>
+    <li id="T59">
+      <label class="work">
+        <input class="interactive" id="T59-done" type="checkbox" data-record="T59" data-field="done">
+        <b class="id">T59</b><span id="T59-text">未使用の地図で新しいトークンと連続信号の正答率差を測る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T59の記録を編集する<span id="T59-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T59-note">実験の結果と残った作業</label><textarea id="T59-note" data-record="T59" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T59-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T59-evidence" data-record="T59" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T59-print"></div>
+    </li>
+    <li id="T60">
+      <label class="work">
+        <input class="interactive" id="T60-done" type="checkbox" data-record="T60" data-field="done">
+        <b class="id">T60</b><span id="T60-text">保存したモデルを読み直し、IDと出力が保存前と一致するか調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T60の記録を編集する<span id="T60-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T60-note">実験の結果と残った作業</label><textarea id="T60-note" data-record="T60" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T60-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T60-evidence" data-record="T60" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T60-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>G3の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="G3-status">判定</label>
+            <select id="G3-status" data-record="G3" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="G3-who">判定者の識別記号</label><textarea id="G3-who" data-record="G3" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="G3-note">判定の理由と次の対応</label><textarea id="G3-note" data-record="G3" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="G3-evidence">集計表または判定票の保存先</label><textarea id="G3-evidence" data-record="G3" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="G3-alert"></p>
+      </div>
+      <div class="paper" id="G3-print"></div>
+    </section>
+    <section id="G4" class="stage extra" aria-labelledby="G4-name">
+      <div class="row heading">
+        <h2><b class="id">G4</b><span id="G4-name">介入を選ぶAIの予測精度を比較する</span></h2>
+        <span class="stage-label">追加試験</span>
+        <span id="G4-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="G4-dep">主試験を記録し、G1を達成してから実施する。G2とG3の結果は問わない。</dd><dt>成果物</dt><dd id="G4-output">仮説、選択履歴、採点前の予測、比較結果を保存する。</dd><dt>達成条件</dt><dd id="G4-rule">介入後の変化の方向を予測する正答率が固定順と無作為選択のそれぞれを10ポイント以上上回り、それぞれの差の95%信頼区間の下限が0を超える。</dd><dt>未達の場合</dt><dd id="G4-fail">実験の選択と結果の予測を分けて調べる。以降は固定した順序で介入する。</dd></dl>
+      <ol>
+    <li id="T61">
+      <label class="work">
+        <input class="interactive" id="T61-done" type="checkbox" data-record="T61" data-field="done">
+        <b class="id">T61</b><span id="T61-text">研究用AIに仮説、反例、予測を指定した形式で記録させる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T61の記録を編集する<span id="T61-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T61-note">実験の結果と残った作業</label><textarea id="T61-note" data-record="T61" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T61-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T61-evidence" data-record="T61" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T61-print"></div>
+    </li>
+    <li id="T62">
+      <label class="work">
+        <input class="interactive" id="T62-done" type="checkbox" data-record="T62" data-field="done">
+        <b class="id">T62</b><span id="T62-text">評価用の正解へのアクセスを遮断し、探索回数の上限を設定する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T62の記録を編集する<span id="T62-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T62-note">実験の結果と残った作業</label><textarea id="T62-note" data-record="T62" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T62-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T62-evidence" data-record="T62" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T62-print"></div>
+    </li>
+    <li id="T63">
+      <label class="work">
+        <input class="interactive" id="T63-done" type="checkbox" data-record="T63" data-field="done">
+        <b class="id">T63</b><span id="T63-text">同じ初期観測から、AIによる選択、固定順、無作為選択を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T63の記録を編集する<span id="T63-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T63-note">実験の結果と残った作業</label><textarea id="T63-note" data-record="T63" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T63-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T63-evidence" data-record="T63" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T63-print"></div>
+    </li>
+    <li id="T64">
+      <label class="work">
+        <input class="interactive" id="T64-done" type="checkbox" data-record="T64" data-field="done">
+        <b class="id">T64</b><span id="T64-text">予測の保存後に採点し、観測件数と計算量を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T64の記録を編集する<span id="T64-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T64-note">実験の結果と残った作業</label><textarea id="T64-note" data-record="T64" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T64-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T64-evidence" data-record="T64" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T64-print"></div>
+    </li>
+    <li id="T65">
+      <label class="work">
+        <input class="interactive" id="T65-done" type="checkbox" data-record="T65" data-field="done">
+        <b class="id">T65</b><span id="T65-text">未観測の介入に対する予測正答率と確率の誤差を測る。</span>
+      </label>
+      <details class="interactive">
+        <summary>T65の記録を編集する<span id="T65-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T65-note">実験の結果と残った作業</label><textarea id="T65-note" data-record="T65" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T65-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T65-evidence" data-record="T65" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T65-print"></div>
+    </li>
+    <li id="T66">
+      <label class="work">
+        <input class="interactive" id="T66-done" type="checkbox" data-record="T66" data-field="done">
+        <b class="id">T66</b><span id="T66-text">G4の結果を記録し、人を対象とした予備試験の実施条件を確認する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T66の記録を編集する<span id="T66-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T66-note">実験の結果と残った作業</label><textarea id="T66-note" data-record="T66" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T66-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T66-evidence" data-record="T66" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T66-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>G4の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="G4-status">判定</label>
+            <select id="G4-status" data-record="G4" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="G4-who">判定者の識別記号</label><textarea id="G4-who" data-record="G4" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="G4-note">判定の理由と次の対応</label><textarea id="G4-note" data-record="G4" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="G4-evidence">集計表または判定票の保存先</label><textarea id="G4-evidence" data-record="G4" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="G4-alert"></p>
+      </div>
+      <div class="paper" id="G4-print"></div>
+    </section>
+    <section id="G5" class="stage extra" aria-labelledby="G5-name">
+      <div class="row heading">
+        <h2><b class="id">G5</b><span id="G5-name">受信モデルと課題を変えて検証する</span></h2>
+        <span class="stage-label">追加試験</span>
+        <span id="G5-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="G5-dep">G3を達成してから実施する。G4が未達でも実施する。</dd><dt>成果物</dt><dd id="G5-output">条件別の比較表を保存する。概念カードに適用範囲と反例を記す。</dd><dt>達成条件</dt><dd id="G5-rule">受信モデルを変えた群と領域を変えた群で、それぞれ正答率が70%以上になり、遮断時を10ポイント以上上回る。それぞれの差の95%信頼区間の下限が0を超える。</dd><dt>未達の場合</dt><dd id="G5-fail">条件ごとに結果を分け、再現できた範囲だけを記録する。既存の説明で予測できる場合は新しい概念として扱わない。</dd></dl>
+      <ol>
+    <li id="T67">
+      <label class="work">
+        <input class="interactive" id="T67-done" type="checkbox" data-record="T67" data-field="done">
+        <b class="id">T67</b><span id="T67-text">別の受信モデルの入力埋め込みの学習方法と例数の上限を決める。</span>
+      </label>
+      <details class="interactive">
+        <summary>T67の記録を編集する<span id="T67-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T67-note">実験の結果と残った作業</label><textarea id="T67-note" data-record="T67" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T67-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T67-evidence" data-record="T67" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T67-print"></div>
+    </li>
+    <li id="T68">
+      <label class="work">
+        <input class="interactive" id="T68-done" type="checkbox" data-record="T68" data-field="done">
+        <b class="id">T68</b><span id="T68-text">言語、モデル、課題のうち一つだけを変える比較条件を定める。</span>
+      </label>
+      <details class="interactive">
+        <summary>T68の記録を編集する<span id="T68-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T68-note">実験の結果と残った作業</label><textarea id="T68-note" data-record="T68" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T68-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T68-evidence" data-record="T68" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T68-print"></div>
+    </li>
+    <li id="T69">
+      <label class="work">
+        <input class="interactive" id="T69-done" type="checkbox" data-record="T69" data-field="done">
+        <b class="id">T69</b><span id="T69-text">同系列の別サイズと別系列のモデルで追加トークンを試す。</span>
+      </label>
+      <details class="interactive">
+        <summary>T69の記録を編集する<span id="T69-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T69-note">実験の結果と残った作業</label><textarea id="T69-note" data-record="T69" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T69-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T69-evidence" data-record="T69" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T69-print"></div>
+    </li>
+    <li id="T70">
+      <label class="work">
+        <input class="interactive" id="T70-done" type="checkbox" data-record="T70" data-field="done">
+        <b class="id">T70</b><span id="T70-text">定義文だけを与える場合、少数例で学習する場合、通信遮断時を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T70の記録を編集する<span id="T70-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T70-note">実験の結果と残った作業</label><textarea id="T70-note" data-record="T70" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T70-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T70-evidence" data-record="T70" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T70-print"></div>
+    </li>
+    <li id="T71">
+      <label class="work">
+        <input class="interactive" id="T71-done" type="checkbox" data-record="T71" data-field="done">
+        <b class="id">T71</b><span id="T71-text">道路の依存関係をシステムと組織の事例に置き換え、回答を比較する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T71の記録を編集する<span id="T71-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T71-note">実験の結果と残った作業</label><textarea id="T71-note" data-record="T71" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T71-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T71-evidence" data-record="T71" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T71-print"></div>
+    </li>
+    <li id="T72">
+      <label class="work">
+        <input class="interactive" id="T72-done" type="checkbox" data-record="T72" data-field="done">
+        <b class="id">T72</b><span id="T72-text">複数区画を組み合わせた質問を別に採点し、既存の説明で予測できない例を調べる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T72の記録を編集する<span id="T72-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T72-note">実験の結果と残った作業</label><textarea id="T72-note" data-record="T72" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T72-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T72-evidence" data-record="T72" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T72-print"></div>
+    </li>
+    <li id="T73">
+      <label class="work">
+        <input class="interactive" id="T73-done" type="checkbox" data-record="T73" data-field="done">
+        <b class="id">T73</b><span id="T73-text">受信モデル、領域、質問形式を変えた場合の結果を別々に判定する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T73の記録を編集する<span id="T73-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T73-note">実験の結果と残った作業</label><textarea id="T73-note" data-record="T73" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T73-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T73-evidence" data-record="T73" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T73-print"></div>
+    </li>
+    <li id="T74">
+      <label class="work">
+        <input class="interactive" id="T74-done" type="checkbox" data-record="T74" data-field="done">
+        <b class="id">T74</b><span id="T74-text">概念の仮説と反例を記録し、独立した評価者に検討を依頼する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T74の記録を編集する<span id="T74-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T74-note">実験の結果と残った作業</label><textarea id="T74-note" data-record="T74" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T74-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T74-evidence" data-record="T74" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T74-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>G5の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="G5-status">判定</label>
+            <select id="G5-status" data-record="G5" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="G5-who">判定者の識別記号</label><textarea id="G5-who" data-record="G5" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="G5-note">判定の理由と次の対応</label><textarea id="G5-note" data-record="G5" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="G5-evidence">集計表または判定票の保存先</label><textarea id="G5-evidence" data-record="G5" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="G5-alert"></p>
+      </div>
+      <div class="paper" id="G5-print"></div>
+    </section>
+    <section id="G6" class="stage extra" aria-labelledby="G6-name">
+      <div class="row heading">
+        <h2><b class="id">G6</b><span id="G6-name">参加者の正答率の変化を比較する</span></h2>
+        <span class="stage-label">追加試験</span>
+        <span id="G6-count" class="interactive tally"></span>
+      </div>
+      <dl><dt>開始条件</dt><dd id="G6-dep">G5を達成し、参加者の同意と所属先の手続きを確認してから実施する。</dd><dt>成果物</dt><dd id="G6-output">匿名化した集計または未実施の理由と、追試の判断を保存する。</dd><dt>達成条件</dt><dd id="G6-rule">実施条件を満たし、AIの分類を使う教材の平均改善幅が対照教材を10ポイント以上上回れば、追試の候補とする。</dd><dt>未達の場合</dt><dd id="G6-fail">参加者が集まらない場合は未評価とする。実施した場合は事前知識、教材の違い、参加者ごとの変化を調べる。</dd></dl>
+      <ol>
+    <li id="T75">
+      <label class="work">
+        <input class="interactive" id="T75-done" type="checkbox" data-record="T75" data-field="done">
+        <b class="id">T75</b><span id="T75-text">例数と文字数を揃えた2種類の教材を作り、個人情報の扱いを決める。</span>
+      </label>
+      <details class="interactive">
+        <summary>T75の記録を編集する<span id="T75-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T75-note">実験の結果と残った作業</label><textarea id="T75-note" data-record="T75" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T75-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T75-evidence" data-record="T75" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T75-print"></div>
+    </li>
+    <li id="T76">
+      <label class="work">
+        <input class="interactive" id="T76-done" type="checkbox" data-record="T76" data-field="done">
+        <b class="id">T76</b><span id="T76-text">同意、割り付け、採点の手順を点検し、実施できない場合は模擬データで検証する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T76の記録を編集する<span id="T76-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T76-note">実験の結果と残った作業</label><textarea id="T76-note" data-record="T76" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T76-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T76-evidence" data-record="T76" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T76-print"></div>
+    </li>
+    <li id="T77">
+      <label class="work">
+        <input class="interactive" id="T77-done" type="checkbox" data-record="T77" data-field="done">
+        <b class="id">T77</b><span id="T77-text">事前テスト、教材の学習、未見の事例による事後テストを順に実施する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T77の記録を編集する<span id="T77-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T77-note">実験の結果と残った作業</label><textarea id="T77-note" data-record="T77" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T77-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T77-evidence" data-record="T77" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T77-print"></div>
+    </li>
+    <li id="T78">
+      <label class="work">
+        <input class="interactive" id="T78-done" type="checkbox" data-record="T78" data-field="done">
+        <b class="id">T78</b><span id="T78-text">参加者ごとに改善幅を集計し、欠測や除外の理由を記録する。</span>
+      </label>
+      <details class="interactive">
+        <summary>T78の記録を編集する<span id="T78-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T78-note">実験の結果と残った作業</label><textarea id="T78-note" data-record="T78" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T78-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T78-evidence" data-record="T78" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T78-print"></div>
+    </li>
+    <li id="T79">
+      <label class="work">
+        <input class="interactive" id="T79-done" type="checkbox" data-record="T79" data-field="done">
+        <b class="id">T79</b><span id="T79-text">再現手順、仮説を支持した結果、反例をまとめる。</span>
+      </label>
+      <details class="interactive">
+        <summary>T79の記録を編集する<span id="T79-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T79-note">実験の結果と残った作業</label><textarea id="T79-note" data-record="T79" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T79-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T79-evidence" data-record="T79" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T79-print"></div>
+    </li>
+    <li id="T80">
+      <label class="work">
+        <input class="interactive" id="T80-done" type="checkbox" data-record="T80" data-field="done">
+        <b class="id">T80</b><span id="T80-text">実測結果と未検証の項目を区別し、次に検証する仮説を選ぶ。</span>
+      </label>
+      <details class="interactive">
+        <summary>T80の記録を編集する<span id="T80-mark"></span></summary>
+        <div class="fields">
+          <div><label for="T80-note">実験の結果と残った作業</label><textarea id="T80-note" data-record="T80" data-field="note" rows="2" maxlength="5000"></textarea></div>
+          <div><label for="T80-evidence">実験IDまたは証拠ファイルの保存先</label><textarea id="T80-evidence" data-record="T80" data-field="evidence" rows="2" maxlength="5000"></textarea></div>
+        </div>
+      </details>
+      <div class="paper" id="T80-print"></div>
+    </li></ol>
+      <div class="verdict interactive">
+        <h3>G6の結果を判定する</h3>
+        <div class="fields">
+          <div><label for="G6-status">判定</label>
+            <select id="G6-status" data-record="G6" data-field="status"><option>未判定</option><option>達成</option><option>未達</option><option>保留</option><option>未評価</option></select></div>
+          <div><label for="G6-who">判定者の識別記号</label><textarea id="G6-who" data-record="G6" data-field="who" rows="1" maxlength="5000"></textarea></div>
+          <div><label for="G6-note">判定の理由と次の対応</label><textarea id="G6-note" data-record="G6" data-field="note" rows="3" maxlength="5000"></textarea></div>
+          <div><label for="G6-evidence">集計表または判定票の保存先</label><textarea id="G6-evidence" data-record="G6" data-field="evidence" rows="3" maxlength="5000"></textarea></div>
+        </div>
+        <p class="alert" role="status" id="G6-alert"></p>
+      </div>
+      <div class="paper" id="G6-print"></div>
+    </section></div>
+<footer><a href="#top">先頭に戻る</a></footer>
+</main>
+<script>
+"use strict";
+const version = "signal-plan-v3-fcb1b46b0e4fc7";
+const legacy1 = "signal-plan-v1-b8cf59dcf2092e";
+const legacy2 = "signal-plan-v2-384beb8468217b";
+const key = "local." + version;
+const counts = [4, 8, 8, 8, 8, 8, 8, 8, 6, 8, 6];
+const statuses = ["未判定", "達成", "未達", "保留", "未評価"];
+const $ = id => document.getElementById(id);
+const stages = ["G0", "G1", "H5", "L5", "H6", "L6", "G2", "G3", "G4", "G5", "G6"];
+const primary = ["H5", "L5", "H6", "L6"];
+const number = i => String(i+1).padStart(2, "0");
+const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
+                   .map((gid,i) => ({id: "T" + number(i), gid}));
+const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
+
+function blank() {
+  return {
+    version,
+    archive:null,
+    tasks: work.map(t => ({id:t.id, done:false, note:"", evidence:""})),
+    gates: stages.map(id => ({id, status:"未判定", who:"", note:"", evidence:""}))
+  };
+}
+
+function validate(x) {
+  if (!x || x.version!==version) throw Error("この計画のJSONを選択してください。");
+  const result = blank();
+  for (const section of ["tasks","gates"]) {
+    const source = x[section];
+    if (!Array.isArray(source) || source.length!==result[section].length)
+      throw Error("作業数または判定数が一致しません。");
+    result[section].forEach((row,i) => {
+      const src = source[i];
+      if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
+      for (const k of Object.keys(row)) {
+        const v = src[k];
+        if (typeof row[k]!==typeof v || (typeof v==="string" && v.length>5000))
+          throw Error("項目の形式または文字数を確認してください。");
+        if (k==="status" && !statuses.includes(v)) throw Error("判定値を確認してください。");
+        row[k] = v;
+      }
+    });
+  }
+  result.archive = x.archive == null ? null : checkArchive(x.archive);
+  return result;
+}
+
+function checkArchive(x) {
+  const invalid = () => {throw Error("旧版の形式が一致しません。")};
+  if (!x || ![legacy1,legacy2].includes(x.version)) invalid();
+  const old = x.version===legacy1;
+  const rows = old ? x.weeks : x.tasks;
+  const notes = a => a && ["note","evidence"].every(k => typeof a[k]==="string" && a[k].length<=5000);
+  if (!Array.isArray(rows) || rows.length!==(old?24:48) ||
+      !rows.every((a,i) => notes(a) && a.id===(old?"W":"T")+number(i) &&
+        (old?["a","b"]:["done"]).every(k => typeof a[k]==="boolean"))) invalid();
+  if (!Array.isArray(x.gates) || x.gates.length!==7 ||
+      !x.gates.every((g,i) => notes(g) && g.id==="G"+i && statuses.includes(g.status) &&
+        typeof g.who==="string" && g.who.length<=5000)) invalid();
+  return x;
+}
+
+function showArchive() {
+  const x = state.archive;
+  $("archive").hidden = !x;
+  const rows = [];
+  if (x) {
+    for (const g of x.gates) {
+      rows.push("旧版 "+g.id+"　"+g.status+(g.who?"　判定者　"+g.who:""));
+      if (g.note) rows.push("理由　"+g.note);
+      if (g.evidence) rows.push("証拠　"+g.evidence);
+    }
+    const old = x.version===legacy1;
+    const status = done => done?"完了":"未完了";
+    for (const [i,t] of (old ? x.weeks : x.tasks).entries()) {
+      const line = old ? "T"+number(2*i)+"　"+status(t.a)+"　T"+number(2*i+1)+"　"+status(t.b)
+                       : t.id+"　"+status(t.done);
+      rows.push("旧版 "+line);
+      if (t.note) rows.push("記録　"+t.note);
+      if (t.evidence) rows.push("証拠　"+t.evidence);
+    }
+  }
+  $("archive-text").textContent = rows.join("\n");
+}
+
+function csvField(v) {
+  let s = String(v);
+  if (/^[\s\uFEFF]*[=+@\-＝＋＠－]/u.test(s) || /^[\t\r\n]/.test(s)) s = "'" + s;
+  return '"' + s.replaceAll('"','""') + '"';
+}
+
+function makeCSV(data, getText=id => $(id).textContent) {
+  const rows = [["段階ID","段階","作業ID","作業","完了（1は完了、0は未完了）","作業の記録",
+                "作業の証拠","開始条件","成果物","達成条件","未達の場合","判定","判定者","判定の理由","判定の証拠"]];
+  data.tasks.forEach((task,i) => {
+    const gid = work[i].gid;
+    const g = data.gates[stages.indexOf(gid)];
+    const phaseInfo = i===0 || work[i-1].gid!==gid
+       ? ["dep","output","rule","fail"].map(k => getText(gid+"-"+k)).concat([g.status,g.who,g.note,g.evidence])
+       : Array(8).fill("");
+    rows.push([gid,getText(gid+"-name"),task.id,getText(task.id+"-text"),Number(task.done),
+               task.note,task.evidence,...phaseInfo]);
+  });
+  return "\ufeff" + rows.map(r => r.map(csvField).join(",")).join("\r\n") + "\r\n";
+}
+
+let state = blank();
+let blocked = false;
+const byId = id => id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
+                                       : state.gates[stages.indexOf(id)];
+
+function message(text, warn=false) {
+  $("feedback").textContent = text;
+  $("feedback").classList.toggle("alert",warn);
+}
+
+function restore() {
+  let saved;
+  try { saved = localStorage.getItem(key); }
+  catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); return; }
+  if (saved===null) {
+    message("記録を読み込むには「JSONを読み込む」を選択してください。");
+    return;
+  }
+  try {
+    state = validate(JSON.parse(saved));
+    message("このブラウザーに保存された記録が読み込まれました。");
+  } catch {
+    blocked = true;
+    message("保存された記録を読み込めないため、自動保存は停止されました。JSONを保存してください。",true);
+  }
+}
+
+function persist() {
+  if (blocked) {
+    message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
+    return;
+  }
+  try {
+    localStorage.setItem(key,JSON.stringify(state));
+    message("このブラウザーに記録が保存されました。");
+  } catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); }
+}
+
+const selected = gid => $("filter").value==="all" || $("filter").value===gid ||
+  ($("filter").value==="major" && primary.includes(gid)) ||
+  ($("filter").value==="extra" && !primary.includes(gid));
+const visible = (task,i) => selected(task.gid) && (!$("todo").checked || !state.tasks[i].done);
+const completed = data => data.tasks.filter(t => t.done).length;
+const percent = (n,m) => Math.round(n/m*100)+"%";
+
+function notesLabel() {
+  const notes = Array.from(document.querySelectorAll("section.stage:not([hidden]) li:not([hidden]) details"));
+  $("expand").disabled = !notes.length;
+  $("expand").textContent = notes.length && notes.every(t => t.open) ? "記録欄を閉じる" : "記録欄を開く";
+  return notes;
+}
+
+function update() {
+  const n = completed(state);
+  const isPrimary = $("filter").value==="major";
+  $("major").setAttribute("aria-pressed", String(isPrimary));
+  $("major").textContent = isPrimary ? "すべての段階を表示する" : "主試験だけを表示する";
+  $("total").textContent = n+" / "+work.length+"　"+percent(n,work.length);
+  $("bar").value = n;
+  $("recorded").textContent = state.gates.filter(g => g.status!=="未判定").length+" / "+stages.length;
+  $("passed").textContent = state.gates.filter(g => g.status==="達成").length+" / "+stages.length;
+  for (const [i,g] of state.gates.entries()) {
+    const id = g.id;
+    const count = idsByStage[i].filter(tid => byId(tid).done).length;
+    const amount = count+" / "+counts[i];
+    $(id).hidden = !selected(id);
+    $(id+"-count").textContent = "完了した作業　"+amount;
+    $(id+"-badge").textContent = g.status;
+    $(id+"-badge").className = g.status==="達成" ? "pass" : g.status==="未達" ? "alert" : "";
+    $(id+"-progress").textContent = amount;
+    $(id+"-pct").textContent = percent(count,counts[i]);
+    $(id+"-bar").value = count;
+    $(id+"-nav").setAttribute("aria-pressed",String($("filter").value===id));
+    const alerts = [];
+    if (g.status!=="未判定") {
+      if (!g.note.trim()) alerts.push("判定の理由を記入してください。");
+      if (!g.evidence.trim() && g.status!=="未評価") alerts.push("判定の証拠を記入してください。");
+      if (g.status==="達成" && count!==counts[i]) alerts.push("未完了の作業が残っています。");
+    }
+    $(id+"-alert").textContent = alerts.join(" ");
+    $(id+"-print").textContent = ["判定　"+g.status, g.who&&"判定者　"+g.who,
+      g.note&&"理由　"+g.note, g.evidence&&"証拠　"+g.evidence].filter(Boolean).join("\n");
+  }
+  state.tasks.forEach((t,i) => {
+    $(t.id).hidden = !visible(work[i],i);
+    $(t.id).classList.toggle("done",t.done);
+    $(t.id+"-mark").textContent = t.note.trim() || t.evidence.trim() ? "記入済み" : "";
+    $(t.id+"-print").textContent = [t.done ? "完了" : "未完了",t.note&&"記録　"+t.note,
+                                   t.evidence&&"証拠　"+t.evidence].filter(Boolean).join("\n");
+  });
+  const shown = work.filter(visible);
+  $("selection").textContent = shown.length+"件の作業が表示されています。判定欄は作業の完了状況にかかわらず表示されます。";
+  $("next").disabled = !shown.some(t => !byId(t.id).done);
+  notesLabel();
+}
+
+function fill() {
+  showArchive();
+  for (const row of [...state.tasks,...state.gates]) {
+    for (const name of Object.keys(row)) {
+      if (name==="id") continue;
+      const el = $(row.id+"-"+name);
+      if (name==="done") el.checked = row.done;
+      else el.value = row[name];
+    }
+  }
+  $("filter").value = "all";
+  $("todo").checked = false;
+  update();
+}
+
+function edit(event) {
+  const node = event.target;
+  const {record,field} = node.dataset;
+  if (!record || !field) return;
+  const row = byId(record);
+  const value = field==="done" ? node.checked : node.value;
+  if (row[field]===value) return;
+  row[field] = value;
+  update();
+  persist();
+}
+
+function download(body,ext,name="Signal_Tracker") {
+  const type = ext==="csv" ? "text/csv" : "application/json";
+  const url = URL.createObjectURL(new Blob([body],{type:type+";charset=utf-8"}));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name+"."+ext;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url),30000);
+  message(ext==="csv" ? "CSVの保存先を確認してください。判定は各段階の先頭行に記載されています。"
+                      : "JSONの保存先を確認してください。");
+}
+
+async function importFile(e) {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    if (file.size > 20000000) { message("20 MB以下のJSONを選択してください。",true); return; }
+    const source = JSON.parse((await file.text()).replace(/^\uFEFF/,""));
+    if ([legacy1,legacy2].includes(source.version)) {
+      const previous = checkArchive(source);
+      const warn = state.archive ? "現在の旧版の記録は置き換えられます。" : "";
+      if (!confirm("現行版の作業と判定は変更されません。"+warn+"旧版の記録を参考資料として読み込みますか？")) return;
+      state.archive = previous;
+      showArchive();
+      $("archive").open = true;
+      persist();
+      return;
+    }
+    const candidate = validate(source);
+    if (!confirm("完了した作業は"+completed(candidate)+"件です。旧版の記録を含め、現在の記録をこのJSONで置き換えますか？")) return;
+    state = candidate;
+    blocked = false;
+    fill();
+    persist();
+  } catch {
+    message("JSONを読み込めません。ファイルの形式と計画の版を確認してください。現在の記録は変更されていません。",true);
+  } finally {
+    e.target.value = "";
+  }
+}
+
+function start() {
+  restore();
+  fill();
+  $("stages").addEventListener("input",edit);
+  $("stages").addEventListener("change",edit);
+  $("stages").addEventListener("toggle",notesLabel,true);
+  $("filter").onchange = $("todo").onchange = update;
+  $("major").onclick = () => {
+    $("filter").value = $("filter").value==="major" ? "all" : "major";
+    update();
+  };
+  for (const g of stages) {
+    $(g+"-nav").onclick = () => {
+      $("filter").value = $("filter").value===g ? "all" : g;
+      update();
+    };
+  }
+  $("next").onclick = () => {
+    const t = work.find((task,i) => visible(task,i) && !state.tasks[i].done);
+    if (!t) return;
+    $(t.id).scrollIntoView({block:"center"});
+    $(t.id+"-done").focus({preventScroll:true});
+  };
+  $("expand").onclick = () => {
+    const notes = notesLabel();
+    const open = notes.some(t => !t.open);
+    notes.forEach(t => t.open = open);
+    notesLabel();
+  };
+  $("print").onclick = () => window.print();
+  $("save").onclick = () => download(JSON.stringify(state,null,2),"json");
+  $("archive-save").onclick = () => {
+    if (state.archive) download(JSON.stringify(state.archive,null,2),"json","Signal_Tracker_previous");
+  };
+  $("csv").onclick = () => download(makeCSV(state),"csv");
+  $("load").onclick = () => $("file").click();
+  $("file").onchange = importFile;
+  document.documentElement.classList.add("ready");
+}
+start();
+</script>
+</body>
+</html>

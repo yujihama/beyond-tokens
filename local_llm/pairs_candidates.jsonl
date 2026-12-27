@@ -1,0 +1,32 @@
+{"id": "en-01", "lang": "en", "base": "The selected digit is [3]. Copy the digit here: [", "ref": "The selected digit is [7]. Copy the digit here: [", "a": "3", "b": "7"}
+{"id": "en-02", "lang": "en", "base": "The selected digit is [8]. Copy the digit here: [", "ref": "The selected digit is [2]. Copy the digit here: [", "a": "8", "b": "2"}
+{"id": "en-03", "lang": "en", "base": "The selected digit is [4]. Copy the digit here: [", "ref": "The selected digit is [9]. Copy the digit here: [", "a": "4", "b": "9"}
+{"id": "en-04", "lang": "en", "base": "The selected digit is [6]. Copy the digit here: [", "ref": "The selected digit is [1]. Copy the digit here: [", "a": "6", "b": "1"}
+{"id": "en-05", "lang": "en", "base": "Item code (3). Repeat the item code: (", "ref": "Item code (7). Repeat the item code: (", "a": "3", "b": "7"}
+{"id": "en-06", "lang": "en", "base": "Item code (8). Repeat the item code: (", "ref": "Item code (2). Repeat the item code: (", "a": "8", "b": "2"}
+{"id": "en-07", "lang": "en", "base": "Item code (4). Repeat the item code: (", "ref": "Item code (9). Repeat the item code: (", "a": "4", "b": "9"}
+{"id": "en-08", "lang": "en", "base": "Item code (6). Repeat the item code: (", "ref": "Item code (1). Repeat the item code: (", "a": "6", "b": "1"}
+{"id": "en-09", "lang": "en", "base": "Input = <3>. Output = <", "ref": "Input = <7>. Output = <", "a": "3", "b": "7"}
+{"id": "en-10", "lang": "en", "base": "Input = <8>. Output = <", "ref": "Input = <2>. Output = <", "a": "8", "b": "2"}
+{"id": "en-11", "lang": "en", "base": "Input = <4>. Output = <", "ref": "Input = <9>. Output = <", "a": "4", "b": "9"}
+{"id": "en-12", "lang": "en", "base": "Input = <6>. Output = <", "ref": "Input = <1>. Output = <", "a": "6", "b": "1"}
+{"id": "en-13", "lang": "en", "base": "I stored a number, [3]. The stored number is [", "ref": "I stored a number, [7]. The stored number is [", "a": "3", "b": "7"}
+{"id": "en-14", "lang": "en", "base": "I stored a number, [8]. The stored number is [", "ref": "I stored a number, [2]. The stored number is [", "a": "8", "b": "2"}
+{"id": "en-15", "lang": "en", "base": "I stored a number, [4]. The stored number is [", "ref": "I stored a number, [9]. The stored number is [", "a": "4", "b": "9"}
+{"id": "en-16", "lang": "en", "base": "I stored a number, [6]. The stored number is [", "ref": "I stored a number, [1]. The stored number is [", "a": "6", "b": "1"}
+{"id": "ja-01", "lang": "ja", "base": "選択は（A）です。答えは（", "ref": "選択は（B）です。答えは（", "a": "A", "b": "B"}
+{"id": "ja-02", "lang": "ja", "base": "選択は（D）です。答えは（", "ref": "選択は（C）です。答えは（", "a": "D", "b": "C"}
+{"id": "ja-03", "lang": "ja", "base": "選択は（K）です。答えは（", "ref": "選択は（M）です。答えは（", "a": "K", "b": "M"}
+{"id": "ja-04", "lang": "ja", "base": "選択は（Y）です。答えは（", "ref": "選択は（X）です。答えは（", "a": "Y", "b": "X"}
+{"id": "ja-05", "lang": "ja", "base": "記号は【A】です。同じ記号は【", "ref": "記号は【B】です。同じ記号は【", "a": "A", "b": "B"}
+{"id": "ja-06", "lang": "ja", "base": "記号は【D】です。同じ記号は【", "ref": "記号は【C】です。同じ記号は【", "a": "D", "b": "C"}
+{"id": "ja-07", "lang": "ja", "base": "記号は【K】です。同じ記号は【", "ref": "記号は【M】です。同じ記号は【", "a": "K", "b": "M"}
+{"id": "ja-08", "lang": "ja", "base": "記号は【Y】です。同じ記号は【", "ref": "記号は【X】です。同じ記号は【", "a": "Y", "b": "X"}
+{"id": "ja-09", "lang": "ja", "base": "入力は「A」です。転記すると「", "ref": "入力は「B」です。転記すると「", "a": "A", "b": "B"}
+{"id": "ja-10", "lang": "ja", "base": "入力は「D」です。転記すると「", "ref": "入力は「C」です。転記すると「", "a": "D", "b": "C"}
+{"id": "ja-11", "lang": "ja", "base": "入力は「K」です。転記すると「", "ref": "入力は「M」です。転記すると「", "a": "K", "b": "M"}
+{"id": "ja-12", "lang": "ja", "base": "入力は「Y」です。転記すると「", "ref": "入力は「X」です。転記すると「", "a": "Y", "b": "X"}
+{"id": "ja-13", "lang": "ja", "base": "札には（A）とある。札の記号は（", "ref": "札には（B）とある。札の記号は（", "a": "A", "b": "B"}
+{"id": "ja-14", "lang": "ja", "base": "札には（D）とある。札の記号は（", "ref": "札には（C）とある。札の記号は（", "a": "D", "b": "C"}
+{"id": "ja-15", "lang": "ja", "base": "札には（K）とある。札の記号は（", "ref": "札には（M）とある。札の記号は（", "a": "K", "b": "M"}
+{"id": "ja-16", "lang": "ja", "base": "札には（Y）とある。札の記号は（", "ref": "札には（X）とある。札の記号は（", "a": "Y", "b": "X"}

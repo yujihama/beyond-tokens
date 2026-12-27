@@ -1,0 +1,63 @@
+{
+  "method": "fixed_japanese_grammar_and_rule_decoder",
+  "llm_used": false,
+  "maps": 32,
+  "maps_restored_exactly": 32,
+  "utf8_bytes_per_map_and_total": {
+    "full": {
+      "min": 660,
+      "max": 660,
+      "total": 21120
+    },
+    "presence": {
+      "min": 165,
+      "max": 165,
+      "total": 5280
+    },
+    "count": {
+      "min": 165,
+      "max": 165,
+      "total": 5280
+    }
+  },
+  "original_questions": {
+    "n": 192,
+    "correct_label_and_button": {
+      "full": 192,
+      "presence": 192,
+      "count": 192
+    }
+  },
+  "new_question": {
+    "predicate": "shared_bridge_count >= 2",
+    "n": 96,
+    "positive": 23,
+    "correct": {
+      "full": 96,
+      "count": 96
+    },
+    "presence_text_area_groups": 24,
+    "presence_groups_with_conflicting_labels": 10,
+    "presence_oracle_upper_bound_correct": 83
+  },
+  "counterexample": {
+    "same_presence_text": "北区画の共通橋の有無は「あり」です。中央区画の共通橋の有無は「なし」です。南区画の共通橋の有無は「なし」です。",
+    "new_question": "北区画の両経路に共通する橋は2本以上ありますか。",
+    "route_lengths": [
+      5,
+      3
+    ],
+    "sources_for_audit_only": [
+      {
+        "world_id": "W7D76237F",
+        "shared_bridge_count": 1,
+        "new_answer_yes": false
+      },
+      {
+        "world_id": "W56A9CA77",
+        "shared_bridge_count": 2,
+        "new_answer_yes": true
+      }
+    ]
+  }
+}
