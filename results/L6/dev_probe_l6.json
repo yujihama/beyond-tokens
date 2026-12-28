@@ -1,0 +1,32 @@
+{
+  "model_key": "QWEN_15B",
+  "model_meta": {
+    "model_key": "QWEN_15B",
+    "model_name": "Qwen2.5-1.5B-Instruct",
+    "model_path": "C:\\Users\\nyham\\.cache\\huggingface\\hub\\models--Qwen--Qwen2.5-1.5B-Instruct\\snapshots\\989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+    "model_type": "qwen2",
+    "num_hidden_layers": 28,
+    "hidden_size": 1536,
+    "vocab_size": 151936,
+    "max_position_embeddings": 32768,
+    "config_tie_word_embeddings_original": true,
+    "config_tie_word_embeddings_loaded": true,
+    "device": "cuda",
+    "dtype": "bfloat16"
+  },
+  "dev_parents": 16,
+  "short_elapsed_s": 4.14,
+  "long_elapsed_s": 98.09,
+  "short_acc": 0.5625,
+  "long_acc": 0.46875,
+  "short_mean_tokens": 32.0,
+  "long_mean_tokens": 780.4375,
+  "short_facts": 0.0,
+  "long_facts": 0.166667,
+  "long_turn_reached_limit_rate": [
+    0.0,
+    0.0,
+    0.0
+  ]
+}

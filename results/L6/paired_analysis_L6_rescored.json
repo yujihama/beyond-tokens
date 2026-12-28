@@ -1,0 +1,66 @@
+{
+  "mode": "L6",
+  "parents": 128,
+  "strata": {
+    "s00": 8,
+    "s01": 8,
+    "s02": 8,
+    "s03": 8,
+    "s04": 8,
+    "s05": 8,
+    "s06": 8,
+    "s07": 8,
+    "s08": 8,
+    "s09": 8,
+    "s10": 8,
+    "s11": 8,
+    "s12": 8,
+    "s13": 8,
+    "s14": 8,
+    "s15": 8
+  },
+  "seed": 20261227,
+  "draws": 10000,
+  "means": {
+    "latent": 0.48046875,
+    "short": 0.48828125,
+    "long": 0.48828125,
+    "short_tokens": 32.0,
+    "long_tokens": 734.4453125,
+    "short_facts": 0.0,
+    "long_facts": 0.330729166667,
+    "one_latent": 0.479166666667,
+    "one_long": 0.49609375
+  },
+  "differences": {
+    "long_minus_short": {
+      "mean": 0.0,
+      "lower95": -0.0390625,
+      "upper95": 0.04296875
+    },
+    "short_minus_latent": {
+      "mean": 0.0078125,
+      "lower95": -0.03125,
+      "upper95": 0.045572916667
+    },
+    "long_minus_latent": {
+      "mean": 0.0078125,
+      "lower95": -0.01953125,
+      "upper95": 0.03515625
+    },
+    "interaction": {
+      "mean": 0.009114583333,
+      "lower95": -0.026041666667,
+      "upper95": 0.044270833333
+    }
+  },
+  "checks": {
+    "short_deficit": false,
+    "long_improves": false,
+    "long_noninferior": true,
+    "more_tokens": true,
+    "more_facts": true
+  },
+  "candidate": "保留",
+  "manual_review_required": true
+}

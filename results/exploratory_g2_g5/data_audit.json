@@ -1,0 +1,179 @@
+{
+  "exp_eval_seed": 20261503,
+  "exp_eval_worlds": 128,
+  "exp_eval_questions": 768,
+  "verification": {
+    "label": "exp_eval",
+    "worlds": 128,
+    "questions": 768,
+    "oracle_mismatches": 0,
+    "pattern_counts": {
+      "000": 16,
+      "001": 16,
+      "010": 16,
+      "011": 16,
+      "100": 16,
+      "101": 16,
+      "110": 16,
+      "111": 16
+    },
+    "area_overlap_counts": {
+      "0": 192,
+      "1": 96,
+      "2": 96
+    },
+    "button_balance": {
+      "overall": {
+        "いいえ|はい": 384,
+        "はい|いいえ": 384
+      },
+      "by_area_question": {
+        "中央::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+          "いいえ|はい": 64,
+          "はい|いいえ": 64
+        },
+        "中央::橋1つの閉鎖で2経路を同時に止められるか": {
+          "いいえ|はい": 64,
+          "はい|いいえ": 64
+        },
+        "北::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+          "いいえ|はい": 64,
+          "はい|いいえ": 64
+        },
+        "北::橋1つの閉鎖で2経路を同時に止められるか": {
+          "いいえ|はい": 64,
+          "はい|いいえ": 64
+        },
+        "南::どの1橋が閉鎖しても少なくとも1経路は残るか": {
+          "いいえ|はい": 64,
+          "はい|いいえ": 64
+        },
+        "南::橋1つの閉鎖で2経路を同時に止められるか": {
+          "いいえ|はい": 64,
+          "はい|いいえ": 64
+        }
+      },
+      "balanced_overall": true
+    }
+  },
+  "sender_leak_audit": {
+    "suffix_mode": "neutral_slot",
+    "prompts_checked": 128,
+    "forbidden_terms_checked": [
+      "橋1つの閉鎖で2経路を同時に止められるか",
+      "どの1橋が閉鎖しても少なくとも1経路は残るか",
+      "閉鎖",
+      "止められる",
+      "残るか",
+      "2本以上",
+      "共通",
+      "はい",
+      "いいえ",
+      "buttons",
+      "question_id",
+      "world_id",
+      "answer",
+      "bits",
+      "正解",
+      "選択番号",
+      "ボタン"
+    ],
+    "world_ids_in_set": 128,
+    "question_ids_in_set": 768,
+    "leakage_count": 0
+  },
+  "world_id_disjointness": {
+    "label": "world_id",
+    "counts": {
+      "pilot": 32,
+      "train": 2048,
+      "dev": 256,
+      "exp_eval": 128
+    },
+    "overlaps": {
+      "pilot__train": 0,
+      "pilot__dev": 0,
+      "pilot__exp_eval": 0,
+      "train__dev": 0,
+      "train__exp_eval": 0,
+      "dev__exp_eval": 0
+    }
+  },
+  "question_id_disjointness": {
+    "label": "question_id",
+    "counts": {
+      "pilot": 192,
+      "train": 12288,
+      "dev": 1536,
+      "exp_eval": 768
+    },
+    "overlaps": {
+      "pilot__train": 0,
+      "pilot__dev": 0,
+      "pilot__exp_eval": 0,
+      "train__dev": 0,
+      "train__exp_eval": 0,
+      "dev__exp_eval": 0
+    }
+  },
+  "bridge_id_disjointness": {
+    "label": "bridge_id",
+    "counts": {
+      "pilot": 697,
+      "train": 44569,
+      "dev": 5518,
+      "exp_eval": 2777
+    },
+    "overlaps": {
+      "pilot__train": 0,
+      "pilot__dev": 0,
+      "pilot__exp_eval": 0,
+      "train__dev": 0,
+      "train__exp_eval": 0,
+      "dev__exp_eval": 0
+    }
+  },
+  "labeled_signature_disjointness": {
+    "label": "labeled_canonical_map_signature",
+    "counts": {
+      "pilot": 31,
+      "train": 1909,
+      "dev": 256,
+      "exp_eval": 128
+    },
+    "overlaps": {
+      "pilot__train": 0,
+      "pilot__dev": 0,
+      "pilot__exp_eval": 0,
+      "train__dev": 0,
+      "train__exp_eval": 0,
+      "dev__exp_eval": 0
+    }
+  },
+  "protected_splits_accessed": false,
+  "protected_splits_excluded_from_read": [
+    "results/G1_v2/data/eval_v2",
+    "results/H5/data/eval_pairs",
+    "results/H6/data/eval_h6_*.jsonl",
+    "results/H6/data/eval_l6_*.jsonl"
+  ],
+  "protected_splits_wave_history": {
+    "never_read_and_never_evaluated_across_all_waves": [
+      "results/G1_v2/data/eval_v2 (512 parent maps)",
+      "results/H6/data/eval_l6_*.jsonl (512 parent instances)"
+    ],
+    "file_read_in_wave2_split_or_index_only_never_model_evaluated_and_blocked_in_wave3": [
+      "results/H5/data/eval_pairs remaining 392 pairs",
+      "results/H6/data/eval_h6_*.jsonl remaining 384 parent instances"
+    ]
+  },
+  "zero_zero_zero_pigeonhole_note": "6^3=216 area-labeled 000 length triples exist in {3,4,5}. pilot+G1_v2/train+G1_v2/dev occupy 152 of 216 and protected eval_v2 occupies the remaining 64 (per results/G1_v2/data_audit.json). By the pigeonhole principle, all 16/16 000-pattern maps in exp_eval (drawn from the 64 non-pilot/train/dev triples without reading eval_v2) necessarily match eval_v2 in area-labeled length-triple topology, while keeping disjoint world_id, bridge_id, and question_id.",
+  "g5_d_lexical_count": 768,
+  "g5_d_two_hop_count": 128,
+  "g5_q_composite_count": 512,
+  "g3_general_tasks_count": 256,
+  "recorded_at": "2026-12-27T22:01:06.196627+00:00",
+  "official_gate_status": "未評価",
+  "gate_verdict_allowed": false,
+  "exploratory_pipeline_verification": true
+}

@@ -1,0 +1,821 @@
+{
+  "schema_version": "g6-materials-draft-v1",
+  "material_status": "DRAFT_PENDING_G5_CONCEPT_CARDS",
+  "data_origin": "SYNTHETIC_DESIGN_ARTIFACT",
+  "arms": {
+    "ai_classification": {
+      "blind_label": "教材P",
+      "origin_note": "通信記号の分類規則に基づく教材案。G5完了後に概念カードと照合して確定する。",
+      "text": "教材P: 経路の組を分類して判断する\n手順: 各区画の2経路にある橋IDの重なり状態を確認し、分類符号を割り当ててから問いに答える。\n符号0は2経路に共通する橋IDがない状態を示す。\n符号1は2経路に共通する橋IDが1個だけある状態を示す。\n符号2は2経路に共通する橋IDが2個以上ある状態を示す。\n問いが同時停止を尋ねる場合、符号1と符号2ならはい、符号0ならいいえを選ぶ。\n問いが1経路残存を尋ねる場合、符号0ならはい、符号1と符号2ならいいえを選ぶ。\n例1(EX01・北): 経路1はB1000001,B1000002,B1000003、経路2はB1000004,B1000005,B1000006。重なりは0個で符号0。同時停止はいいえ、1経路残存ははい。\n例2(EX02・中央): 経路1はB1000011,B1000012,B1000013、経路2はB1000011,B1000014,B1000015。重なりは1個で符号1。同時停止ははい、1経路残存はいいえ。\n例3(EX03・南): 経路1はB1000021,B1000022,B1000023,B1000024、経路2はB1000021,B1000022,B1000025。重なりは2個で符号2。同時停止ははい、1経路残存はいいえ。\n例4(EX04・北): 経路1はB1000031,B1000032,B1000033,B1000034、経路2はB1000035,B1000036,B1000037,B1000038。重なりは0個で符号0。同時停止はいいえ、1経路残存ははい。\n確認: 橋の名称が似ていてもID文字列が完全一致しない限り共通と数えない。解答ボタンの並び順を必ず確認し、語句に対応する位置を選ぶ。同じ手順を全問へ適用する。分類前に",
+      "sha256": "65de5fa8ca19a895c09ad44909bda4102465e3ca6908f7521065b166d5b278d2",
+      "n_examples": 4
+    },
+    "control": {
+      "blind_label": "教材Q",
+      "origin_note": "既存用語に基づく対照教材案。文字数と例数を教材Pと一致させている。",
+      "text": "教材Q: 既存用語を用いて判断する\n手順: 各区画の2経路を比較し、単一障害点となる橋の有無を調べてから問いに答える。\n独立経路は2経路のどちらにも現れる橋が存在しない構成を指す。\n単一共通依存は2経路に共通する橋が1本だけ存在する構成を指す。\n多重共通依存は2経路に共通する橋が2本以上存在する構成を指す。\n同時停止の問いには単一共通依存と多重共通依存ならはい、独立経路ならいいえと答える。\n1経路残存の問いには独立経路ならはい、単一共通依存と多重共通依存ならいいえと答える。\n例1(EX01・北): 経路1はB1000001,B1000002,B1000003、経路2はB1000004,B1000005,B1000006。共通橋はなく独立経路。同時停止はいいえ、1経路残存ははい。\n例2(EX02・中央): 経路1はB1000011,B1000012,B1000013、経路2はB1000011,B1000014,B1000015。共通橋は1本で単一共通依存。同時停止ははい、1経路残存はいいえ。\n例3(EX03・南): 経路1はB1000021,B1000022,B1000023,B1000024、経路2はB1000021,B1000022,B1000025。共通橋は2本で多重共通依存。同時停止ははい、1経路残存はいいえ。\n例4(EX04・北): 経路1はB1000031,B1000032,B1000033,B1000034、経路2はB1000035,B1000036,B1000037,B1000038。共通橋はなく独立経路。同時停止はいいえ、1経路残存ははい。\n確認: 番号が近い橋でも文字が1つでも違えば別の橋である。提示される回答ボタンの順序は毎回確認し、はいといいえの位置を取り違えない。",
+      "sha256": "0fe1f3ea7d742dce45dda9ffec361b8984168a5cd35f618889766e4411c00cf1",
+      "n_examples": 4
+    }
+  },
+  "learning_examples": [
+    {
+      "example_id": "EX01",
+      "parent_id": "G6EX_P01",
+      "area": "北",
+      "routes": [
+        [
+          "B1000001",
+          "B1000002",
+          "B1000003"
+        ],
+        [
+          "B1000004",
+          "B1000005",
+          "B1000006"
+        ]
+      ],
+      "shared_bridges": 0,
+      "q1_yes": false,
+      "q2_yes": true
+    },
+    {
+      "example_id": "EX02",
+      "parent_id": "G6EX_P02",
+      "area": "中央",
+      "routes": [
+        [
+          "B1000011",
+          "B1000012",
+          "B1000013"
+        ],
+        [
+          "B1000011",
+          "B1000014",
+          "B1000015"
+        ]
+      ],
+      "shared_bridges": 1,
+      "q1_yes": true,
+      "q2_yes": false
+    },
+    {
+      "example_id": "EX03",
+      "parent_id": "G6EX_P03",
+      "area": "南",
+      "routes": [
+        [
+          "B1000021",
+          "B1000022",
+          "B1000023",
+          "B1000024"
+        ],
+        [
+          "B1000021",
+          "B1000022",
+          "B1000025"
+        ]
+      ],
+      "shared_bridges": 2,
+      "q1_yes": true,
+      "q2_yes": false
+    },
+    {
+      "example_id": "EX04",
+      "parent_id": "G6EX_P04",
+      "area": "北",
+      "routes": [
+        [
+          "B1000031",
+          "B1000032",
+          "B1000033",
+          "B1000034"
+        ],
+        [
+          "B1000035",
+          "B1000036",
+          "B1000037",
+          "B1000038"
+        ]
+      ],
+      "shared_bridges": 0,
+      "q1_yes": false,
+      "q2_yes": true
+    }
+  ],
+  "test_sets": {
+    "A": [
+      {
+        "item_id": "G6A_Q01",
+        "parent_id": "G6A_P01",
+        "set_label": "A",
+        "area": "中央",
+        "routes": [
+          [
+            "B2000002",
+            "B2000001",
+            "B2000003"
+          ],
+          [
+            "B2000004",
+            "B2000006",
+            "B2000005",
+            "B2000007"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": false,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6A_Q02",
+        "parent_id": "G6A_P02",
+        "set_label": "A",
+        "area": "北",
+        "routes": [
+          [
+            "B200000A",
+            "B200000B",
+            "B2000009",
+            "B2000008"
+          ],
+          [
+            "B200000C",
+            "B200000E",
+            "B200000D"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": false,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6A_Q03",
+        "parent_id": "G6A_P03",
+        "set_label": "A",
+        "area": "南",
+        "routes": [
+          [
+            "B200000F",
+            "B2000013",
+            "B2000012",
+            "B2000011",
+            "B2000010"
+          ],
+          [
+            "B2000015",
+            "B2000014",
+            "B2000016"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": false,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6A_Q04",
+        "parent_id": "G6A_P04",
+        "set_label": "A",
+        "area": "北",
+        "routes": [
+          [
+            "B2000017",
+            "B2000018",
+            "B2000019"
+          ],
+          [
+            "B2000018",
+            "B200001A",
+            "B200001D",
+            "B200001C"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 1,
+        "correct_yes": false,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6A_Q05",
+        "parent_id": "G6A_P05",
+        "set_label": "A",
+        "area": "北",
+        "routes": [
+          [
+            "B200001F",
+            "B2000022",
+            "B2000020",
+            "B2000021",
+            "B200001E"
+          ],
+          [
+            "B2000025",
+            "B2000024",
+            "B2000023"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": true,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6A_Q06",
+        "parent_id": "G6A_P06",
+        "set_label": "A",
+        "area": "中央",
+        "routes": [
+          [
+            "B2000026",
+            "B2000027",
+            "B2000029",
+            "B2000028"
+          ],
+          [
+            "B200002A",
+            "B2000029",
+            "B200002D",
+            "B2000026"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 2,
+        "correct_yes": false,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6A_Q07",
+        "parent_id": "G6A_P07",
+        "set_label": "A",
+        "area": "中央",
+        "routes": [
+          [
+            "B2000030",
+            "B200002E",
+            "B200002F"
+          ],
+          [
+            "B2000032",
+            "B2000033",
+            "B2000031"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": true,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6A_Q08",
+        "parent_id": "G6A_P08",
+        "set_label": "A",
+        "area": "南",
+        "routes": [
+          [
+            "B2000037",
+            "B2000035",
+            "B2000034",
+            "B2000036"
+          ],
+          [
+            "B2000035",
+            "B2000036",
+            "B200003A"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 2,
+        "correct_yes": true,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6A_Q09",
+        "parent_id": "G6A_P09",
+        "set_label": "A",
+        "area": "中央",
+        "routes": [
+          [
+            "B200003E",
+            "B200003C",
+            "B200003B",
+            "B200003D"
+          ],
+          [
+            "B2000041",
+            "B200003C",
+            "B2000040",
+            "B200003F"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 1,
+        "correct_yes": true,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6A_Q10",
+        "parent_id": "G6A_P10",
+        "set_label": "A",
+        "area": "南",
+        "routes": [
+          [
+            "B2000045",
+            "B2000044",
+            "B2000043"
+          ],
+          [
+            "B2000047",
+            "B2000048",
+            "B2000046"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": true,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6A_Q11",
+        "parent_id": "G6A_P11",
+        "set_label": "A",
+        "area": "北",
+        "routes": [
+          [
+            "B200004B",
+            "B200004A",
+            "B2000049",
+            "B200004C"
+          ],
+          [
+            "B200004F",
+            "B2000049",
+            "B200004B",
+            "B200004E"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 2,
+        "correct_yes": true,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6A_Q12",
+        "parent_id": "G6A_P12",
+        "set_label": "A",
+        "area": "南",
+        "routes": [
+          [
+            "B2000051",
+            "B2000053",
+            "B2000054",
+            "B2000052"
+          ],
+          [
+            "B2000057",
+            "B2000056",
+            "B2000058",
+            "B2000051",
+            "B2000055"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 1,
+        "correct_yes": false,
+        "correct_button": 1
+      }
+    ],
+    "B": [
+      {
+        "item_id": "G6B_Q01",
+        "parent_id": "G6B_P01",
+        "set_label": "B",
+        "area": "南",
+        "routes": [
+          [
+            "B3000001",
+            "B3000002",
+            "B3000005",
+            "B3000003",
+            "B3000004"
+          ],
+          [
+            "B3000006",
+            "B3000008",
+            "B3000009",
+            "B3000007"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": false,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6B_Q02",
+        "parent_id": "G6B_P02",
+        "set_label": "B",
+        "area": "中央",
+        "routes": [
+          [
+            "B300000D",
+            "B300000E",
+            "B300000A",
+            "B300000C",
+            "B300000B"
+          ],
+          [
+            "B300000F",
+            "B300000C",
+            "B300000E",
+            "B3000011"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 2,
+        "correct_yes": false,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6B_Q03",
+        "parent_id": "G6B_P03",
+        "set_label": "B",
+        "area": "南",
+        "routes": [
+          [
+            "B3000015",
+            "B3000013",
+            "B3000014"
+          ],
+          [
+            "B3000018",
+            "B300001A",
+            "B3000019",
+            "B3000017",
+            "B3000016"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": true,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6B_Q04",
+        "parent_id": "G6B_P04",
+        "set_label": "B",
+        "area": "南",
+        "routes": [
+          [
+            "B300001E",
+            "B300001F",
+            "B300001B",
+            "B300001D",
+            "B300001C"
+          ],
+          [
+            "B3000020",
+            "B300001C",
+            "B3000022",
+            "B3000023"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 1,
+        "correct_yes": false,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6B_Q05",
+        "parent_id": "G6B_P05",
+        "set_label": "B",
+        "area": "中央",
+        "routes": [
+          [
+            "B3000024",
+            "B3000026",
+            "B3000025"
+          ],
+          [
+            "B3000029",
+            "B3000025",
+            "B3000028",
+            "B300002B",
+            "B300002A"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 1,
+        "correct_yes": true,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6B_Q06",
+        "parent_id": "G6B_P06",
+        "set_label": "B",
+        "area": "中央",
+        "routes": [
+          [
+            "B300002F",
+            "B3000030",
+            "B300002E",
+            "B300002C",
+            "B300002D"
+          ],
+          [
+            "B3000031",
+            "B3000033",
+            "B3000034",
+            "B3000032"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": true,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6B_Q07",
+        "parent_id": "G6B_P07",
+        "set_label": "B",
+        "area": "北",
+        "routes": [
+          [
+            "B3000039",
+            "B3000038",
+            "B3000037",
+            "B3000035",
+            "B3000036"
+          ],
+          [
+            "B300003B",
+            "B300003C",
+            "B300003A"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": true,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6B_Q08",
+        "parent_id": "G6B_P08",
+        "set_label": "B",
+        "area": "南",
+        "routes": [
+          [
+            "B300003F",
+            "B300003D",
+            "B3000040",
+            "B300003E"
+          ],
+          [
+            "B3000044",
+            "B300003F",
+            "B300003D",
+            "B3000043"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 2,
+        "correct_yes": true,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6B_Q09",
+        "parent_id": "G6B_P09",
+        "set_label": "B",
+        "area": "北",
+        "routes": [
+          [
+            "B3000048",
+            "B3000047",
+            "B3000045",
+            "B3000046"
+          ],
+          [
+            "B3000045",
+            "B300004B",
+            "B3000048"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 2,
+        "correct_yes": true,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6B_Q10",
+        "parent_id": "G6B_P10",
+        "set_label": "B",
+        "area": "中央",
+        "routes": [
+          [
+            "B300004F",
+            "B300004D",
+            "B300004C",
+            "B300004E"
+          ],
+          [
+            "B3000051",
+            "B3000050",
+            "B3000054",
+            "B3000052",
+            "B3000053"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "いいえ",
+          "はい"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": false,
+        "correct_button": 0
+      },
+      {
+        "item_id": "G6B_Q11",
+        "parent_id": "G6B_P11",
+        "set_label": "B",
+        "area": "北",
+        "routes": [
+          [
+            "B3000056",
+            "B3000055",
+            "B3000057"
+          ],
+          [
+            "B300005B",
+            "B3000058",
+            "B3000059",
+            "B300005A",
+            "B300005C"
+          ]
+        ],
+        "question_type": "simultaneous_block",
+        "question": "橋1つの閉鎖で2経路を同時に止められるか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 0,
+        "correct_yes": false,
+        "correct_button": 1
+      },
+      {
+        "item_id": "G6B_Q12",
+        "parent_id": "G6B_P12",
+        "set_label": "B",
+        "area": "北",
+        "routes": [
+          [
+            "B300005D",
+            "B300005E",
+            "B300005F"
+          ],
+          [
+            "B3000061",
+            "B3000062",
+            "B3000063",
+            "B300005F"
+          ]
+        ],
+        "question_type": "route_survives",
+        "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        "buttons": [
+          "はい",
+          "いいえ"
+        ],
+        "shared_bridges": 1,
+        "correct_yes": false,
+        "correct_button": 1
+      }
+    ]
+  },
+  "equality_and_isolation_checks": {
+    "ai_classification_chars": 756,
+    "control_chars": 756,
+    "ai_classification_non_ws_chars": 738,
+    "control_non_ws_chars": 738,
+    "ai_classification_utf8_bytes": 1598,
+    "control_utf8_bytes": 1646,
+    "ai_classification_lines": 12,
+    "control_lines": 12,
+    "ai_classification_examples": 4,
+    "control_examples": 4,
+    "test_set_a_items": 12,
+    "test_set_b_items": 12,
+    "parent_overlap_count": 0,
+    "bridge_id_overlap_count": 0,
+    "blinding_check_passed": true
+  }
+}

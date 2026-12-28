@@ -1,0 +1,103 @@
+{
+  "experiment": "G1_v2_run",
+  "recorded_at": "2026-12-27T18:02:27.344746+00:00",
+  "total_elapsed_sec": 434.09,
+  "peak_memory_mib": 6861.1,
+  "layer_fixed": 27,
+  "extract_sec": 64.62,
+  "train_extract_max_batch_diff": 2.0,
+  "dev_extract_max_batch_diff": 3.5,
+  "raw_hidden_stats_train": {
+    "common_mean_energy_frac": 0.996595,
+    "mean_pairwise_cosine": 0.996645,
+    "rms_mean": 7.136909
+  },
+  "std_hidden_stats_train": {
+    "common_mean_energy_frac": 0.004397,
+    "mean_pairwise_cosine": 0.002004,
+    "rms_mean": 0.983176
+  },
+  "disjoint_layer27_linear_probe_dev": {
+    "by_area": {
+      "北": 0.800781,
+      "中央": 0.828125,
+      "南": 0.800781
+    },
+    "mean_acc": 0.809896,
+    "lam": 100.0
+  },
+  "embed_rms": 0.025836,
+  "dev_none_loss": 0.927924,
+  "dev_none_acc": 0.5,
+  "dev_configs": [
+    {
+      "kind": "linear_std_rms",
+      "lr": 0.001,
+      "weight_decay": 0.01,
+      "trainable_params": 2360832,
+      "epochs_completed": 1,
+      "selected_epoch_min_loss": 1,
+      "best_dev_loss": 0.938634,
+      "dev_acc_at_min_loss": 0.502604,
+      "dev_shuf_at_min_loss": 0.494792,
+      "history": [
+        {
+          "epoch": 1,
+          "train_loss": 0.961227,
+          "train_acc": 0.493652,
+          "dev_loss": 0.938634,
+          "dev_acc": 0.502604,
+          "dev_shuffle_acc": 0.494792,
+          "epoch_sec": 105.7
+        }
+      ]
+    },
+    {
+      "kind": "bn16_std_rms",
+      "lr": 0.003,
+      "weight_decay": 0.05,
+      "trainable_params": 224944,
+      "epochs_completed": 1,
+      "selected_epoch_min_loss": 1,
+      "best_dev_loss": 0.699364,
+      "dev_acc_at_min_loss": 0.514974,
+      "dev_shuf_at_min_loss": 0.495443,
+      "history": [
+        {
+          "epoch": 1,
+          "train_loss": 0.735767,
+          "train_acc": 0.505778,
+          "dev_loss": 0.699364,
+          "dev_acc": 0.514974,
+          "dev_shuffle_acc": 0.495443,
+          "epoch_sec": 98.13
+        }
+      ]
+    }
+  ],
+  "best_dev_config": {
+    "kind": "bn16_std_rms",
+    "lr": 0.003,
+    "weight_decay": 0.05,
+    "trainable_params": 224944,
+    "epochs_completed": 1,
+    "selected_epoch_min_loss": 1,
+    "best_dev_loss": 0.699364,
+    "dev_acc_at_min_loss": 0.514974,
+    "dev_shuf_at_min_loss": 0.495443,
+    "history": [
+      {
+        "epoch": 1,
+        "train_loss": 0.735767,
+        "train_acc": 0.505778,
+        "dev_loss": 0.699364,
+        "dev_acc": 0.514974,
+        "dev_shuffle_acc": 0.495443,
+        "epoch_sec": 98.13
+      }
+    ]
+  },
+  "dev_hard_gate_met": false,
+  "eval_v2_executed": false,
+  "eval_v2_summary": null
+}

@@ -1,0 +1,41 @@
+{
+  "schema_version": "h6_l6_prereg_v1",
+  "recorded_at_utc": "2026-12-27T18:43:00Z",
+  "eval_accessed_before_prereg": false,
+  "run_id_h6": "h6_qwen15b_v1",
+  "run_id_l6": "l6_qwen15b_v1",
+  "model_key": "QWEN_15B",
+  "model_revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+  "use_chat": true,
+  "dtype": "bfloat16",
+  "adapter_rank": 64,
+  "lr": 0.001,
+  "weight_decay": 0.01,
+  "epochs": 2,
+  "early_stopping_patience": 2,
+  "eff_batch_size": 16,
+  "micro_batch_size": 2,
+  "eval_batch_size": 16,
+  "seeds": [0, 1, 2],
+  "n_stat_m1": 2048,
+  "n_train": 128,
+  "n_dev": 64,
+  "eval_split": "eval_h6",
+  "eval_per_stratum": 8,
+  "eval_parents_total": 128,
+  "eval_l6_reserve_untouched": 512,
+  "l6_batch_size": 32,
+  "l6_total_token_limits": [32, 128, 512, 2048],
+  "l6_three_turn_allocations": {
+    "32": [10, 10, 12],
+    "128": [42, 42, 44],
+    "512": [170, 170, 172],
+    "2048": [682, 682, 684]
+  },
+  "fact_extractor": {
+    "reviewer_kind": "automated_blind_extractors_not_human",
+    "extractor_version": "l6_auto_blind_v1",
+    "dev_spotcheck_normalization_patch": true
+  },
+  "mixed_media_mode": "frozen_h6_seed0_zero_shot_transfer"
+}

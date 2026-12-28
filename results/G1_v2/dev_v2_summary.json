@@ -1,0 +1,143 @@
+{
+  "experiment": "G1_v2_dev",
+  "recorded_at": "2026-12-27T17:41:49.855367+00:00",
+  "eval_accessed": false,
+  "g1_v1_files_modified": false,
+  "total_elapsed_sec": 276.77,
+  "peak_memory_mib": 5467.38,
+  "embed_rms": 0.025836,
+  "extract_sec": 61.21,
+  "layers_probed": [
+    20,
+    27
+  ],
+  "linear_probes_dev": {
+    "20": {
+      "by_area": {
+        "北": {
+          "acc": 0.890625,
+          "lam": 100.0
+        },
+        "中央": {
+          "acc": 0.878906,
+          "lam": 100.0
+        },
+        "南": {
+          "acc": 0.847656,
+          "lam": 100.0
+        }
+      },
+      "mean_acc": 0.872396
+    },
+    "27": {
+      "by_area": {
+        "北": {
+          "acc": 0.792969,
+          "lam": 10.0
+        },
+        "中央": {
+          "acc": 0.808594,
+          "lam": 100.0
+        },
+        "南": {
+          "acc": 0.804688,
+          "lam": 10.0
+        }
+      },
+      "mean_acc": 0.802084
+    }
+  },
+  "selected_layer_by_probe": 20,
+  "dev_none_loss": 0.919143,
+  "dev_none_acc": 0.5,
+  "train_subset_n_worlds": 256,
+  "train_subset_note": "Balanced 32 worlds x 8 bits strata for rapid 15-25 epoch saddle-point test within 5-minute budget; linear probe used all 2048 train worlds.",
+  "runs": [
+    {
+      "kind": "res_scale_lin_rms",
+      "layer": 20,
+      "preprocess": "std",
+      "lr": 0.003,
+      "weight_decay": 0.01,
+      "worlds_per_step": 16,
+      "micro_worlds": 4,
+      "trainable_params": 2363905,
+      "epochs_completed": 2,
+      "best_dev_acc": 0.500651,
+      "best_dev_loss": 1.021244,
+      "best_dev_shuffle_acc": 0.503255,
+      "history": [
+        {
+          "epoch": 1,
+          "train_loss": 1.033132,
+          "train_acc": 0.505859,
+          "dev_loss": 1.021244,
+          "dev_acc": 0.500651,
+          "dev_shuffle_acc": 0.503255,
+          "epoch_sec": 54.96
+        },
+        {
+          "epoch": 2,
+          "train_loss": 0.990138,
+          "train_acc": 0.504557,
+          "dev_loss": 1.035214,
+          "dev_acc": 0.490234,
+          "dev_shuffle_acc": 0.5,
+          "epoch_sec": 51.01
+        }
+      ]
+    },
+    {
+      "kind": "bn16_mlp_rms",
+      "layer": 20,
+      "preprocess": "std",
+      "lr": 0.003,
+      "weight_decay": 0.05,
+      "worlds_per_step": 16,
+      "micro_worlds": 4,
+      "trainable_params": 228016,
+      "epochs_completed": 1,
+      "best_dev_acc": 0.516927,
+      "best_dev_loss": 0.746414,
+      "best_dev_shuffle_acc": 0.50651,
+      "history": [
+        {
+          "epoch": 1,
+          "train_loss": 0.843255,
+          "train_acc": 0.51888,
+          "dev_loss": 0.746414,
+          "dev_acc": 0.516927,
+          "dev_shuffle_acc": 0.50651,
+          "epoch_sec": 29.16
+        }
+      ]
+    }
+  ],
+  "best_run": {
+    "kind": "bn16_mlp_rms",
+    "layer": 20,
+    "preprocess": "std",
+    "lr": 0.003,
+    "weight_decay": 0.05,
+    "worlds_per_step": 16,
+    "micro_worlds": 4,
+    "trainable_params": 228016,
+    "epochs_completed": 1,
+    "best_dev_acc": 0.516927,
+    "best_dev_loss": 0.746414,
+    "best_dev_shuffle_acc": 0.50651,
+    "history": [
+      {
+        "epoch": 1,
+        "train_loss": 0.843255,
+        "train_acc": 0.51888,
+        "dev_loss": 0.746414,
+        "dev_acc": 0.516927,
+        "dev_shuffle_acc": 0.50651,
+        "epoch_sec": 29.16
+      }
+    ]
+  },
+  "promising_for_re_prereg_eval": false,
+  "note": "Parent-grouped batches (6 questions/world), pre-tensorized GPU inputs, 2-row lm_head, output RMS-normalized single-vector adapters. Hard wall-clock cap 275s."
+}

@@ -1,0 +1,188 @@
+{
+  "split_version": "h5_l5_v1",
+  "seed": 2026122705,
+  "total_parents": 3136,
+  "total_worlds": 3968,
+  "total_questions": 25472,
+  "total_unique_bridges": 68029,
+  "checks": {
+    "disjoint_ids": true,
+    "disjoint_exact_incidence_cross_split": true,
+    "disjoint_ordered_lengths_cross_split": true,
+    "disjoint_coarse_labeled_cross_split": true,
+    "disjoint_unlabeled_incidence_pairs_and_vs_single": true,
+    "zero_extra_questions_in_train_and_dev_basic": true
+  },
+  "splits": {
+    "train": {
+      "maps": 2048,
+      "questions": 12288,
+      "extra_questions": 0,
+      "pattern_counts": {
+        "000": 256,
+        "001": 256,
+        "010": 256,
+        "011": 256,
+        "100": 256,
+        "101": 256,
+        "110": 256,
+        "111": 256
+      },
+      "yes_no_counts": {
+        "yes": 6144,
+        "no": 6144
+      },
+      "button_counts": {
+        "0": 6144,
+        "1": 6144
+      },
+      "shared_counts_when_bit_1": {
+        "北": {
+          "1": 508,
+          "2": 516
+        },
+        "中央": {
+          "1": 515,
+          "2": 509
+        },
+        "南": {
+          "1": 508,
+          "2": 516
+        }
+      }
+    },
+    "dev_basic": {
+      "maps": 256,
+      "questions": 1536,
+      "extra_questions": 0,
+      "pattern_counts": {
+        "000": 32,
+        "001": 32,
+        "010": 32,
+        "011": 32,
+        "100": 32,
+        "101": 32,
+        "110": 32,
+        "111": 32
+      },
+      "yes_no_counts": {
+        "yes": 768,
+        "no": 768
+      },
+      "button_counts": {
+        "0": 768,
+        "1": 768
+      },
+      "shared_counts_when_bit_1": {
+        "北": {
+          "1": 68,
+          "2": 60
+        },
+        "中央": {
+          "1": 61,
+          "2": 67
+        },
+        "南": {
+          "1": 68,
+          "2": 60
+        }
+      }
+    },
+    "probe_train": {
+      "pairs": 192,
+      "maps": 384,
+      "questions": 2688,
+      "strata_counts": {
+        "central_00": 16,
+        "central_01": 16,
+        "central_10": 16,
+        "central_11": 16,
+        "north_00": 16,
+        "north_01": 16,
+        "north_10": 16,
+        "north_11": 16,
+        "south_00": 16,
+        "south_01": 16,
+        "south_10": 16,
+        "south_11": 16
+      },
+      "target_area_counts": {
+        "北": 64,
+        "中央": 64,
+        "南": 64
+      },
+      "extra_flip_counts": {
+        "flipped": 96,
+        "default": 96
+      },
+      "swap_route_counts": {
+        "0": 96,
+        "1": 96
+      }
+    },
+    "dev_pairs": {
+      "pairs": 128,
+      "maps": 256,
+      "questions": 1792,
+      "strata_counts": {
+        "central_00": 10,
+        "central_01": 11,
+        "central_10": 11,
+        "central_11": 11,
+        "north_00": 10,
+        "north_01": 11,
+        "north_10": 10,
+        "north_11": 11,
+        "south_00": 10,
+        "south_01": 11,
+        "south_10": 11,
+        "south_11": 11
+      },
+      "target_area_counts": {
+        "北": 42,
+        "中央": 43,
+        "南": 43
+      },
+      "extra_flip_counts": {
+        "flipped": 64,
+        "default": 64
+      },
+      "swap_route_counts": {
+        "0": 64,
+        "1": 64
+      }
+    },
+    "eval_pairs": {
+      "pairs": 512,
+      "maps": 1024,
+      "questions": 7168,
+      "strata_counts": {
+        "central_00": 42,
+        "central_01": 43,
+        "central_10": 43,
+        "central_11": 43,
+        "north_00": 42,
+        "north_01": 43,
+        "north_10": 42,
+        "north_11": 43,
+        "south_00": 42,
+        "south_01": 43,
+        "south_10": 43,
+        "south_11": 43
+      },
+      "target_area_counts": {
+        "北": 170,
+        "中央": 171,
+        "南": 171
+      },
+      "extra_flip_counts": {
+        "flipped": 256,
+        "default": 256
+      },
+      "swap_route_counts": {
+        "0": 256,
+        "1": 256
+      }
+    }
+  }
+}
