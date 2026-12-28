@@ -8,14 +8,17 @@ from __future__ import annotations
 
 import argparse
 import csv
+from datetime import datetime, timezone
+import io
 import json
 from pathlib import Path
+import shutil
 from typing import Any, Sequence
+import uuid
 
 from experiments.common.logging_utils import (
     MESSAGE_KEYS,
     validate_jsonl_file,
-    write_json,
 )
 from experiments.study6 import data_h6_l6 as d6
 from experiments.study6 import fact_extractor_l6 as fe
@@ -26,7 +29,23 @@ ROOT = Path(__file__).resolve().parents[2]
 H6_DIR = ROOT / "results" / "H6"
 L6_DIR = ROOT / "results" / "L6"
 DATA_DIR = H6_DIR / "data"
-DEFAULT_RESCORE_OUT_DIR = L6_DIR / "v2_rescored"
+PROTECTED_OUT_DIRS = (
+    L6_DIR,
+    L6_DIR / "v2_rescored",
+    H6_DIR,
+    ROOT / "results" / "H6_aligned",
+    ROOT / "results" / "L6_aligned",
+)
+
+
+def _default_unique_rescore_out_dir(l6_dir: Path) -> Path:
+    base = Path(l6_dir)
+    for _ in range(16):
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        candidate = base / f"rescore_v2_{stamp}_{uuid.uuid4().hex[:6]}"
+        if not candidate.exists():
+            return candidate
+    raise RuntimeError("一意な再採点出力ディレクトリを生成できませんでした。")
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -82,10 +101,10 @@ def rescore_l6_messages(
     *,
     l6_dir: Path = L6_DIR,
     data_dir: Path = DATA_DIR,
-    out_dir: Path = DEFAULT_RESCORE_OUT_DIR,
+    out_dir: Path | None = None,
     extractor_version: str = fe.EXTRACTOR_VERSION_V2,
 ) -> dict[str, Any]:
-    """Re-score saved L6 messages.jsonl without modifying H6 or existing L6 summary files."""
+    """Re-score saved L6 messages.jsonl without modifying H6 or any existing output directory."""
     if extractor_version == fe.EXTRACTOR_VERSION_V1:
         raise RuntimeError(
             "l6_auto_blind_v1 は再採点に使えません。既存主集計 results/L6/L6.csv を参照してください。"
@@ -93,14 +112,23 @@ def rescore_l6_messages(
     if extractor_version != fe.EXTRACTOR_VERSION_V2:
         raise ValueError(f"未対応の extractor_version です: {extractor_version!r}")
 
-    out_resolved = Path(out_dir).resolve()
-    if out_resolved == Path(l6_dir).resolve():
-        raise RuntimeError(f"既存出力ディレクトリ {l6_dir} への直接書出しは禁止されています。")
+    if out_dir is None:
+        out_resolved = _default_unique_rescore_out_dir(l6_dir).resolve()
+    else:
+        out_resolved = Path(out_dir).resolve()
+    protected_resolved = {p.resolve() for p in PROTECTED_OUT_DIRS} | {Path(l6_dir).resolve()}
+    if out_resolved in protected_resolved:
+        raise RuntimeError(f"保護対象ディレクトリ {out_resolved} への書出しは禁止されています。")
+    if out_resolved.exists():
+        raise RuntimeError(f"既存パス {out_resolved} への上書きは禁止されています。未使用の --out-dir を指定してください。")
 
     eval_bundle = d6.load_bundle_from_dir(data_dir, "eval_h6", d6.DEFAULT_SEEDS["eval_h6"])
     parent_map = {p.parent_id: p for p in eval_bundle.parents}
 
     msgs = _read_jsonl(l6_dir / "messages.jsonl")
+    l6_trials = _read_jsonl(l6_dir / "trials.jsonl")
+    h6_trials = _read_jsonl(H6_DIR / "trials.jsonl")
+    h6_msgs = _read_jsonl(H6_DIR / "messages.jsonl")
     by_cond_parent_turn: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
     for line_no, m in enumerate(msgs, start=1):
         if m["condition"] in ("short", "long"):
@@ -203,28 +231,21 @@ def rescore_l6_messages(
             "new_conflict_counts_by_turn": conflict_count_new,
         }
 
-    out_resolved.mkdir(parents=True, exist_ok=True)
-    rescored_csv = out_resolved / "L6_rescored_v2.csv"
-    with rescored_csv.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=ph.L6_CSV_FIELDS)
-        writer.writeheader()
-        for row in orig_rows:
-            out_row = dict(row)
-            pid = row["parent_id"]
-            out_row["short_facts"] = f"{rescored_facts['short'][pid]:.12f}"
-            out_row["long_facts"] = f"{rescored_facts['long'][pid]:.12f}"
-            writer.writerow(out_row)
+    # Compute all 3 serialized outputs in memory BEFORE creating out_dir or writing any byte.
+    csv_buf = io.StringIO()
+    writer = csv.DictWriter(csv_buf, fieldnames=ph.L6_CSV_FIELDS, lineterminator="\n")
+    writer.writeheader()
+    for row in orig_rows:
+        out_row = dict(row)
+        pid = row["parent_id"]
+        out_row["short_facts"] = f"{rescored_facts['short'][pid]:.12f}"
+        out_row["long_facts"] = f"{rescored_facts['long'][pid]:.12f}"
+        writer.writerow(out_row)
+    csv_text = csv_buf.getvalue()
+    pa_report = pa.analyse(io.StringIO(csv_text), "L6")
 
-    with rescored_csv.open(encoding="utf-8-sig", newline="") as f:
-        pa_report = pa.analyse(f, "L6")
-    write_json(out_resolved / "paired_analysis_L6_rescored_v2.json", pa_report)
-
-    h6_int = ph.check_trial_message_integrity(
-        _read_jsonl(H6_DIR / "trials.jsonl"), _read_jsonl(H6_DIR / "messages.jsonl")
-    )
-    l6_int = ph.check_trial_message_integrity(
-        _read_jsonl(l6_dir / "trials.jsonl"), msgs
-    )
+    h6_int = ph.check_trial_message_integrity(h6_trials, h6_msgs)
+    l6_int = ph.check_trial_message_integrity(l6_trials, msgs)
 
     summary = {
         "extractor_version": extractor_version,
@@ -246,7 +267,22 @@ def rescore_l6_messages(
             "L6_legacy_v1": l6_int,
         },
     }
-    write_json(out_resolved / "l6_rescored_v2_summary.json", summary)
+    pa_text = json.dumps(pa_report, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+    summary_text = json.dumps(summary, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
+
+    # Stage all 3 files in a sibling temp dir, then atomically publish out_resolved.
+    out_resolved.parent.mkdir(parents=True, exist_ok=True)
+    stage_dir = out_resolved.parent / f".stage_{out_resolved.name}_{uuid.uuid4().hex[:6]}"
+    try:
+        stage_dir.mkdir(parents=False, exist_ok=False)
+        (stage_dir / "L6_rescored_v2.csv").write_text(csv_text, encoding="utf-8", newline="")
+        (stage_dir / "paired_analysis_L6_rescored_v2.json").write_text(pa_text, encoding="utf-8", newline="")
+        (stage_dir / "l6_rescored_v2_summary.json").write_text(summary_text, encoding="utf-8", newline="")
+        stage_dir.rename(out_resolved)
+    except Exception:
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
+        raise
     return summary
 
 
@@ -254,9 +290,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="L6 v2 CPU再採点ツール（H6書換処理とは完全分離）")
     sub = parser.add_subparsers(dest="cmd")
 
-    p_res = sub.add_parser("rescore", help="保存済み results/L6/messages.jsonl を別出力先へ再採点します。")
+    p_res = sub.add_parser("rescore", help="保存済み results/L6/messages.jsonl を未使用出力先へ再採点します。")
     p_res.add_argument("--l6-dir", type=Path, default=L6_DIR)
-    p_res.add_argument("--out-dir", type=Path, default=DEFAULT_RESCORE_OUT_DIR)
+    p_res.add_argument("--out-dir", type=Path, default=None)
     p_res.add_argument("--extractor-version", default=fe.EXTRACTOR_VERSION_V2)
 
     p_mig = sub.add_parser(
@@ -273,7 +309,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
 
     l6_dir = L6_DIR if args.cmd is None else args.l6_dir
-    out_dir = DEFAULT_RESCORE_OUT_DIR if args.cmd is None else args.out_dir
+    out_dir = None if args.cmd is None else args.out_dir
     ext_ver = fe.EXTRACTOR_VERSION_V2 if args.cmd is None else args.extractor_version
     l6_res = rescore_l6_messages(l6_dir=l6_dir, out_dir=out_dir, extractor_version=ext_ver)
     print(

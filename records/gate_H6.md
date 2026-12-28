@@ -74,12 +74,13 @@
 | ゼロ返信 `reply_zero` | 正答率（`main` との差） | `0.476562`（`+0.009115`） | `[-0.011719, +0.029948]` | 128 / 128 | 参考 |
 | 別事例返信交換 `reply_replaced_recompute` | 正答率（`main` との差） | `0.475260`（`+0.010417`） | `[-0.013021, +0.033854]` | 128 / 128 | 参考 |
 | 最終信号固定 `reply_replaced_fixed_m3` | `main` との `p_yes` 最大絶対誤差 `0.0` | `0.0`（不一致 `0` 件） | 区間対象外（決定的検査） | 3 / 3 初期値 | 合格 |
-| 独立送受信テンソル実照合 | 固定期待形状・型・両質問注入スライス | `6,144 / 6,144` 一致 | 区間対象外（決定的検査） | 6,144 / 6,144 | 合格 |
+| 独立送受信テンソル実照合 | 固定期待形状・型・両質問注入スライス | `6,528 / 6,528` 一致（`messages.jsonl` 総 `6,912` 行中 `true=6,528`, `null=384`, `false=0`） | 区間対象外（決定的検査） | 6,528 / 6,528（未注入 `384`） | 合格 |
 | 強化版参照・連鎖・ドナー整合検査 | `parent_id`/`seed`/`condition`/全3送信連鎖/`donor_message_id` | 全件一致（全誤り `0` 件） | 区間対象外（決定的検査） | 6,144 / 6,144 試行 | 合格 |
 | 再現性（3初期値 `main`） | 各初期値の `eval_acc` | `0.507812`, `0.496094`, `0.453125` | 区間対象外（初期値別値） | 3 / 3 初期値 | 観測値 |
 
 - 強化版 `check_trial_message_integrity(..., require_full_chain=True)` を旧版 `h6_qwen15b_v1` に適用すると `passed=false`（`matched=1,536`、`missing_count=4,608`、`metadata_mismatch_count=1,280`、`donor_error_count=512`、`chain_error_count=0`）が検出された。一方 `h6_qwen15b_v1_aligned` では全条件・全3送信（`control2` の `m2` は `sender_visible_messages=[]`）が条件固有IDおよび `donor_message_id` 付きで記録され、`total_trials=6,144`、`total_messages=6,912`、`matched=6,144`、`missing_count=0`、`metadata_mismatch_count=0`、`chain_error_count=0`、`donor_error_count=0`、`passed=true` が確認された。
 - 初回ステップ勾配ノルムは `main` seed 0 で `adapter1=62.986835`、`adapter2=21.985543`、`adapter3=5.118239`、seed 1 で `76.353819`、`21.576090`、`2.666771`、seed 2 で `42.142598`、`8.346819`、`2.126282` であり、凍結LLM勾配テンソル数は全初期値で `0` であった。
 - `reply_replaced_recompute` のドナー橋番号不一致 `118` 件の正答率は seed 0 で `0.478814`、seed 1 で `0.491525`、seed 2 で `0.449153` であった。
+- `results/H6_aligned/h6_summary.json` の初回出力時は `aux_one_way_16` の `384` 件が `tensor_checks` 集計から漏れていた（`6,144` 件計上）。保存済み `results/H6_aligned/messages.jsonl` から再集計し、`tensor_checks` フィールドのみ `6,528 / 6,528`（総送信 `6,912`、照合済 `true=6,528`、未注入 `null=384`［`reply_replaced_fixed_m3` ターン2］、`false=0`）へ更新した（他の全数値・ハッシュは不変）。`experiments/study6/run_h6.py` にも `ev_16["tensor_checks"]` の加算を追加済みである。
 - ピークVRAMは `8498.59 MiB`、実行時間は `913.54` 秒であった。
 - 再実験の判定も **保留**（`scripts/paired_analysis.py H6` 出力 `candidate="保留"`、`manual_review_required=true`）であり、旧版 `h6_qwen15b_v1` から判定は変化しなかった。ロール整合・独立テンソル実照合・強化版参照整合を揃えても正答率は機会水準（`0.471〜0.503`）に留まった。大規模モデル・学習量・直接読解可能な受信器での挙動は本結果から判断できない。

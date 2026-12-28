@@ -203,9 +203,17 @@
   "total_elapsed_s": 913.54,
   "peak_vram_mib": 8498.59,
   "tensor_checks": {
-    "total": 6144,
-    "passed": 6144,
-    "all_passed": true
+    "total": 6528,
+    "passed": 6528,
+    "all_passed": true,
+    "total_messages": 6912,
+    "checked_true_messages": 6528,
+    "uninjected_null_messages": 384,
+    "uninjected_null_breakdown": {
+      "reply_replaced_fixed_m3_turn2": 384
+    },
+    "failed_false_messages": 0,
+    "note": "初回実行時の h6_summary.json 集計から aux_one_way_16 の 384 件が漏れていたため、保存済み messages.jsonl の実測件数から tensor_checks フィールドのみ再集計・更新済み（他の全数値・ハッシュは不変）。"
   },
   "referential_integrity": {
     "total_trials": 6144,

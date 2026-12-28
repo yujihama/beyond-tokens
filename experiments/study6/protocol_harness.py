@@ -497,21 +497,48 @@ def estimate_power_h6(
     }
 
 
+INTEGRITY_ONE_WAY_CONDITIONS = ONE_WAY_CONDITIONS | frozenset({"control1", "aux_one_way_16"})
+INTEGRITY_THREE_TURN_CONDITIONS = frozenset(
+    {
+        "main",
+        "control2",
+        "reply_zero",
+        "reply_replaced_recompute",
+        "reply_replaced_fixed_m3",
+        "short",
+        "mid128",
+        "mid512",
+        "long",
+        "oracle_m1",
+        "oracle_m1_m2",
+        "oracle_m1_m2_m3",
+        "mixed_reply_text",
+        "mixed_reply_latent",
+    }
+)
+
+
 def check_trial_message_integrity(
     trials: Sequence[Mapping[str, Any]],
     messages: Sequence[Mapping[str, Any]],
     require_full_chain: bool = True,
 ) -> dict[str, Any]:
-    """Verify full referential, metadata, turn-order, and donor integrity of trials -> messages.
+    """Verify full referential, metadata, final-turn, scope, turn-order, and donor integrity.
 
     Checks:
     (i)   Every trial's message_id exists, and (parent_id, seed, condition) match.
-    (ii)  Every ID in sender_visible_messages / receiver_visible_messages exists with
-          valid turn order (sender: ref.turn < msg.turn; receiver: ref.turn <= msg.turn),
-          and when require_full_chain=True, turn-3 messages transitively reference at least
-          one turn-1 (receiver_visible) and turn-2 (sender_visible) message.
-    (iii) Replacement interventions have an existing donor_message_id whose parent_id
-          matches trial.donor_world_id.
+    (ii)  When require_full_chain=True:
+          - Final turn matches the condition family (1 for one-way, 3 for three-turn).
+          - Every ID in sender_visible_messages / receiver_visible_messages exists with
+            valid turn order (sender: ref.turn < msg.turn; receiver: ref.turn <= msg.turn)
+            and matching (parent_id, seed, condition, exchange_id).
+          - Turn-3 messages transitively reference at least one turn-1 (receiver_visible)
+            and turn-2 (sender_visible) message.
+          - control2 turn-2 has sender_visible_messages == [].
+          - Sole cross-condition visible exception: reply_replaced_fixed_m3 turn-3
+            sender_visible_messages may reference same-(parent_id, seed) main turn-2.
+    (iii) Replacement interventions have an existing donor_message_id with the same seed,
+          turn == 2, parent_id != msg.parent_id, and parent_id == trial.donor_world_id.
     """
     msg_by_id: dict[str, Mapping[str, Any]] = {}
     for m in messages:
@@ -545,6 +572,19 @@ def check_trial_message_integrity(
                 f"{mid}:trial=({t_parent},{t_seed},{t_cond})!=msg=({msg.get('parent_id')},{msg.get('seed')},{msg.get('condition')})"
             )
 
+        if require_full_chain:
+            m_cond = msg.get("condition")
+            m_turn = msg.get("turn")
+            expected_final_turn: int | None = None
+            if m_cond in INTEGRITY_ONE_WAY_CONDITIONS:
+                expected_final_turn = 1
+            elif m_cond in INTEGRITY_THREE_TURN_CONDITIONS:
+                expected_final_turn = 3
+            if expected_final_turn is not None and m_turn != expected_final_turn:
+                chain_errors.append(
+                    f"{mid}:unexpected_final_turn(cond={m_cond},turn={m_turn},expected={expected_final_turn})"
+                )
+
         if require_full_chain and msg.get("turn") == 3:
             r_vis = [str(x) for x in (msg.get("receiver_visible_messages") or [])]
             s_vis = [str(x) for x in (msg.get("sender_visible_messages") or [])]
@@ -563,31 +603,78 @@ def check_trial_message_integrity(
             t_donor = t.get("donor_world_id")
             if donor_mid is None or str(donor_mid) not in msg_by_id:
                 donor_errors.append(f"{mid}:missing_donor_message_id={donor_mid}")
-            elif t_donor is not None and msg_by_id[str(donor_mid)].get("parent_id") != t_donor:
-                donor_errors.append(
-                    f"{mid}:donor_parent_mismatch({msg_by_id[str(donor_mid)].get('parent_id')}!={t_donor})"
-                )
+            else:
+                dm = msg_by_id[str(donor_mid)]
+                if dm.get("parent_id") == msg.get("parent_id"):
+                    donor_errors.append(f"{mid}:donor_same_parent({dm.get('parent_id')})")
+                if t_donor is not None and dm.get("parent_id") != t_donor:
+                    donor_errors.append(
+                        f"{mid}:donor_parent_mismatch({dm.get('parent_id')}!={t_donor})"
+                    )
+                if dm.get("turn") != 2:
+                    donor_errors.append(f"{mid}:donor_bad_turn({dm.get('turn')})")
+                if dm.get("seed") != msg.get("seed"):
+                    donor_errors.append(f"{mid}:donor_seed_mismatch({dm.get('seed')}!={msg.get('seed')})")
 
     if require_full_chain:
         for mid, msg in msg_by_id.items():
             cur_turn = msg.get("turn")
-            for sref in (msg.get("sender_visible_messages") or []):
+            cur_parent = msg.get("parent_id")
+            cur_seed = msg.get("seed")
+            cur_cond = msg.get("condition")
+            cur_ex = msg.get("exchange_id")
+            cur_scope = (cur_parent, cur_seed, cur_cond, cur_ex)
+
+            s_vis_list = list(msg.get("sender_visible_messages") or [])
+            if cur_cond == "control2" and cur_turn == 2 and s_vis_list:
+                chain_errors.append(f"{mid}:control2_turn2_has_sender_visible({s_vis_list})")
+
+            for sref in s_vis_list:
                 sr = str(sref)
                 if sr not in msg_by_id:
                     chain_errors.append(f"{mid}:missing_sender_ref={sr}")
-                elif cur_turn is not None and msg_by_id[sr].get("turn") is not None:
-                    if int(msg_by_id[sr]["turn"]) >= int(cur_turn):
+                    continue
+                rm = msg_by_id[sr]
+                if cur_turn is not None and rm.get("turn") is not None:
+                    if int(rm["turn"]) >= int(cur_turn):
                         chain_errors.append(f"{mid}:bad_sender_turn_order({sr})")
+                rm_scope = (rm.get("parent_id"), rm.get("seed"), rm.get("condition"), rm.get("exchange_id"))
+                is_fixed_m3_exc = (
+                    cur_cond == "reply_replaced_fixed_m3"
+                    and cur_turn == 3
+                    and rm.get("parent_id") == cur_parent
+                    and rm.get("seed") == cur_seed
+                    and rm.get("condition") == "main"
+                    and rm.get("turn") == 2
+                )
+                if rm_scope != cur_scope and not is_fixed_m3_exc:
+                    chain_errors.append(f"{mid}:sender_ref_scope_mismatch({sr}:{rm_scope}!={cur_scope})")
+
             for rref in (msg.get("receiver_visible_messages") or []):
                 rr = str(rref)
                 if rr not in msg_by_id:
                     chain_errors.append(f"{mid}:missing_receiver_ref={rr}")
-                elif cur_turn is not None and msg_by_id[rr].get("turn") is not None:
-                    if int(msg_by_id[rr]["turn"]) > int(cur_turn):
+                    continue
+                rm = msg_by_id[rr]
+                if cur_turn is not None and rm.get("turn") is not None:
+                    if int(rm["turn"]) > int(cur_turn):
                         chain_errors.append(f"{mid}:bad_receiver_turn_order({rr})")
+                rm_scope = (rm.get("parent_id"), rm.get("seed"), rm.get("condition"), rm.get("exchange_id"))
+                if rm_scope != cur_scope:
+                    chain_errors.append(f"{mid}:receiver_ref_scope_mismatch({rr}:{rm_scope}!={cur_scope})")
+
             dref = msg.get("donor_message_id")
-            if dref is not None and str(dref) not in msg_by_id:
-                donor_errors.append(f"{mid}:msg_missing_donor_ref={dref}")
+            if dref is not None:
+                if str(dref) not in msg_by_id:
+                    donor_errors.append(f"{mid}:msg_missing_donor_ref={dref}")
+                else:
+                    dm = msg_by_id[str(dref)]
+                    if dm.get("parent_id") == cur_parent:
+                        donor_errors.append(f"{mid}:msg_donor_same_parent({dm.get('parent_id')})")
+                    if dm.get("turn") != 2:
+                        donor_errors.append(f"{mid}:msg_donor_bad_turn({dm.get('turn')})")
+                    if dm.get("seed") != cur_seed:
+                        donor_errors.append(f"{mid}:msg_donor_seed_mismatch({dm.get('seed')}!={cur_seed})")
 
     passed = (
         len(missing_ids) == 0

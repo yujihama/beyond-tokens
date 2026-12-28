@@ -561,6 +561,148 @@ class Study5PipelineCpuTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "SHA-256"):
                 rl5_gpu.verify_prereg_matches_h5(bad_md_path, h5_summary)
 
+    def test_l5_v3_same_clause_count_and_id_list_contradiction(self):
+        text_3line = (
+            "北区画 経路1: B00000001 -> B00000002 -> B00000003\n"
+            "北区画 経路2: B00000001 -> B00000004 -> B00000005\n"
+            "北区画の共通橋は1本（B00000001、B00000002）です。"
+        )
+        single_line = "北区画の共通橋は1本（B00000001、B00000002）です。"
+        gold_roads = [
+            {"area": "北", "routes": [["B00000001", "B00000002", "B00000003"], ["B00000001", "B00000004", "B00000005"]]},
+            {"area": "中央", "routes": [["B00000011", "B00000012", "B00000013"], ["B00000014", "B00000015", "B00000016"]]},
+            {"area": "南", "routes": [["B00000021", "B00000022", "B00000023"], ["B00000024", "B00000025", "B00000026"]]},
+        ]
+
+        # v2 keeps legacy behavior: returns 1 when explicit count matches route intersection.
+        rev_v2 = l5p.review_received_text_blind(
+            text_3line, gold_roads=gold_roads, extractor_version=l5p.L5_EXTRACTOR_V2
+        )
+        self.assertEqual(rev_v2["final_values"]["北"], 1)
+        self.assertEqual(rev_v2["correct_after_freeze"], 1)
+
+        # v3 always invokes adjudicate_facts_v3 even when v1==v2==1, and catches same-clause ID list conflict.
+        rev_v3 = l5p.review_received_text_blind(
+            text_3line, gold_roads=gold_roads, extractor_version=l5p.L5_EXTRACTOR_V3
+        )
+        self.assertEqual(rev_v3["reviewer_1_values"]["北"], 1)
+        self.assertEqual(rev_v3["reviewer_2_values"]["北"], 1)
+        self.assertEqual(rev_v3["final_values"]["北"], "矛盾")
+        self.assertEqual(rev_v3["correct_after_freeze"], 0)
+        self.assertEqual(rev_v3["adjudicated_values"]["北"], "矛盾")
+
+        # Without complete routes, v3 still collects both count=1 and ID-list=2 in the same clause.
+        rev_1line_v2 = l5p.review_received_text_blind(single_line, extractor_version=l5p.L5_EXTRACTOR_V2)
+        self.assertEqual(rev_1line_v2["final_values"]["北"], 1)
+        rev_1line_v3 = l5p.review_received_text_blind(single_line, extractor_version=l5p.L5_EXTRACTOR_V3)
+        self.assertEqual(rev_1line_v3["final_values"]["北"], "矛盾")
+        adj_direct, _ = l5p.adjudicate_facts_v3(
+            single_line, "北", "不明", "不明", extractor_version=l5p.L5_EXTRACTOR_V3
+        )
+        self.assertEqual(adj_direct, "矛盾")
+
+        # Consistent count=1 and ID-list=1 must stay 1 (no false contradiction).
+        consistent_line = "北区画の共通橋は1本（B00000001）です。"
+        rev_ok = l5p.review_received_text_blind(consistent_line, extractor_version=l5p.L5_EXTRACTOR_V3)
+        self.assertEqual(rev_ok["final_values"]["北"], 1)
+
+    def test_rescore_guards_and_unique_dir_naming(self):
+        import hashlib
+
+        protected_dir = ROOT / "results" / "L5" / "v3_contradiction_first"
+        protected_files = (
+            protected_dir / "L5_rescored_v3.csv",
+            protected_dir / "paired_analysis_L5_rescored_v3.json",
+            protected_dir / "l5_rescored_v3_summary.json",
+        )
+        before_hashes = {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in protected_files
+            if p.exists()
+        }
+        self.assertEqual(len(before_hashes), 3)
+
+        # Reject protected dir and any existing dir BEFORE reading inputs.
+        orig_senders = rl5.DATA_EVAL_SENDERS
+        with tempfile.TemporaryDirectory() as tmp:
+            existing_dir = Path(tmp) / "already_exists"
+            existing_dir.mkdir()
+            rl5.DATA_EVAL_SENDERS = Path(tmp) / "missing_sender_A.jsonl"
+            try:
+                for bad_target in (ROOT / "results" / "L5", protected_dir, existing_dir):
+                    with self.assertRaises(RuntimeError):
+                        rl5.rescore(extractor_version=l5p.L5_EXTRACTOR_V3, out_dir=bad_target)
+            finally:
+                rl5.DATA_EVAL_SENDERS = orig_senders
+
+            u1 = rl5.generate_unique_rescore_out_dir(l5p.L5_EXTRACTOR_V3, base_dir=Path(tmp))
+            u2 = rl5.generate_unique_rescore_out_dir(l5p.L5_EXTRACTOR_V3, base_dir=Path(tmp))
+            self.assertTrue(u1.name.startswith("rescore_v3_"))
+            self.assertFalse(u1.exists())
+            self.assertNotEqual(u1, u2)
+
+        after_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in protected_files}
+        self.assertEqual(before_hashes, after_hashes)
+
+    @unittest.skipUnless(
+        (rl5.L5_DIR / "messages.jsonl").is_file() and rl5.DATA_EVAL_SENDERS.is_file(),
+        "Git管理外の results/L5/messages.jsonl または評価送信データが存在しない環境のため省略",
+    )
+    def test_rescore_default_unique_dir_and_atomic_failure_protection(self):
+        import hashlib
+        import shutil
+
+        protected_dir = ROOT / "results" / "L5" / "v3_contradiction_first"
+        protected_files = (
+            protected_dir / "L5_rescored_v3.csv",
+            protected_dir / "paired_analysis_L5_rescored_v3.json",
+            protected_dir / "l5_rescored_v3_summary.json",
+        )
+        before_hashes = {
+            p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in protected_files
+            if p.exists()
+        }
+        self.assertEqual(len(before_hashes), 3)
+
+        # Mid-run failure during staging must leave target uncreated and protected files untouched.
+        with tempfile.TemporaryDirectory() as tmp:
+            orig_write = rl5.write_json
+            calls = {"n": 0}
+
+            def _fail_on_second(path, obj):
+                calls["n"] += 1
+                if calls["n"] == 2:
+                    raise OSError("simulated mid-run write failure")
+                return orig_write(path, obj)
+
+            fail_target = Path(tmp) / "staged_fail_out"
+            rl5.write_json = _fail_on_second
+            try:
+                with self.assertRaises(OSError):
+                    rl5.rescore(extractor_version=l5p.L5_EXTRACTOR_V3, out_dir=fail_target)
+            finally:
+                rl5.write_json = orig_write
+            self.assertFalse(fail_target.exists())
+            self.assertEqual(list(Path(tmp).glob(".study5_rescore_*")), [])
+
+        # Default out_dir=None creates a unique directory and never overwrites v3_contradiction_first.
+        created_dir: Path | None = None
+        try:
+            summary = rl5.rescore(extractor_version=l5p.L5_EXTRACTOR_V3, out_dir=None)
+            created_dir = Path(summary["out_dir"])
+            self.assertTrue(created_dir.is_dir())
+            self.assertNotEqual(created_dir.resolve(), protected_dir.resolve())
+            self.assertTrue(created_dir.name.startswith("rescore_v3_"))
+            for fname in ("L5_rescored_v3.csv", "paired_analysis_L5_rescored_v3.json", "l5_rescored_v3_summary.json"):
+                self.assertTrue((created_dir / fname).is_file())
+        finally:
+            if created_dir is not None and created_dir.exists():
+                shutil.rmtree(created_dir)
+
+        after_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in protected_files}
+        self.assertEqual(before_hashes, after_hashes)
+
 
 if __name__ == "__main__":
     unittest.main()

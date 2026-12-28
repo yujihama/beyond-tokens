@@ -12,12 +12,66 @@ from typing import Any
 QWEN_05B_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
 QWEN_15B_REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
 
-QWEN_05B_PATH = Path(
-    r"C:\Users\nyham\.cache\huggingface\hub\models--Qwen--Qwen2.5-0.5B-Instruct\snapshots"
-) / QWEN_05B_REVISION
-QWEN_15B_PATH = Path(
-    r"C:\Users\nyham\.cache\huggingface\hub\models--Qwen--Qwen2.5-1.5B-Instruct\snapshots"
-) / QWEN_15B_REVISION
+_QWEN_05B_REPO_DIR = "models--Qwen--Qwen2.5-0.5B-Instruct"
+_QWEN_15B_REPO_DIR = "models--Qwen--Qwen2.5-1.5B-Instruct"
+_LEGACY_WIN_HF_HUB = Path(r"C:\Users\nyham\.cache\huggingface\hub")
+
+_MODEL_ENV_VARS = {
+    "QWEN_05B": "BEYOND_TOKENS_QWEN_05B_PATH",
+    "QWEN_15B": "BEYOND_TOKENS_QWEN_15B_PATH",
+}
+_MODEL_REPO_DIRS = {
+    "QWEN_05B": _QWEN_05B_REPO_DIR,
+    "QWEN_15B": _QWEN_15B_REPO_DIR,
+}
+_MODEL_REVISIONS = {
+    "QWEN_05B": QWEN_05B_REVISION,
+    "QWEN_15B": QWEN_15B_REVISION,
+}
+
+
+def resolve_default_model_path(model_key: str) -> Path:
+    """Resolve local snapshot path for a known model alias via env vars and standard HF caches.
+
+    If BEYOND_TOKENS_QWEN_{05B,15B}_PATH is explicitly set, it is returned verbatim without fallback.
+    """
+    env_var = _MODEL_ENV_VARS[model_key]
+    explicit = os.environ.get(env_var, "").strip()
+    if explicit:
+        return Path(explicit)
+
+    repo_dir = _MODEL_REPO_DIRS[model_key]
+    revision = _MODEL_REVISIONS[model_key]
+    rel = Path(repo_dir) / "snapshots" / revision
+
+    hub_candidates: list[Path] = []
+    hf_hub_cache = os.environ.get("HF_HUB_CACHE", "").strip()
+    if hf_hub_cache:
+        hub_candidates.append(Path(hf_hub_cache))
+    hf_home = os.environ.get("HF_HOME", "").strip()
+    if hf_home:
+        hub_candidates.append(Path(hf_home) / "hub")
+    hub_candidates.append(Path.home() / ".cache" / "huggingface" / "hub")
+    hub_candidates.append(_LEGACY_WIN_HF_HUB)
+
+    seen: set[str] = set()
+    first_candidate: Path | None = None
+    for hub_root in hub_candidates:
+        key = str(hub_root)
+        if key in seen:
+            continue
+        seen.add(key)
+        candidate = hub_root / rel
+        if first_candidate is None:
+            first_candidate = candidate
+        if candidate.is_dir():
+            return candidate
+    assert first_candidate is not None
+    return first_candidate
+
+
+QWEN_05B_PATH = resolve_default_model_path("QWEN_05B")
+QWEN_15B_PATH = resolve_default_model_path("QWEN_15B")
 
 MODELS: dict[str, dict[str, Any]] = {
     "QWEN_05B": {
@@ -56,15 +110,20 @@ def resolve_model_spec(model_key_or_path: str | Path) -> dict[str, Any]:
     """Resolve a known model alias ('QWEN_05B', 'QWEN_15B') or local path."""
     if isinstance(model_key_or_path, str) and model_key_or_path in MODELS:
         spec = dict(MODELS[model_key_or_path])
-        if not spec["path"].is_dir():
-            raise FileNotFoundError(f"Model directory not found: {spec['path']}")
+        resolved_path = resolve_default_model_path(model_key_or_path)
+        spec["path"] = resolved_path
+        if not resolved_path.is_dir():
+            raise FileNotFoundError(f"Model directory not found: {resolved_path}")
         return spec
     path = Path(model_key_or_path)
     if not path.is_dir() or not (path / "config.json").is_file():
         raise FileNotFoundError(f"Local HF model directory not found: {path}")
-    for spec in MODELS.values():
-        if spec["path"].resolve() == path.resolve():
-            return dict(spec)
+    for key, base_spec in MODELS.items():
+        candidate = resolve_default_model_path(key)
+        if candidate.is_dir() and candidate.resolve() == path.resolve():
+            spec = dict(base_spec)
+            spec["path"] = candidate
+            return spec
     return {
         "key": path.name,
         "name": path.name,

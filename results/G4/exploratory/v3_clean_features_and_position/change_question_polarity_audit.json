@@ -1,0 +1,162 @@
+{
+  "official_gate_status": "未評価",
+  "gate_verdict_allowed": false,
+  "exploratory_pipeline_verification": true,
+  "audit_type": "g4_v3_change_question_polarity_audit",
+  "source_g4_dir": "results/G4/exploratory/v3_clean_features_and_position",
+  "source_g2_trials": "results/G2/exploratory/g2_trials.jsonl",
+  "prereg_reference": "records/preregistration_G2_G5.md line 22 ('質問極性反転')",
+  "total_eval_change_question": 162,
+  "g2_trial_matched_count": 162,
+  "category_counts": {
+    "area_and_button_order_change": 33,
+    "area_and_polarity_change": 38,
+    "area_only_change": 16,
+    "area_polarity_and_button_order_change": 48,
+    "polarity_and_button_order_change": 17,
+    "pure_polarity_inversion": 10
+  },
+  "summary_flags": {
+    "area_changed_count": 135,
+    "button_order_changed_count": 98,
+    "polarity_changed_count": 113,
+    "pure_polarity_inversion_count": 10,
+    "polarity_and_button_order_change_count": 17
+  },
+  "env00_iv046_example": {
+    "environment_id": "ENV00",
+    "intervention_id": "ENV00_IV046",
+    "base_world_id": "W0BF8E042",
+    "context_world_id": "WFAF2B0E2",
+    "donor_sign": 1,
+    "q_before_local": 0,
+    "q_after_local": 1,
+    "q_before": {
+      "question_id": "QE3FECF05",
+      "area": "北",
+      "question": "橋1つの閉鎖で2経路を同時に止められるか",
+      "buttons": [
+        "いいえ",
+        "はい"
+      ],
+      "yes_button": 1
+    },
+    "q_after": {
+      "question_id": "Q26D1BFFA",
+      "area": "北",
+      "question": "どの1橋が閉鎖しても少なくとも1経路は残るか",
+      "buttons": [
+        "はい",
+        "いいえ"
+      ],
+      "yes_button": 0
+    },
+    "category": "polarity_and_button_order_change",
+    "observed_delta_yes": -0.388666,
+    "true_class": "down",
+    "g2_trial_matched": true
+  },
+  "pure_polarity_inversion_metrics_by_condition": {
+    "ai_c": {
+      "n": 10,
+      "correct": 7,
+      "accuracy": 0.7,
+      "brier_score_sum_sq": 0.343035
+    },
+    "fixed": {
+      "n": 10,
+      "correct": 7,
+      "accuracy": 0.7,
+      "brier_score_sum_sq": 0.528301
+    },
+    "random": {
+      "n": 10,
+      "correct": 7,
+      "accuracy": 0.7,
+      "brier_score_sum_sq": 0.471756
+    }
+  },
+  "pure_polarity_inversion_items": [
+    {
+      "environment_id": "ENV01",
+      "intervention_id": "ENV01_IV040",
+      "base_world_id": "W24A6B723",
+      "context_world_id": "W24A6B723",
+      "true_class": "up",
+      "observed_delta_yes": 0.25206
+    },
+    {
+      "environment_id": "ENV12",
+      "intervention_id": "ENV12_IV046",
+      "base_world_id": "W02CE376F",
+      "context_world_id": "W85B28D55",
+      "true_class": "flat",
+      "observed_delta_yes": 0.072269
+    },
+    {
+      "environment_id": "ENV14",
+      "intervention_id": "ENV14_IV046",
+      "base_world_id": "W19EC4B1A",
+      "context_world_id": "W276BDCCE",
+      "true_class": "up",
+      "observed_delta_yes": 0.29055
+    },
+    {
+      "environment_id": "ENV16",
+      "intervention_id": "ENV16_IV046",
+      "base_world_id": "W0C874300",
+      "context_world_id": "WFAF2B0E2",
+      "true_class": "up",
+      "observed_delta_yes": 0.144372
+    },
+    {
+      "environment_id": "ENV20",
+      "intervention_id": "ENV20_IV046",
+      "base_world_id": "W0694333E",
+      "context_world_id": "W0F62199B",
+      "true_class": "up",
+      "observed_delta_yes": 0.16684
+    },
+    {
+      "environment_id": "ENV20",
+      "intervention_id": "ENV20_IV040",
+      "base_world_id": "W0694333E",
+      "context_world_id": "W0694333E",
+      "true_class": "flat",
+      "observed_delta_yes": 0.080295
+    },
+    {
+      "environment_id": "ENV21",
+      "intervention_id": "ENV21_IV040",
+      "base_world_id": "W0A01D94E",
+      "context_world_id": "W0A01D94E",
+      "true_class": "down",
+      "observed_delta_yes": -0.286246
+    },
+    {
+      "environment_id": "ENV26",
+      "intervention_id": "ENV26_IV040",
+      "base_world_id": "W4CE3347A",
+      "context_world_id": "W4CE3347A",
+      "true_class": "down",
+      "observed_delta_yes": -0.248108
+    },
+    {
+      "environment_id": "ENV28",
+      "intervention_id": "ENV28_IV046",
+      "base_world_id": "W05CF6D1D",
+      "context_world_id": "W996D2EE7",
+      "true_class": "up",
+      "observed_delta_yes": 0.345745
+    },
+    {
+      "environment_id": "ENV29",
+      "intervention_id": "ENV29_IV046",
+      "base_world_id": "W0869A818",
+      "context_world_id": "WF2D548E9",
+      "true_class": "up",
+      "observed_delta_yes": 0.16249
+    }
+  ],
+  "statistical_limitation": "純粋極性反転（区画固定・ボタン順固定・極性のみ反転）は 10 件のみであり、標本数が小さいため条件間の優劣判定はできない。事前登録票記載の「質問極性反転」に対し、実データの change_question 大半は区画変化またはボタン順変化を伴う。"
+}

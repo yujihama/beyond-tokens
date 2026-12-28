@@ -410,6 +410,118 @@ class FactExtractorL6Tests(unittest.TestCase):
                 )
             self.assertEqual(src.read_bytes(), orig_bytes)
 
+            # Protected directories (including v2_rescored) must be rejected before reading inputs.
+            for prot in rc.PROTECTED_OUT_DIRS:
+                with self.assertRaises(RuntimeError):
+                    rc.rescore_l6_messages(l6_dir=td, out_dir=prot, extractor_version=fe.EXTRACTOR_VERSION_V2)
+
+            # Missing H6 trials.jsonl must abort in memory and leave existing output files byte-identical.
+            existing_out = td / "existing_v2"
+            existing_out.mkdir()
+            sentinel_files = {
+                "L6_rescored_v2.csv": b"orig_csv\n",
+                "paired_analysis_L6_rescored_v2.json": b"{\"orig\":1}\n",
+                "l6_rescored_v2_summary.json": b"{\"orig\":2}\n",
+            }
+            for fname, payload in sentinel_files.items():
+                (existing_out / fname).write_bytes(payload)
+            with self.assertRaises(RuntimeError):
+                rc.rescore_l6_messages(l6_dir=td, out_dir=existing_out, extractor_version=fe.EXTRACTOR_VERSION_V2)
+            for fname, payload in sentinel_files.items():
+                self.assertEqual((existing_out / fname).read_bytes(), payload)
+
+            # Default unique out_dir generation + missing H6 trials.jsonl failure leaves zero output files.
+            import unittest.mock as mock
+
+            fake_l6 = td / "fake_l6"
+            fake_h6 = td / "fake_h6_no_trials"
+            fake_l6.mkdir()
+            fake_h6.mkdir()
+            (fake_l6 / "messages.jsonl").write_text("", encoding="utf-8")
+            (fake_l6 / "trials.jsonl").write_text("", encoding="utf-8")
+            (fake_l6 / "L6.csv").write_text("parent_id\n", encoding="utf-8")
+            (fake_h6 / "messages.jsonl").write_text("", encoding="utf-8")
+            gen_out = rc._default_unique_rescore_out_dir(fake_l6)
+            self.assertNotEqual(gen_out.resolve(), (rc.L6_DIR / "v2_rescored").resolve())
+            self.assertFalse(gen_out.exists())
+            with mock.patch.object(rc, "H6_DIR", fake_h6), mock.patch.object(
+                rc.d6, "load_bundle_from_dir", return_value=d6.generate_all_splits(split_sizes={"eval_h6": 32})["eval_h6"]
+            ):
+                with self.assertRaises(FileNotFoundError):
+                    rc.rescore_l6_messages(l6_dir=fake_l6, out_dir=td / "fresh_fail_out", extractor_version=fe.EXTRACTOR_VERSION_V2)
+            self.assertFalse((td / "fresh_fail_out").exists())
+            for fname, payload in sentinel_files.items():
+                self.assertEqual((existing_out / fname).read_bytes(), payload)
+
+    def test_verify_h6_source_for_l6_and_eval_default(self) -> None:
+        import json
+        from pathlib import Path
+        import tempfile
+        import torch
+
+        from experiments.study6 import run_l6
+
+        root = Path(__file__).resolve().parents[2]
+        prereg_cfg = str(root / "results" / "H6" / "prereg_config.json")
+        # Legacy results/H6 must be refused BEFORE GPU/data load in both eval and aligned-from-text.
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            with self.assertRaises(RuntimeError):
+                run_l6.main([
+                    "eval",
+                    "--prereg-config", prereg_cfg,
+                    "--h6-dir", str(root / "results" / "H6"),
+                    "--out-dir", str(td / "l6_out1"),
+                ])
+            with self.assertRaises(RuntimeError):
+                run_l6.main([
+                    "aligned-from-text",
+                    "--prereg-config", prereg_cfg,
+                    "--h6-dir", str(root / "results" / "H6"),
+                    "--out-dir", str(td / "l6_out2"),
+                ])
+
+            # Valid aligned fixture passes; tampered summary/checkpoint rejected.
+            good_dir = td / "good_h6"
+            (good_dir / "checkpoints").mkdir(parents=True)
+            good_summary = {
+                "run_id": "h6_qwen15b_v1_aligned",
+                "query_role_mode": "aligned",
+                "referential_integrity": {"passed": True},
+            }
+            (good_dir / "h6_summary.json").write_text(json.dumps(good_summary), encoding="utf-8")
+            (good_dir / "h6_parent_scores.json").write_text("{}", encoding="utf-8")
+            ckpt = good_dir / "checkpoints" / "main_seed0.pt"
+            torch.save({"run_id": "h6_qwen15b_v1_aligned", "query_role_mode": "aligned"}, ckpt)
+            run_l6.verify_h6_source_for_l6(good_dir, ckpt_path=ckpt)
+
+            # Tampered checkpoint query_role_mode rejected.
+            bad_ckpt = td / "bad_role.pt"
+            torch.save({"run_id": "h6_qwen15b_v1_aligned", "query_role_mode": "legacy_v1"}, bad_ckpt)
+            with self.assertRaises(RuntimeError):
+                run_l6.verify_h6_source_for_l6(good_dir, ckpt_path=bad_ckpt)
+
+            # Tampered checkpoint run_id rejected.
+            bad_ckpt2 = td / "bad_run.pt"
+            torch.save({"run_id": "h6_qwen15b_v1", "query_role_mode": "aligned"}, bad_ckpt2)
+            with self.assertRaises(RuntimeError):
+                run_l6.verify_h6_source_for_l6(good_dir, ckpt_path=bad_ckpt2)
+
+            # Tampered summary query_role_mode rejected.
+            (good_dir / "h6_summary.json").write_text(
+                json.dumps(dict(good_summary, query_role_mode="legacy_v1")), encoding="utf-8"
+            )
+            with self.assertRaises(RuntimeError):
+                run_l6.verify_h6_source_for_l6(good_dir, ckpt_path=ckpt)
+
+        # Default --h6-dir on run_l6 must be results/H6_aligned.
+        self.assertEqual(run_l6.H6_DIR.resolve(), (root / "results" / "H6_aligned").resolve())
+        if (root / "results" / "H6_aligned" / "h6_summary.json").is_file():
+            run_l6.verify_h6_source_for_l6(
+                root / "results" / "H6_aligned",
+                ckpt_path=root / "results" / "H6_aligned" / "checkpoints" / "main_seed0.pt",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

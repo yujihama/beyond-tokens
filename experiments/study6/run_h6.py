@@ -1755,6 +1755,7 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                         "main_pos_0based": main_pos,
                         "use_chat": use_chat,
                         "slot_token_id": slot_id,
+                        "run_id": run_id,
                         "query_role_mode": query_role_mode,
                     },
                     ckpt_dir / "main_seed0.pt",
@@ -1869,6 +1870,7 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                         "ow48_pos_0based": ow48_pos,
                         "use_chat": use_chat,
                         "slot_token_id": slot_id,
+                        "run_id": run_id,
                         "query_role_mode": query_role_mode,
                     },
                     ckpt_dir / "control1_ow48_seed0.pt",
@@ -2012,6 +2014,8 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                 model, tr_16["adapter"], eval_parents, m1_ev, cache_ev, lm_head_ab, pad_id, device,
                 batch_size=max(4, micro_batch * 2), record_tensors=True,
             )
+            total_tensor_checks += len(ev_16["tensor_checks"])
+            tensor_checks_passed += sum(int(c["tensor_match"]) for c in ev_16["tensor_checks"])
             tc_16_map = {(c["parent_id"], c["turn"]): c for c in ev_16["tensor_checks"]}
             for p in eval_parents:
                 ex_id = f"h6_{p.parent_id}_ow16_s{seed}"

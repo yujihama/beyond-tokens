@@ -1,0 +1,868 @@
+{
+  "official_gate_status": "未評価",
+  "gate_verdict_allowed": false,
+  "exploratory_pipeline_verification": true,
+  "audit_type": "g4_v3_environment_independence_audit",
+  "source_g4_dir": "results/G4/exploratory/v3_clean_features_and_position",
+  "rng_seed": 20261227,
+  "n_environments": 32,
+  "base_worlds_count": 32,
+  "unique_base_worlds_count": 32,
+  "donor_slots_total": 384,
+  "unique_donor_worlds_count": 124,
+  "donor_overlap_with_base_worlds_count": 31,
+  "max_donor_reuse_count": 8,
+  "donor_reuse_histogram": {
+    "1": 23,
+    "2": 30,
+    "3": 27,
+    "4": 20,
+    "5": 10,
+    "6": 10,
+    "7": 2,
+    "8": 2
+  },
+  "cross_env_shared_context_spec_count": 80,
+  "cross_env_identical_buttons_and_delta_count": 3,
+  "cross_env_identical_buttons_and_delta_examples": [
+    {
+      "context_world_id": "W0A01D94E",
+      "kind": "change_question",
+      "q_before_local": 0,
+      "q_after_local": 2,
+      "same_buttons": true,
+      "same_observed_delta_yes": true,
+      "entries": [
+        {
+          "environment_id": "ENV01",
+          "intervention_id": "ENV01_IV047",
+          "base_world_id": "W24A6B723",
+          "context_world_id": "W0A01D94E",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.509953
+        },
+        {
+          "environment_id": "ENV21",
+          "intervention_id": "ENV21_IV041",
+          "base_world_id": "W0A01D94E",
+          "context_world_id": "W0A01D94E",
+          "donor_sign": 0,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.509953
+        }
+      ]
+    },
+    {
+      "context_world_id": "W1C3AB5CB",
+      "kind": "change_question",
+      "q_before_local": 0,
+      "q_after_local": 4,
+      "same_buttons": true,
+      "same_observed_delta_yes": true,
+      "entries": [
+        {
+          "environment_id": "ENV08",
+          "intervention_id": "ENV08_IV049",
+          "base_world_id": "W02BFCE68",
+          "context_world_id": "W1C3AB5CB",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.573245
+        },
+        {
+          "environment_id": "ENV22",
+          "intervention_id": "ENV22_IV043",
+          "base_world_id": "W1C3AB5CB",
+          "context_world_id": "W1C3AB5CB",
+          "donor_sign": 0,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.573245
+        }
+      ]
+    },
+    {
+      "context_world_id": "W276BDCCE",
+      "kind": "change_question",
+      "q_before_local": 0,
+      "q_after_local": 5,
+      "same_buttons": true,
+      "same_observed_delta_yes": true,
+      "entries": [
+        {
+          "environment_id": "ENV05",
+          "intervention_id": "ENV05_IV044",
+          "base_world_id": "W276BDCCE",
+          "context_world_id": "W276BDCCE",
+          "donor_sign": 0,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.254824
+        },
+        {
+          "environment_id": "ENV14",
+          "intervention_id": "ENV14_IV050",
+          "base_world_id": "W19EC4B1A",
+          "context_world_id": "W276BDCCE",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.254824
+        }
+      ]
+    }
+  ],
+  "cross_env_shared_context_spec_examples": [
+    {
+      "context_world_id": "W05CF6D1D",
+      "kind": "swap_signal",
+      "q_before_local": 4,
+      "q_after_local": 4,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV20",
+          "intervention_id": "ENV20_IV054",
+          "base_world_id": "W0694333E",
+          "context_world_id": "W05CF6D1D",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": 0.366224
+        },
+        {
+          "environment_id": "ENV22",
+          "intervention_id": "ENV22_IV054",
+          "base_world_id": "W1C3AB5CB",
+          "context_world_id": "W05CF6D1D",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.008336
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0694333E",
+      "kind": "change_question",
+      "q_before_local": 1,
+      "q_after_local": 2,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV11",
+          "intervention_id": "ENV11_IV051",
+          "base_world_id": "W22F9D733",
+          "context_world_id": "W0694333E",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.13878
+        },
+        {
+          "environment_id": "ENV20",
+          "intervention_id": "ENV20_IV045",
+          "base_world_id": "W0694333E",
+          "context_world_id": "W0694333E",
+          "donor_sign": 0,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.119779
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0694333E",
+      "kind": "swap_signal",
+      "q_before_local": 0,
+      "q_after_local": 0,
+      "same_buttons": true,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV11",
+          "intervention_id": "ENV11_IV012",
+          "base_world_id": "W22F9D733",
+          "context_world_id": "W0694333E",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.221139
+        },
+        {
+          "environment_id": "ENV25",
+          "intervention_id": "ENV25_IV024",
+          "base_world_id": "W30E29BF0",
+          "context_world_id": "W0694333E",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.368817
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0694333E",
+      "kind": "swap_signal",
+      "q_before_local": 2,
+      "q_after_local": 2,
+      "same_buttons": true,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV11",
+          "intervention_id": "ENV11_IV013",
+          "base_world_id": "W22F9D733",
+          "context_world_id": "W0694333E",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.218921
+        },
+        {
+          "environment_id": "ENV25",
+          "intervention_id": "ENV25_IV025",
+          "base_world_id": "W30E29BF0",
+          "context_world_id": "W0694333E",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.337321
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0898B9F4",
+      "kind": "change_question",
+      "q_before_local": 0,
+      "q_after_local": 5,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV04",
+          "intervention_id": "ENV04_IV050",
+          "base_world_id": "W108CA931",
+          "context_world_id": "W0898B9F4",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": 0.196358
+        },
+        {
+          "environment_id": "ENV30",
+          "intervention_id": "ENV30_IV044",
+          "base_world_id": "W0898B9F4",
+          "context_world_id": "W0898B9F4",
+          "donor_sign": 0,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": -0.329674
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0898B9F4",
+      "kind": "swap_signal",
+      "q_before_local": 2,
+      "q_after_local": 2,
+      "same_buttons": true,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV04",
+          "intervention_id": "ENV04_IV013",
+          "base_world_id": "W108CA931",
+          "context_world_id": "W0898B9F4",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.230488
+        },
+        {
+          "environment_id": "ENV28",
+          "intervention_id": "ENV28_IV027",
+          "base_world_id": "W05CF6D1D",
+          "context_world_id": "W0898B9F4",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.019958
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0A01D94E",
+      "kind": "change_question",
+      "q_before_local": 0,
+      "q_after_local": 2,
+      "same_buttons": true,
+      "same_observed_delta_yes": true,
+      "entries": [
+        {
+          "environment_id": "ENV01",
+          "intervention_id": "ENV01_IV047",
+          "base_world_id": "W24A6B723",
+          "context_world_id": "W0A01D94E",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.509953
+        },
+        {
+          "environment_id": "ENV21",
+          "intervention_id": "ENV21_IV041",
+          "base_world_id": "W0A01D94E",
+          "context_world_id": "W0A01D94E",
+          "donor_sign": 0,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.509953
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0C874300",
+      "kind": "swap_signal",
+      "q_before_local": 0,
+      "q_after_local": 0,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV02",
+          "intervention_id": "ENV02_IV012",
+          "base_world_id": "W276202D6",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.010098
+        },
+        {
+          "environment_id": "ENV13",
+          "intervention_id": "ENV13_IV018",
+          "base_world_id": "W11A37F60",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": -0.14137
+        },
+        {
+          "environment_id": "ENV28",
+          "intervention_id": "ENV28_IV014",
+          "base_world_id": "W05CF6D1D",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": -0.165568
+        },
+        {
+          "environment_id": "ENV31",
+          "intervention_id": "ENV31_IV024",
+          "base_world_id": "W17A793B3",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.508102
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0C874300",
+      "kind": "swap_signal",
+      "q_before_local": 2,
+      "q_after_local": 2,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV02",
+          "intervention_id": "ENV02_IV013",
+          "base_world_id": "W276202D6",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": 0.05924
+        },
+        {
+          "environment_id": "ENV13",
+          "intervention_id": "ENV13_IV019",
+          "base_world_id": "W11A37F60",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.45654
+        },
+        {
+          "environment_id": "ENV15",
+          "intervention_id": "ENV15_IV019",
+          "base_world_id": "W21AF73A3",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": -0.180041
+        },
+        {
+          "environment_id": "ENV28",
+          "intervention_id": "ENV28_IV015",
+          "base_world_id": "W05CF6D1D",
+          "context_world_id": "W0C874300",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.4576
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0F62199B",
+      "kind": "swap_signal",
+      "q_before_local": 0,
+      "q_after_local": 0,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV27",
+          "intervention_id": "ENV27_IV018",
+          "base_world_id": "W77B922D8",
+          "context_world_id": "W0F62199B",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": 0.001396
+        },
+        {
+          "environment_id": "ENV31",
+          "intervention_id": "ENV31_IV020",
+          "base_world_id": "W17A793B3",
+          "context_world_id": "W0F62199B",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.007166
+        }
+      ]
+    },
+    {
+      "context_world_id": "W0F62199B",
+      "kind": "swap_signal",
+      "q_before_local": 2,
+      "q_after_local": 2,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV27",
+          "intervention_id": "ENV27_IV019",
+          "base_world_id": "W77B922D8",
+          "context_world_id": "W0F62199B",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": -0.002435
+        },
+        {
+          "environment_id": "ENV31",
+          "intervention_id": "ENV31_IV021",
+          "base_world_id": "W17A793B3",
+          "context_world_id": "W0F62199B",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.003428
+        }
+      ]
+    },
+    {
+      "context_world_id": "W108CA931",
+      "kind": "swap_signal",
+      "q_before_local": 2,
+      "q_after_local": 2,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV06",
+          "intervention_id": "ENV06_IV021",
+          "base_world_id": "W2A69CD2A",
+          "context_world_id": "W108CA931",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": 0.113913
+        },
+        {
+          "environment_id": "ENV25",
+          "intervention_id": "ENV25_IV023",
+          "base_world_id": "W30E29BF0",
+          "context_world_id": "W108CA931",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.251946
+        }
+      ]
+    },
+    {
+      "context_world_id": "W17A793B3",
+      "kind": "swap_signal",
+      "q_before_local": 0,
+      "q_after_local": 0,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV08",
+          "intervention_id": "ENV08_IV024",
+          "base_world_id": "W02BFCE68",
+          "context_world_id": "W17A793B3",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": 0.299672
+        },
+        {
+          "environment_id": "ENV15",
+          "intervention_id": "ENV15_IV022",
+          "base_world_id": "W21AF73A3",
+          "context_world_id": "W17A793B3",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": -0.015324
+        },
+        {
+          "environment_id": "ENV17",
+          "intervention_id": "ENV17_IV024",
+          "base_world_id": "W1191E2AB",
+          "context_world_id": "W17A793B3",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.378901
+        }
+      ]
+    },
+    {
+      "context_world_id": "W19EC4B1A",
+      "kind": "swap_signal",
+      "q_before_local": 2,
+      "q_after_local": 2,
+      "same_buttons": true,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV03",
+          "intervention_id": "ENV03_IV015",
+          "base_world_id": "W2CA15BE3",
+          "context_world_id": "W19EC4B1A",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.315311
+        },
+        {
+          "environment_id": "ENV04",
+          "intervention_id": "ENV04_IV027",
+          "base_world_id": "W108CA931",
+          "context_world_id": "W19EC4B1A",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": -0.18706
+        }
+      ]
+    },
+    {
+      "context_world_id": "W1C1D444F",
+      "kind": "change_question",
+      "q_before_local": 0,
+      "q_after_local": 2,
+      "same_buttons": false,
+      "same_observed_delta_yes": false,
+      "entries": [
+        {
+          "environment_id": "ENV10",
+          "intervention_id": "ENV10_IV041",
+          "base_world_id": "W1C1D444F",
+          "context_world_id": "W1C1D444F",
+          "donor_sign": 0,
+          "qb_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "qa_buttons": [
+            "いいえ",
+            "はい"
+          ],
+          "observed_delta_yes": -0.023336
+        },
+        {
+          "environment_id": "ENV31",
+          "intervention_id": "ENV31_IV047",
+          "base_world_id": "W17A793B3",
+          "context_world_id": "W1C1D444F",
+          "donor_sign": 1,
+          "qb_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "qa_buttons": [
+            "はい",
+            "いいえ"
+          ],
+          "observed_delta_yes": 0.004863
+        }
+      ]
+    }
+  ],
+  "ci_interpretation_constraint": "g4_harness.py の環境単位ブートストラップ95%信頼区間は32環境間の独立性を仮定する。しかし実データ構成では384ドナー枠が124固有地図から重複抽出され、うち31地図が他環境の基準地図と重複し、ENV01_IV047 と ENV21_IV041（ともに W0A01D94E の q 0->2、差 -0.509953）のように同一介入が複数環境に出現する。したがって算出済み95%信頼区間は独立標本下の厳密な区間推定ではなく、探索的参照値としてのみ解釈する。"
+}

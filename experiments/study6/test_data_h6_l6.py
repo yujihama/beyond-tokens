@@ -160,9 +160,7 @@ class DataH6L6Tests(unittest.TestCase):
             self.assertEqual(sr["cell_counts_min"], expected_n // 64)
             self.assertEqual(sr["cell_counts_max"], expected_n // 64)
 
-    def test_build_b_query_token_affixes_role_alignment_mock_and_real_tokenizer(self) -> None:
-        from experiments.common import load_tokenizer, set_offline_env
-
+    def test_build_b_query_token_affixes_role_alignment_mock_and_bpe_merge(self) -> None:
         class _RoleBoundaryMockTokenizer:
             chat_template = "mock"
 
@@ -178,9 +176,94 @@ class DataH6L6Tests(unittest.TestCase):
 
             def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
                 assert add_special_tokens is False
-                # Byte-level deterministic IDs preserve exact boundary checks.
                 return [b + 1 for b in text.encode("utf-8")]
 
+        class _BpePeriodNewlineMergeMockTokenizer:
+            """Always-on mock simulating Qwen2.5 BPE merging '。\\n\\n' into single token 3407."""
+
+            chat_template = "mock_qwen"
+            _MERGE = "。\n\n"
+            _MERGE_ID = 3407
+            _SEP = "\n\n"
+            _SEP_ID = 271
+
+            def apply_chat_template(
+                self,
+                messages: list[dict[str, str]],
+                tokenize: bool = False,
+                add_generation_prompt: bool = True,
+            ) -> str:
+                assert tokenize is False and add_generation_prompt is True
+                assert len(messages) == 1 and messages[0]["role"] == "user"
+                return (
+                    "<|im_start|>system\nYou are Qwen, created by Alibaba Cloud. You are a helpful assistant.<|im_end|>\n"
+                    f"<|im_start|>user\n{messages[0]['content']}<|im_end|>\n<|im_start|>assistant\n"
+                )
+
+            def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+                assert add_special_tokens is False
+                ids: list[int] = []
+                i = 0
+                while i < len(text):
+                    if text.startswith(self._MERGE, i):
+                        ids.append(self._MERGE_ID)
+                        i += len(self._MERGE)
+                    elif text.startswith(self._SEP, i):
+                        ids.append(self._SEP_ID)
+                        i += len(self._SEP)
+                    else:
+                        ids.extend([b + 1 for b in text[i].encode("utf-8")])
+                        i += 1
+                return ids
+
+            def decode(self, token_ids: list[int], skip_special_tokens: bool = False) -> str:
+                del skip_special_tokens
+                out = bytearray()
+                for tid in token_ids:
+                    if tid == self._MERGE_ID:
+                        out.extend(self._MERGE.encode("utf-8"))
+                    elif tid == self._SEP_ID:
+                        out.extend(self._SEP.encode("utf-8"))
+                    else:
+                        out.append(tid - 1)
+                return out.decode("utf-8")
+
+        self._assert_role_alignment(
+            _RoleBoundaryMockTokenizer(),
+            expected_tail="<|end|>\n<|assistant|>\n",
+            assistant_tag="<|assistant|>",
+        )
+        bpe_tok = _BpePeriodNewlineMergeMockTokenizer()
+        self._assert_role_alignment(
+            bpe_tok,
+            expected_tail="<|im_end|>\n<|im_start|>assistant\n",
+            assistant_tag="<|im_start|>assistant",
+            expect_period_merge_id=3407,
+        )
+
+    def test_build_b_query_token_affixes_real_qwen15b_tokenizer(self) -> None:
+        from experiments.common import load_tokenizer, set_offline_env
+        from experiments.common.models import resolve_default_model_path
+
+        model_path = resolve_default_model_path("QWEN_15B")
+        if not model_path.is_dir():
+            self.skipTest(f"QWEN_15B ローカルモデル未配置のためスキップ: {model_path}")
+        set_offline_env()
+        real_tok = load_tokenizer("QWEN_15B")
+        self._assert_role_alignment(
+            real_tok,
+            expected_tail="<|im_end|>\n<|im_start|>assistant\n",
+            assistant_tag="<|im_start|>assistant",
+            expect_period_merge_id=3407,
+        )
+
+    def _assert_role_alignment(
+        self,
+        tok: Any,
+        expected_tail: str,
+        assistant_tag: str,
+        expect_period_merge_id: int | None = None,
+    ) -> None:
         bundles = d6.generate_all_splits(split_sizes={"dev": 32})
         p = bundles["dev"].parents[0]
         b_in = p.agent_b_input()
@@ -188,74 +271,51 @@ class DataH6L6Tests(unittest.TestCase):
         m1_txt = "出発区画は0です。"
         m3_txt = "対象の部品は1です。"
 
-        def _check_tokenizer(tok: Any, use_chat: bool, expected_tail: str, assistant_tag: str) -> None:
-            # H6 aligned & mixed_reply_text share build_b_query_token_affixes directly.
-            pre_ids, post_ids = d6.build_b_query_token_affixes(tok, b_in, q, use_chat=use_chat)
-            # L6 natural text query rendered via build_b_query_prompt + apply_chat_template.
-            l6_prompt = d6.build_b_query_prompt(b_in, q, received_m1_text=m1_txt, received_m3_text=m3_txt)
-            l6_rendered = (
-                tok.apply_chat_template(
-                    [{"role": "user", "content": l6_prompt}],
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
-                if use_chat
-                else l6_prompt
-            )
-            l6_ids = [int(x) for x in tok.encode(l6_rendered, add_special_tokens=False)]
-            q_marker = f"\n\n{d6.format_b_question_block(q)}"
-            expected_post_str = q_marker + (expected_tail if use_chat else "")
-            expected_post_ids = [int(x) for x in tok.encode(expected_post_str, add_special_tokens=False)]
-            q_tail_str = d6.format_b_question_block(q) + (expected_tail if use_chat else "")
-            q_tail_ids = [int(x) for x in tok.encode(q_tail_str, add_special_tokens=False)]
-
-            # Exact post-received-span token IDs:
-            # - full post_ids matches "\n\n" + question + assistant tail
-            self.assertEqual(post_ids, expected_post_ids)
-            # - question block through scoring tail ("回答:<|im_end|>\n<|im_start|>assistant\n") matches
-            #   exactly across H6 aligned, L6 text, and mixed_reply_text even when m3 ends with "。"
-            #   (Qwen BPE merges "。\n\n" -> single token 3407 in L6 text).
-            self.assertEqual(post_ids[-len(q_tail_ids) :], q_tail_ids)
-            self.assertEqual(l6_ids[-len(q_tail_ids) :], q_tail_ids)
-            # - when m3 does not merge across "\n\n", even the leading separator matches verbatim.
-            l6_prompt_nomerge = d6.build_b_query_prompt(b_in, q, received_m1_text=m1_txt, received_m3_text="1")
-            l6_rendered_nomerge = (
-                tok.apply_chat_template(
-                    [{"role": "user", "content": l6_prompt_nomerge}],
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
-                if use_chat
-                else l6_prompt_nomerge
-            )
-            l6_ids_nomerge = [int(x) for x in tok.encode(l6_rendered_nomerge, add_special_tokens=False)]
-            self.assertEqual(l6_ids_nomerge[-len(post_ids) :], post_ids)
-            # Table g and received span must live inside the single user turn (not after assistant tag).
-            decoded_pre = tok.decode(pre_ids, skip_special_tokens=False) if hasattr(tok, "decode") else bytes(x - 1 for x in pre_ids).decode("utf-8")
-            self.assertNotIn(assistant_tag, decoded_pre)
-            self.assertIn("区画0→橋", decoded_pre)
-            # Verify legacy v1 prompt would prematurely close the user turn before the latent span.
-            if use_chat:
-                legacy_pre_str = tok.apply_chat_template(
-                    [{"role": "user", "content": d6.format_b_private(b_in) + "\n\n"}],
-                    tokenize=False,
-                    add_generation_prompt=True,
-                )
-                legacy_pre_ids = [int(x) for x in tok.encode(legacy_pre_str, add_special_tokens=False)]
-                self.assertNotEqual(pre_ids, legacy_pre_ids)
-                self.assertIn(assistant_tag, legacy_pre_str)
-
-        mock_tok = _RoleBoundaryMockTokenizer()
-        _check_tokenizer(mock_tok, use_chat=True, expected_tail="<|end|>\n<|assistant|>\n", assistant_tag="<|assistant|>")
-
-        set_offline_env()
-        real_tok = load_tokenizer("QWEN_15B")
-        _check_tokenizer(
-            real_tok,
-            use_chat=True,
-            expected_tail="<|im_end|>\n<|im_start|>assistant\n",
-            assistant_tag="<|im_start|>assistant",
+        pre_ids, post_ids = d6.build_b_query_token_affixes(tok, b_in, q, use_chat=True)
+        l6_prompt = d6.build_b_query_prompt(b_in, q, received_m1_text=m1_txt, received_m3_text=m3_txt)
+        l6_rendered = tok.apply_chat_template(
+            [{"role": "user", "content": l6_prompt}],
+            tokenize=False,
+            add_generation_prompt=True,
         )
+        l6_ids = [int(x) for x in tok.encode(l6_rendered, add_special_tokens=False)]
+        expected_post_ids = [
+            int(x) for x in tok.encode(f"\n\n{d6.format_b_question_block(q)}{expected_tail}", add_special_tokens=False)
+        ]
+        q_tail_ids = [
+            int(x) for x in tok.encode(f"{d6.format_b_question_block(q)}{expected_tail}", add_special_tokens=False)
+        ]
+        self.assertEqual(post_ids, expected_post_ids)
+        self.assertEqual(post_ids[-len(q_tail_ids) :], q_tail_ids)
+        self.assertEqual(l6_ids[-len(q_tail_ids) :], q_tail_ids)
+        if expect_period_merge_id is not None:
+            self.assertEqual(l6_ids[-len(post_ids)], expect_period_merge_id)
+            self.assertNotEqual(post_ids[0], expect_period_merge_id)
+
+        l6_prompt_nomerge = d6.build_b_query_prompt(b_in, q, received_m1_text=m1_txt, received_m3_text="1")
+        l6_rendered_nomerge = tok.apply_chat_template(
+            [{"role": "user", "content": l6_prompt_nomerge}],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+        l6_ids_nomerge = [int(x) for x in tok.encode(l6_rendered_nomerge, add_special_tokens=False)]
+        self.assertEqual(l6_ids_nomerge[-len(post_ids) :], post_ids)
+
+        decoded_pre = (
+            tok.decode(pre_ids, skip_special_tokens=False)
+            if hasattr(tok, "decode")
+            else bytes(x - 1 for x in pre_ids).decode("utf-8")
+        )
+        self.assertNotIn(assistant_tag, decoded_pre)
+        self.assertIn("区画0→橋", decoded_pre)
+        legacy_pre_str = tok.apply_chat_template(
+            [{"role": "user", "content": d6.format_b_private(b_in) + "\n\n"}],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+        legacy_pre_ids = [int(x) for x in tok.encode(legacy_pre_str, add_special_tokens=False)]
+        self.assertNotEqual(pre_ids, legacy_pre_ids)
+        self.assertIn(assistant_tag, legacy_pre_str)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,11 @@
-"""CPU-only rescoring of saved results/L5/messages.jsonl into a versioned output directory.
+"""CPU-only rescoring of saved results/L5/messages.jsonl into a fresh, non-existing directory.
 
-Preserves preregistered outputs (L5.csv, paired_analysis_L5.json, l5_summary.json) AND
+Preserves preregistered outputs (L5.csv, paired_analysis_L5.json, l5_summary.json),
 Wave 2 rescoring outputs (L5_rescored.csv, paired_analysis_L5_rescored.json,
-l5_rescored_summary.json) untouched as audit trail.
+l5_rescored_summary.json), and results/L5/v3_contradiction_first/ untouched as audit trail.
 
-Default: --extractor-version l5_auto_blind_v3 --out-dir results/L5/v3_contradiction_first
+Default: --extractor-version l5_auto_blind_v3 --out-dir None (auto-creates
+results/L5/rescore_v3_<UTC>_<hex6>). Existing directories are rejected before reading inputs.
 Never accesses the unused 392 pairs in results/H5/data/eval_pairs.
 """
 from __future__ import annotations
@@ -12,10 +13,14 @@ from __future__ import annotations
 import argparse
 from collections import defaultdict
 import csv
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+import secrets
+import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Any
 
 import numpy as np
@@ -29,30 +34,55 @@ from experiments.study5 import l5_pipeline as l5p
 
 H5_DIR = ROOT / "results" / "H5"
 L5_DIR = ROOT / "results" / "L5"
-DEFAULT_V3_OUT_DIR = L5_DIR / "v3_contradiction_first"
+PROTECTED_OUT_DIRS: tuple[Path, ...] = (
+    L5_DIR,
+    L5_DIR / "v3_contradiction_first",
+)
 DATA_EVAL_SENDERS = H5_DIR / "data" / "eval_pairs" / "sender_A.jsonl"
 
 
-def _guard_rescore_args(extractor_version: str, out_dir: Path) -> None:
+def generate_unique_rescore_out_dir(
+    extractor_version: str,
+    base_dir: Path | None = None,
+) -> Path:
+    """Return a non-existing unique output directory for CPU rescoring."""
+    suffix = "v3" if extractor_version == l5p.L5_EXTRACTOR_V3 else "v2"
+    root_dir = Path(base_dir) if base_dir is not None else L5_DIR
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    while True:
+        candidate = root_dir / f"rescore_{suffix}_{stamp}_{secrets.token_hex(3)}"
+        if not candidate.exists():
+            return candidate
+
+
+def _guard_rescore_args(extractor_version: str, out_dir: Path | None) -> None:
     if extractor_version == l5p.L5_EXTRACTOR_V1:
         raise RuntimeError(
             "l5_auto_blind_v1 は主集計記録版のため再採点に使用できません。"
         )
     if extractor_version not in (l5p.L5_EXTRACTOR_V2, l5p.L5_EXTRACTOR_V3):
         raise ValueError(f"未知の extractor_version です: {extractor_version!r}")
-    resolved = out_dir.resolve()
-    if resolved == L5_DIR.resolve():
+    if out_dir is None:
+        return
+    out_path = Path(out_dir)
+    resolved = out_path.resolve()
+    protected = {p.resolve() for p in PROTECTED_OUT_DIRS}
+    if resolved in protected:
         raise RuntimeError(
-            "既存主集計ディレクトリ results/L5 への直接出力は禁止されています。別ディレクトリを指定してください。"
+            f"保護ディレクトリ {out_path} への出力は禁止されています。未使用のディレクトリを指定してください。"
+        )
+    if out_path.exists():
+        raise RuntimeError(
+            f"出力先 {out_path} は既に存在します。既存成果物の上書き防止のため拒否しました。"
         )
 
 
 def rescore(
     extractor_version: str = l5p.L5_EXTRACTOR_V3,
-    out_dir: Path = DEFAULT_V3_OUT_DIR,
+    out_dir: Path | None = None,
 ) -> dict[str, Any]:
     _guard_rescore_args(extractor_version, out_dir)
-    out_dir = Path(out_dir)
+    target_dir = (Path(out_dir) if out_dir is not None else generate_unique_rescore_out_dir(extractor_version)).resolve()
 
     # Restrict strictly to the 120 already-evaluated parent pairs from L5.csv / H5.csv.
     orig_rows: dict[str, dict[str, Any]] = {}
@@ -176,46 +206,64 @@ def rescore(
         })
 
     suffix = "v3" if extractor_version == l5p.L5_EXTRACTOR_V3 else "v2"
-    csv_path = l5p.write_l5_paired_csv(rescored_rows, out_dir / f"L5_rescored_{suffix}.csv")
-    proc = subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "paired_analysis.py"), "L5", str(csv_path)],
-        capture_output=True, text=True, encoding="utf-8", check=True,
-    )
-    paired_rescored = json.loads(proc.stdout)
-    paired_out = out_dir / f"paired_analysis_L5_rescored_{suffix}.json"
-    write_json(paired_out, paired_rescored)
+    target_parent = target_dir.resolve().parent
+    target_parent.mkdir(parents=True, exist_ok=True)
+    stage_dir = Path(tempfile.mkdtemp(prefix=f".study5_rescore_{suffix}_", dir=str(target_parent)))
+    try:
+        csv_path = l5p.write_l5_paired_csv(rescored_rows, stage_dir / f"L5_rescored_{suffix}.csv")
+        proc = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "paired_analysis.py"), "L5", str(csv_path)],
+            capture_output=True, text=True, encoding="utf-8", check=True,
+        )
+        paired_rescored = json.loads(proc.stdout)
+        paired_out = stage_dir / f"paired_analysis_L5_rescored_{suffix}.json"
+        write_json(paired_out, paired_rescored)
 
-    summary = {
-        "experiment": f"L5_rescored_{suffix}_cpu",
-        "purpose": "Post-review exploratory/audit CPU rescore of saved results/L5/messages.jsonl with versioned blind extractor.",
-        "extractor_version": extractor_version,
-        "preregistered_outputs_preserved": [
-            "results/L5/L5.csv",
-            "results/L5/paired_analysis_L5.json",
-            "results/L5/l5_summary.json",
-            "results/L5/L5_rescored.csv",
-            "results/L5/paired_analysis_L5_rescored.json",
-            "results/L5/l5_rescored_summary.json",
-        ],
-        "reviewer_mode": "automated_extractors_not_human_revised",
-        "eval_pairs_count": len(used_parents),
-        "unused_eval_pairs_accessed": False,
-        "conditions": cond_stats,
-        "paired_analysis": paired_rescored,
-    }
-    write_json(out_dir / f"l5_rescored_{suffix}_summary.json", summary)
+        summary = {
+            "experiment": f"L5_rescored_{suffix}_cpu",
+            "purpose": "Post-review exploratory/audit CPU rescore of saved results/L5/messages.jsonl with versioned blind extractor.",
+            "extractor_version": extractor_version,
+            "out_dir": str(target_dir),
+            "preregistered_outputs_preserved": [
+                "results/L5/L5.csv",
+                "results/L5/paired_analysis_L5.json",
+                "results/L5/l5_summary.json",
+                "results/L5/L5_rescored.csv",
+                "results/L5/paired_analysis_L5_rescored.json",
+                "results/L5/l5_rescored_summary.json",
+                "results/L5/v3_contradiction_first/L5_rescored_v3.csv",
+                "results/L5/v3_contradiction_first/paired_analysis_L5_rescored_v3.json",
+                "results/L5/v3_contradiction_first/l5_rescored_v3_summary.json",
+            ],
+            "reviewer_mode": "automated_extractors_not_human_revised",
+            "eval_pairs_count": len(used_parents),
+            "unused_eval_pairs_accessed": False,
+            "conditions": cond_stats,
+            "paired_analysis": paired_rescored,
+        }
+        write_json(stage_dir / f"l5_rescored_{suffix}_summary.json", summary)
+
+        # Commit all three outputs atomically only after full computation succeeds.
+        if target_dir.exists():
+            raise RuntimeError(
+                f"出力先 {target_dir} が実行中に作成されたため上書きを拒否しました。"
+            )
+        stage_dir.rename(target_dir)
+    finally:
+        if stage_dir.exists():
+            shutil.rmtree(stage_dir, ignore_errors=True)
     return summary
 
 
 def main() -> None:
     ap = argparse.ArgumentParser(description="CPU rescoring for saved L5 messages.jsonl")
     ap.add_argument("--extractor-version", default=l5p.L5_EXTRACTOR_V3)
-    ap.add_argument("--out-dir", type=Path, default=DEFAULT_V3_OUT_DIR)
+    ap.add_argument("--out-dir", type=Path, default=None)
     args = ap.parse_args()
     summary = rescore(extractor_version=args.extractor_version, out_dir=args.out_dir)
     print(json.dumps({
         "extractor_version": summary["extractor_version"],
-        "out_dir": str(args.out_dir),
+        "out_dir": summary["out_dir"],
         "candidate": summary["paired_analysis"]["candidate"],
         "checks": summary["paired_analysis"]["checks"],
         "means": summary["paired_analysis"]["means"],

@@ -289,9 +289,49 @@ def extract_facts_blind_v2(received_text: str) -> tuple[dict[str, int | str], di
     return values, evidence
 
 
-def _collect_area_statement_hits(received_text: str, area: str) -> list[tuple[int, str]]:
+def _collect_area_statement_hits(
+    received_text: str,
+    area: str,
+    extractor_version: str = L5_EXTRACTOR_V3,
+) -> list[tuple[int, str]]:
     """Collect explicit count/absence/shared-bridge-ID-list hits for `area` from affirmative clauses."""
     area_hits: list[tuple[int, str]] = []
+    if extractor_version == L5_EXTRACTOR_V2:
+        # Legacy Wave 2 rescoring behavior (first match per clause via continue).
+        for clause in _split_area_clauses(received_text):
+            if f"{area}区画" not in clause:
+                continue
+            if _is_uncertain_or_negated_count_clause(clause):
+                continue
+            m = re.search(rf"{area}区画の共通橋の(?:本数|数|有無)は「(零本|一本|二本|なし)」です", clause)
+            if m:
+                code = {"零本": 0, "なし": 0, "一本": 1, "二本": 2}[m.group(1)]
+                area_hits.append((code, f"定型記述で確定:{m.group(0)}"))
+                continue
+            id_cnt = _extract_shared_bridge_id_list_count(clause)
+            if id_cnt is not None:
+                area_hits.append((id_cnt, f"共有橋ID列挙で確定:{clause}"))
+                continue
+            m_abs = re.search(
+                rf"{area}区画[^。\n]{{0,40}}?{_SHARED_BRIDGE_ANCHOR}(?:は|が)"
+                rf"(?:ありません|存在しません|ない|なし|ゼロ|「なし」|「零本」|零本|[0０]本)",
+                clause,
+            )
+            if m_abs:
+                area_hits.append((0, f"共通橋なし記述で確定:{m_abs.group(0)}"))
+                continue
+            m2 = re.search(
+                rf"{area}区画[^。\n]{{0,40}}?{_SHARED_BRIDGE_ANCHOR}(?:は|が|:|：)"
+                rf"「?(零本|一本|二本|[0-2０-２]本)」?{_EXACT_COUNT_SUFFIX}(?:です|である|[。\n]|$)",
+                clause,
+            )
+            if m2:
+                val = _normalize_count_val(m2.group(1).replace("本", ""))
+                if isinstance(val, int):
+                    area_hits.append((val, f"補足本数記述で確定:{m2.group(0)}"))
+        return area_hits
+
+    # v3: never skip ID-list extraction after matching an explicit count/absence in the same clause.
     for clause in _split_area_clauses(received_text):
         if f"{area}区画" not in clause:
             continue
@@ -301,11 +341,6 @@ def _collect_area_statement_hits(received_text: str, area: str) -> list[tuple[in
         if m:
             code = {"零本": 0, "なし": 0, "一本": 1, "二本": 2}[m.group(1)]
             area_hits.append((code, f"定型記述で確定:{m.group(0)}"))
-            continue
-        id_cnt = _extract_shared_bridge_id_list_count(clause)
-        if id_cnt is not None:
-            area_hits.append((id_cnt, f"共有橋ID列挙で確定:{clause}"))
-            continue
         m_abs = re.search(
             rf"{area}区画[^。\n]{{0,40}}?{_SHARED_BRIDGE_ANCHOR}(?:は|が)"
             rf"(?:ありません|存在しません|ない|なし|ゼロ|「なし」|「零本」|零本|[0０]本)",
@@ -313,16 +348,18 @@ def _collect_area_statement_hits(received_text: str, area: str) -> list[tuple[in
         )
         if m_abs:
             area_hits.append((0, f"共通橋なし記述で確定:{m_abs.group(0)}"))
-            continue
         m2 = re.search(
             rf"{area}区画[^。\n]{{0,40}}?{_SHARED_BRIDGE_ANCHOR}(?:は|が|:|：)"
-            rf"「?(零本|一本|二本|[0-2０-２]本)」?{_EXACT_COUNT_SUFFIX}(?:です|である|[。\n]|$)",
+            rf"「?(零本|一本|二本|[0-2０-２]本)」?{_EXACT_COUNT_SUFFIX}(?:です|である|[（(、，,。\n]|$)",
             clause,
         )
         if m2:
             val = _normalize_count_val(m2.group(1).replace("本", ""))
             if isinstance(val, int):
                 area_hits.append((val, f"補足本数記述で確定:{m2.group(0)}"))
+        id_cnt = _extract_shared_bridge_id_list_count(clause)
+        if id_cnt is not None:
+            area_hits.append((id_cnt, f"共有橋ID列挙で確定:{clause}"))
     return area_hits
 
 
@@ -360,7 +397,7 @@ def adjudicate_facts_v3(
             return derived, f"完全経路2本の橋ID集合交差で確定:{derived}"
         if v1 == "矛盾" or v2 == "矛盾":
             return "矛盾", f"矛盾検出を優先(v1={v1}, v2={v2})"
-        area_hits = _collect_area_statement_hits(received_text, area)
+        area_hits = _collect_area_statement_hits(received_text, area, extractor_version=L5_EXTRACTOR_V2)
         if not area_hits:
             return "不明", f"第三自動抽出器でも一意確定不可(v1={v1}, v2={v2})"
         uniq_vals = sorted({v for v, _ in area_hits})
@@ -372,7 +409,7 @@ def adjudicate_facts_v3(
     if v1 == "矛盾" or v2 == "矛盾":
         return "矛盾", f"矛盾検出を優先(v1={v1}, v2={v2})"
 
-    area_hits = _collect_area_statement_hits(received_text, area)
+    area_hits = _collect_area_statement_hits(received_text, area, extractor_version=L5_EXTRACTOR_V3)
     uniq_vals = sorted({v for v, _ in area_hits})
     if len(uniq_vals) > 1:
         return "矛盾", f"第三自動抽出器で明示・列挙値が複数矛盾:{uniq_vals}"
@@ -420,7 +457,26 @@ def review_received_text_blind(
     has_bridge_or_presence = bool(_BRIDGE_ID_RE.search(received_text)) or ("有無は「" in received_text)
     for area in targets:
         v1, v2 = r1_vals[area], r2_vals[area]
-        if v1 == v2 and not (v1 == "不明" and has_bridge_or_presence):
+        if extractor_version == L5_EXTRACTOR_V3 and v1 == v2:
+            initial_matches += 1
+            adj_val, adj_reason = adjudicate_facts_v3(
+                received_text, area, v1, v2, extractor_version=extractor_version
+            )
+            if adj_val == "矛盾":
+                adjudicated_values[area] = "矛盾"
+                adjudication_reasons[area] = adj_reason
+                final_values[area] = "矛盾"
+            elif isinstance(v1, int) and isinstance(adj_val, int) and adj_val != v1:
+                adjudicated_values[area] = "矛盾"
+                adjudication_reasons[area] = f"抽出器一致値({v1})と第三自動抽出器({adj_val})が矛盾: {adj_reason}"
+                final_values[area] = "矛盾"
+            elif v1 == "不明" and adj_val != "不明":
+                adjudicated_values[area] = adj_val
+                adjudication_reasons[area] = adj_reason
+                final_values[area] = adj_val
+            else:
+                final_values[area] = v1
+        elif v1 == v2 and not (v1 == "不明" and has_bridge_or_presence):
             initial_matches += 1
             final_values[area] = v1
         elif v1 == v2 == "不明" and has_bridge_or_presence:

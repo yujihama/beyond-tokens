@@ -488,14 +488,14 @@
       "id": "G0",
       "status": "達成",
       "who": "foundation",
-      "note": "T01バイト一致（最大差0.0）、全32組トークン条件・BF16/FP32対照誤差0.0、順方向QWEN_05B 28/32・QWEN_15B 26/32で達成条件を満たした。",
+      "note": "T01バイト一致・全32組トークン条件・BF16/FP32対照誤差0.0で達成条件を満たした。",
       "evidence": "records/gate_G0.md"
     },
     {
       "id": "G1",
       "status": "未達",
       "who": "foundation",
-      "note": "公式判定根拠はG1_v1 eval実測（RAW=0.499023、構造重複192/512件あり）。G1_v2は構造分離済みだが事後運用上限440秒・devハードゲート未充足でeval_v2未実行（未評価・予備保護）。",
+      "note": "公式判定根拠はG1_v1 eval実測（未確認）。",
       "evidence": "records/gate_G1.md"
     },
     {
@@ -509,21 +509,21 @@
       "id": "L5",
       "status": "保留",
       "who": "study5",
-      "note": "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・v2再採点（L5_rescored.csv）・v3矛盾優先再採点（results/L5/v3_contradiction_first/L5_rescored_v3.csv）とも保留。",
+      "note": "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・v2再採点（L5_rescored.csv）・v3矛盾優先再採点（specified_512=0.531944, free_2048=0.015278）とも保留。",
       "evidence": "records/gate_L5.md"
     },
     {
       "id": "H6",
       "status": "保留",
       "who": "study6",
-      "note": "eval_h6 128親事例でv1 main-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。ロール整合・全送信連鎖記録のH6_aligned（main=0.485677, control1=0.502604, control2=0.471354）も保留。",
+      "note": "eval_h6 128親事例でv1 main-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。H6_aligned（main=0.485677, control1=0.502604, control2=0.471354, tensor_checks=6528/6528(null=384,false=0)）も保留。",
       "evidence": "records/gate_H6.md"
     },
     {
       "id": "L6",
       "status": "保留",
       "who": "study6",
-      "note": "short_deficit・long_improves未充足（v1 interaction=+0.009115[-0.026042,+0.044271]）。v2再採点（results/L6/v2_rescored/L6_rescored_v2.csv）・ロール整合L6_aligned（interaction=-0.009115[-0.049479,+0.031250]）とも保留。",
+      "note": "short_deficit・long_improves未充足（v1 interaction=+0.009115[-0.026042,+0.044271]）。v2再採点（long_facts=0.330729）・L6_aligned（interaction=-0.009115[-0.049479,+0.031250]）とも保留。",
       "evidence": "records/gate_L6.md"
     },
     {

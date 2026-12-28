@@ -3,6 +3,7 @@ then validate both through Signal_Tracker.html's own validate() and makeCSV() vi
 """
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 import re
@@ -27,115 +28,210 @@ def _extract_version(html: str) -> str:
 def _read_json_if_exists(path: Path) -> dict[str, Any]:
     if not path.is_file():
         return {}
-    return json.loads(path.read_text(encoding="utf-8-sig"))
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+        if not text.strip():
+            return {}
+        data = json.loads(text)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def _validate_nonempty_text(path: Path) -> str | None:
+    if not path.is_file():
+        return f"missing {path.name}"
+    if path.stat().st_size == 0:
+        return f"empty (0-byte) {path.name}"
+    try:
+        text = path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as exc:
+        return f"unreadable {path.name}: {exc}"
+    if not text.strip():
+        return f"whitespace-only {path.name}"
+    return None
+
+
+def _validate_json_file(path: Path, expected: dict[str, Any]) -> str | None:
+    err = _validate_nonempty_text(path)
+    if err is not None:
+        return err
+    try:
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return f"invalid json: {exc}"
+    if not isinstance(data, dict) or not data:
+        return "json root must be a non-empty object"
+    for k, v in expected.items():
+        if data.get(k) != v:
+            return f"field {k!r} expected {v!r}, got {data.get(k)!r}"
+    return None
+
+
+def _validate_jsonl_file(path: Path) -> str | None:
+    err = _validate_nonempty_text(path)
+    if err is not None:
+        return err
+    lines = path.read_text(encoding="utf-8-sig").splitlines()
+    if not lines:
+        return "empty jsonl"
+    for idx, line in enumerate(lines, start=1):
+        if not line.strip():
+            return f"blank line at {idx}"
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError as exc:
+            return f"invalid jsonl line {idx}: {exc}"
+        if not isinstance(obj, dict):
+            return f"non-object jsonl line {idx}"
+    return None
+
+
+def _validate_csv_file(path: Path) -> str | None:
+    err = _validate_nonempty_text(path)
+    if err is not None:
+        return err
+    try:
+        with path.open("r", encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.reader(f))
+    except (OSError, csv.Error, UnicodeDecodeError) as exc:
+        return f"invalid csv: {exc}"
+    if len(rows) < 2 or not any(cell.strip() for cell in rows[0]):
+        return "csv must contain a header and at least one data row"
+    return None
+
+
+def _validate_evidence_entry(root: Path, rel: str, kind: str, expected: dict[str, Any]) -> str | None:
+    p = root / rel
+    if kind == "json":
+        err = _validate_json_file(p, expected)
+    elif kind == "jsonl":
+        err = _validate_jsonl_file(p)
+    elif kind == "csv":
+        err = _validate_csv_file(p)
+    else:
+        err = _validate_nonempty_text(p)
+    return f"{rel}: {err}" if err is not None else None
 
 
 def _check_gate_evidence(root: Path) -> tuple[dict[str, list[str]], list[str]]:
-    """Verify required evidence files and summary identifiers per gate."""
-    specs: dict[str, list[tuple[str, dict[str, Any]]]] = {
+    """Verify required evidence files (non-empty, valid format) and summary identifiers per gate."""
+    specs: dict[str, list[tuple[str, str, dict[str, Any]]]] = {
         "G0": [
-            ("results/G0/t01_baseline_verification.json", {"all_byte_exact": True}),
-            ("results/G0/t02_layer_inspection_QWEN_15B.json", {}),
-            ("results/G0/g0_summary.json", {"gate": "G0", "g0_all_checks_pass": True}),
-            ("records/gate_G0.md", {}),
+            ("results/G0/t01_baseline_verification.json", "json", {"all_byte_exact": True}),
+            ("results/G0/t02_layer_inspection_QWEN_15B.json", "json", {}),
+            ("results/G0/g0_summary.json", "json", {"gate": "G0", "g0_all_checks_pass": True}),
+            ("records/gate_G0.md", "text", {}),
         ],
         "G1": [
-            ("results/G1/data_audit.json", {}),
-            ("results/G1/eval_summary.json", {"gate": "G1", "run_id": "g1_eval_QWEN_15B_20261227T163805"}),
-            ("results/G1/eval_parents.csv", {}),
-            ("results/G1_v2/data_audit.json", {}),
-            ("records/gate_G1.md", {}),
+            ("results/G1/data_audit.json", "json", {}),
+            ("results/G1/eval_summary.json", "json", {"gate": "G1", "run_id": "g1_eval_QWEN_15B_20261227T163805"}),
+            ("results/G1/eval_parents.csv", "csv", {}),
+            ("results/G1_v2/data_audit.json", "json", {}),
+            ("records/gate_G1.md", "text", {}),
         ],
         "H5": [
-            ("records/preregistration_H5_L5.md", {}),
-            ("results/H5/dataset_audit.json", {}),
-            ("results/H5/h5_summary.json", {"experiment": "H5", "protocol_version": "h5_v1"}),
-            ("results/H5/H5.csv", {}),
-            ("results/H5/paired_analysis_H5.json", {}),
-            ("records/gate_H5.md", {}),
+            ("records/preregistration_H5_L5.md", "text", {}),
+            ("results/H5/dataset_audit.json", "json", {}),
+            ("results/H5/h5_summary.json", "json", {"experiment": "H5", "protocol_version": "h5_v1"}),
+            ("results/H5/H5.csv", "csv", {}),
+            ("results/H5/paired_analysis_H5.json", "json", {}),
+            ("records/gate_H5.md", "text", {}),
         ],
         "L5": [
-            ("results/L5/messages.jsonl", {}),
-            ("results/L5/trials.jsonl", {}),
-            ("results/L5/l5_summary.json", {"experiment": "L5", "protocol_version": "l5_v1"}),
-            ("results/L5/l5_rescored_summary.json", {"experiment": "L5_rescored_cpu"}),
-            ("results/L5/paired_analysis_L5.json", {}),
-            ("records/gate_L5.md", {}),
+            ("results/L5/messages.jsonl", "jsonl", {}),
+            ("results/L5/trials.jsonl", "jsonl", {}),
+            ("results/L5/l5_summary.json", "json", {"experiment": "L5", "protocol_version": "l5_v1"}),
+            ("results/L5/l5_rescored_summary.json", "json", {"experiment": "L5_rescored_cpu"}),
+            ("results/L5/v3_contradiction_first/l5_rescored_v3_summary.json", "json", {"experiment": "L5_rescored_v3_cpu", "extractor_version": "l5_auto_blind_v3"}),
+            ("results/L5/v3_contradiction_first/L5_rescored_v3.csv", "csv", {}),
+            ("results/L5/paired_analysis_L5.json", "json", {}),
+            ("records/gate_L5.md", "text", {}),
         ],
         "H6": [
-            ("results/H6/data/manifest.json", {}),
-            ("results/H6/h6_summary.json", {"run_id": "h6_qwen15b_v1"}),
-            ("results/H6/paired_analysis_H6.json", {}),
-            ("records/gate_H6.md", {}),
+            ("results/H6/data/manifest.json", "json", {}),
+            ("results/H6/h6_summary.json", "json", {"run_id": "h6_qwen15b_v1"}),
+            ("results/H6/paired_analysis_H6.json", "json", {}),
+            ("results/H6_aligned/h6_summary.json", "json", {"run_id": "h6_qwen15b_v1_aligned", "query_role_mode": "aligned"}),
+            ("results/H6_aligned/H6.csv", "csv", {}),
+            ("records/gate_H6.md", "text", {}),
         ],
         "L6": [
-            ("results/L6/messages.jsonl", {}),
-            ("results/L6/L6.csv", {}),
-            ("results/L6/l6_summary.json", {"run_id": "l6_qwen15b_v1"}),
-            ("results/L6/l6_rescored_summary.json", {"extractor_version": "l6_auto_blind_v1"}),
-            ("results/L6/paired_analysis_L6.json", {}),
-            ("records/gate_L6.md", {}),
+            ("results/L6/messages.jsonl", "jsonl", {}),
+            ("results/L6/L6.csv", "csv", {}),
+            ("results/L6/l6_summary.json", "json", {"run_id": "l6_qwen15b_v1"}),
+            ("results/L6/l6_rescored_summary.json", "json", {"extractor_version": "l6_auto_blind_v1"}),
+            ("results/L6/v2_rescored/l6_rescored_v2_summary.json", "json", {"extractor_version": "l6_auto_blind_v2"}),
+            ("results/L6/v2_rescored/L6_rescored_v2.csv", "csv", {}),
+            ("results/L6_aligned/l6_aligned_summary.json", "json", {"run_id": "l6_qwen15b_v1_aligned", "query_role_mode": "aligned", "extractor_version": "l6_auto_blind_v2"}),
+            ("results/L6_aligned/L6_aligned.csv", "csv", {}),
+            ("results/L6/paired_analysis_L6.json", "json", {}),
+            ("records/gate_L6.md", "text", {}),
         ],
         "G2": [
             (
                 "results/G2/exploratory/g2_summary.json",
+                "json",
                 {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
             ),
-            ("records/gate_G2.md", {}),
+            ("records/gate_G2.md", "text", {}),
         ],
         "G3": [
             (
                 "results/G3/exploratory/g3_summary.json",
+                "json",
                 {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
             ),
-            ("records/gate_G3.md", {}),
+            ("records/gate_G3.md", "text", {}),
         ],
         "G4": [
             (
                 "results/G4/exploratory/g4_real_summary.json",
+                "json",
                 {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
             ),
-            ("records/gate_G4.md", {}),
+            (
+                "results/G4/exploratory/v3_clean_features_and_position/g4_real_v3_summary.json",
+                "json",
+                {"official_gate_status": "未評価", "exploratory_pipeline_verification": True, "intervention_spec_version": "g4_v3"},
+            ),
+            ("records/gate_G4.md", "text", {}),
         ],
         "G5": [
             (
                 "results/G5/exploratory/g5_summary.json",
+                "json",
                 {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
             ),
-            ("records/concept_cards/C-001.md", {}),
-            ("records/gate_G5.md", {}),
+            ("records/concept_cards/C-001.md", "text", {}),
+            ("records/gate_G5.md", "text", {}),
         ],
         "G6": [
-            ("results/G6/materials_draft.json", {"schema_version": "g6-materials-draft-v1"}),
+            ("results/G6/materials_draft.json", "json", {"schema_version": "g6-materials-draft-v1"}),
             (
                 "results/G6/simulated_analysis_null_effect.json",
+                "json",
                 {"data_origin": "SIMULATED_ONLY_NOT_HUMAN_EVALUATION"},
             ),
-            ("records/gate_G6.md", {}),
+            ("records/gate_G6.md", "text", {}),
         ],
     }
     errors_by_gate: dict[str, list[str]] = {}
     all_errors: list[str] = []
     for gid, checks in specs.items():
         g_errs: list[str] = []
-        for rel, expected in checks:
-            p = root / rel
-            if not p.is_file():
-                g_errs.append(f"missing {rel}")
-                continue
-            if expected:
-                try:
-                    data = json.loads(p.read_text(encoding="utf-8-sig"))
-                except (OSError, json.JSONDecodeError) as exc:
-                    g_errs.append(f"invalid json {rel}: {exc}")
-                    continue
-                for k, v in expected.items():
-                    if data.get(k) != v:
-                        g_errs.append(f"{rel} field {k!r} expected {v!r}, got {data.get(k)!r}")
+        for rel, kind, expected in checks:
+            err = _validate_evidence_entry(root, rel, kind, expected)
+            if err is not None:
+                g_errs.append(err)
         if g_errs:
             errors_by_gate[gid] = g_errs
             all_errors.extend(f"{gid}: {e}" for e in g_errs)
     return errors_by_gate, all_errors
+
+
+def _fmt_ci(diff_obj: dict[str, Any]) -> str:
+    return f"{diff_obj['mean']:+.6f}[{diff_obj['lower95']:+.6f},{diff_obj['upper95']:+.6f}]"
 
 
 def build_state(root: Path = REPO_ROOT, strict_campaign_verify: bool = True) -> dict[str, Any]:
@@ -159,7 +255,17 @@ def build_state(root: Path = REPO_ROOT, strict_campaign_verify: bool = True) -> 
 
     gate_errors, all_gate_errors = _check_gate_evidence(root)
 
-    # Load verified summary numbers dynamically from `root` so state stays strictly grounded in outputs.
+    # Load verified summary numbers dynamically from `root` (zero hardcoded result metrics).
+    g1_ev = _read_json_if_exists(root / "results/G1/eval_summary.json")
+    h5_pa = _read_json_if_exists(root / "results/H5/paired_analysis_H5.json")
+    l5_pa = _read_json_if_exists(root / "results/L5/paired_analysis_L5.json")
+    l5_v3 = _read_json_if_exists(root / "results/L5/v3_contradiction_first/l5_rescored_v3_summary.json")
+    h6_pa = _read_json_if_exists(root / "results/H6/paired_analysis_H6.json")
+    h6_sum = _read_json_if_exists(root / "results/H6/h6_summary.json")
+    h6a = _read_json_if_exists(root / "results/H6_aligned/h6_summary.json")
+    l6_pa = _read_json_if_exists(root / "results/L6/paired_analysis_L6.json")
+    l6_v2 = _read_json_if_exists(root / "results/L6/v2_rescored/l6_rescored_v2_summary.json")
+    l6a = _read_json_if_exists(root / "results/L6_aligned/l6_aligned_summary.json")
     g2 = _read_json_if_exists(root / "results/G2/exploratory/g2_summary.json")
     g3 = _read_json_if_exists(root / "results/G3/exploratory/g3_summary.json")
     g4 = _read_json_if_exists(root / "results/G4/exploratory/g4_real_summary.json")
@@ -303,17 +409,52 @@ def build_state(root: Path = REPO_ROOT, strict_campaign_verify: bool = True) -> 
         details = "; ".join(all_gate_errors + missing_task_errors)
         raise ValueError(f"Strict campaign verification failed: {details}")
 
-    # Gate statuses strictly per coordinator instruction & official rules
+    # Dynamic gate notes (only populated when corresponding gate evidence passed verification).
+    g1_note = (
+        f"公式判定根拠はG1_v1 eval実測（RAW={g1_ev['conditions']['RAW']['accuracy']:.6f}、構造重複あり）。G1_v2は構造分離済みだがeval_v2未実行（未評価・予備保護）。"
+        if "G1" not in gate_errors and "conditions" in g1_ev and "RAW" in g1_ev["conditions"]
+        else "公式判定根拠はG1_v1 eval実測（未確認）。"
+    )
+    h5_note = (
+        f"eval_pairs {h5_pa['parents']}対でmain-control1={_fmt_ci(h5_pa['differences']['main_minus_control1'])}、main-control2={_fmt_ci(h5_pa['differences']['main_minus_control2'])}。FULL開始検査未通過を含め保留。"
+        if "H5" not in gate_errors and "differences" in h5_pa
+        else "保留（集計未確認）。"
+    )
+    l5_note = (
+        f"short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均{l5_pa['means']['long_tokens']:.2f} tok。"
+        f"主集計・v2再採点（L5_rescored.csv）・v3矛盾優先再採点（specified_512={l5_v3['conditions']['specified_512']['mean_fact_recall']:.6f}, free_2048={l5_v3['conditions']['free_2048']['mean_fact_recall']:.6f}）とも{l5_v3['paired_analysis']['candidate']}。"
+        if "L5" not in gate_errors and "means" in l5_pa and "conditions" in l5_v3
+        else "保留（集計未確認）。"
+    )
+    if "H6" not in gate_errors and "differences" in h6_pa and "arm_means" in h6a:
+        tc_a = h6a.get("tensor_checks", {})
+        tc_txt = f"tensor_checks={tc_a.get('passed')}/{tc_a.get('total')}"
+        if "uninjected_null_messages" in tc_a:
+            tc_txt += f"(null={tc_a['uninjected_null_messages']},false={tc_a.get('failed_false_messages', 0)})"
+        h6_note = (
+            f"eval_h6 {h6_pa['parents']}親事例でv1 main-control1={_fmt_ci(h6_pa['differences']['main_minus_control1'])}、"
+            f"main-control2={_fmt_ci(h6_pa['differences']['main_minus_control2'])}。"
+            f"H6_aligned（main={h6a['arm_means']['main']:.6f}, control1={h6a['arm_means']['control1']:.6f}, control2={h6a['arm_means']['control2']:.6f}, {tc_txt}）も保留。"
+        )
+    else:
+        h6_note = "保留（集計未確認）。"
+    l6_note = (
+        f"short_deficit・long_improves未充足（v1 interaction={_fmt_ci(l6_pa['differences']['interaction'])}）。"
+        f"v2再採点（long_facts={l6_v2['conditions']['long']['new_mean_fact_recall']:.6f}）・"
+        f"L6_aligned（interaction={_fmt_ci(l6a['paired_analysis']['differences']['interaction'])}）とも{l6a['paired_analysis_candidate']}。"
+        if "L6" not in gate_errors and "differences" in l6_pa and "conditions" in l6_v2 and "paired_analysis" in l6a
+        else "保留（集計未確認）。"
+    )
     g2_note = (
         f"公式判定: 未評価（G1未達のため）。別データexp_eval 128親地図での探索検証のみ実施: "
         f"SEND_k8 acc={g2['conditions']['SEND_k8']['accuracy']}, agree_raw={g2['conditions']['SEND_k8']['agree_with_raw_exploratory']}。"
-        if g2 else "公式判定: 未評価（G1未達のため）。"
+        if "G2" not in gate_errors and g2 else "公式判定: 未評価（G1未達のため）。"
     )
     g3_note = (
         f"公式判定: 未評価（G1未達のため）。探索検証のみ実施: "
         f"TOKEN acc={g3['conditions']['TOKEN']['accuracy']}, embed_existing_diff={g3['immutability']['embed_existing_max_abs_diff']}, "
         f"lm_head_diff={g3['immutability']['lm_head_existing_max_abs_diff']}, gen256_drop={g3['existing_general_tasks_256']['acc_drop']}。"
-        if g3 else "公式判定: 未評価（G1未達のため）。"
+        if "G3" not in gate_errors and g3 else "公式判定: 未評価（G1未達のため）。"
     )
     g4_note = (
         f"公式判定: 未評価（G1未達のため）。実モデル介入32環境の探索検証のみ実施: "
@@ -327,7 +468,7 @@ def build_state(root: Path = REPO_ROOT, strict_campaign_verify: bool = True) -> 
             if g4_v3
             else "。"
         )
-        if g4
+        if "G4" not in gate_errors and g4 and g4_v3
         else "公式判定: 未評価（G1未達のため）。"
     )
     g5_note = (
@@ -335,16 +476,16 @@ def build_state(root: Path = REPO_ROOT, strict_campaign_verify: bool = True) -> 
         f"M_fewshot_8={g5['M_group_QWEN15B_to_QWEN05B']['M_fewshot_8']['accuracy']}, "
         f"D_lex_TOKEN={g5['D_group_zero_retraining']['D_lexical_768']['TOKEN']['accuracy']}, "
         f"Q_TOKEN={g5['Q_group_composite_512_zero_retraining']['TOKEN']['overall_acc']}。"
-        if g5 else "公式判定: 未評価（G1未達・G3未評価のため）。"
+        if "G5" not in gate_errors and g5 else "公式判定: 未評価（G1未達・G3未評価のため）。"
     )
 
     gate_specs = {
-        "G0": ("達成", "foundation", "T01バイト一致（最大差0.0）、全32組トークン条件・BF16/FP32対照誤差0.0、順方向QWEN_05B 28/32・QWEN_15B 26/32で達成条件を満たした。", "records/gate_G0.md"),
-        "G1": ("未達", "foundation", "公式判定根拠はG1_v1 eval実測（RAW=0.499023、構造重複192/512件あり）。G1_v2は構造分離済みだが事後運用上限440秒・devハードゲート未充足でeval_v2未実行（未評価・予備保護）。", "records/gate_G1.md"),
-        "H5": ("保留", "study5", "eval_pairs 120対でmain-control1=+0.005833[-0.010000,+0.020833]、main-control2=-0.001667[-0.020000,+0.015833]。FULL開始検査未通過を含め保留。", "records/gate_H5.md"),
-        "L5": ("保留", "study5", "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・v2再採点（L5_rescored.csv）・v3矛盾優先再採点（results/L5/v3_contradiction_first/L5_rescored_v3.csv）とも保留。", "records/gate_L5.md"),
-        "H6": ("保留", "study6", "eval_h6 128親事例でv1 main-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。ロール整合・全送信連鎖記録のH6_aligned（main=0.485677, control1=0.502604, control2=0.471354）も保留。", "records/gate_H6.md"),
-        "L6": ("保留", "study6", "short_deficit・long_improves未充足（v1 interaction=+0.009115[-0.026042,+0.044271]）。v2再採点（results/L6/v2_rescored/L6_rescored_v2.csv）・ロール整合L6_aligned（interaction=-0.009115[-0.049479,+0.031250]）とも保留。", "records/gate_L6.md"),
+        "G0": ("達成", "foundation", "T01バイト一致・全32組トークン条件・BF16/FP32対照誤差0.0で達成条件を満たした。", "records/gate_G0.md"),
+        "G1": ("未達", "foundation", g1_note, "records/gate_G1.md"),
+        "H5": ("保留", "study5", h5_note, "records/gate_H5.md"),
+        "L5": ("保留", "study5", l5_note, "records/gate_L5.md"),
+        "H6": ("保留", "study6", h6_note, "records/gate_H6.md"),
+        "L6": ("保留", "study6", l6_note, "records/gate_L6.md"),
         "G2": ("未評価", "extensions", g2_note, "records/gate_G2.md"),
         "G3": ("未評価", "extensions", g3_note, "records/gate_G3.md"),
         "G4": ("未評価", "extensions", g4_note, "records/gate_G4.md"),

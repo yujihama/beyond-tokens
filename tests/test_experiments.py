@@ -5,11 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import tempfile
 import unittest
 
-from experiments.extensions import build_tracker_state, fix_wave3_g4_g5, g4_harness, g6_materials
+from experiments.extensions import build_tracker_state, fix_wave3_g4_g5, g4_harness, g6_materials, run_g2_g5_exploratory
 
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN_MD_RE = re.compile(r"第?\d+\s*週|\bW\d{1,2}\b|\b\d{1,2}[wW]\b|20\d\d年\d+月")
@@ -190,6 +191,99 @@ class G4Tests(unittest.TestCase):
             pred_path.write_text(original.replace("up", "down", 1) if "up" in original else original + " ", encoding="utf-8")
             with self.assertRaises(ValueError):
                 g4_harness.score_locked_predictions(pred_path, lock_path, {})
+
+    def test_freeze_overwrite_and_duplicate_key_rejection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            pred_p = out / "preds.jsonl"
+            lock_p = out / "lock.json"
+            iv = {"intervention_id": "ENV00_IV037", "kind": "change_question", "component": 1, "position": 0, "question_inverted": False, "donor_sign": 0, "magnitude": 1.0}
+            base_row = {k: None for k in g4_harness.RESEARCH_AGENT_KEYS}
+            base_row.update({
+                "record_type": "locked_prediction",
+                "environment_id": "ENV00",
+                "condition": "ai_c",
+                "budget_used": 20,
+                "hypotheses": ["h0"],
+                "one_intervention": iv,
+                "predicted_direction": "flat",
+                "probabilities_up_flat_down": [0.2, 0.6, 0.2],
+                "rejected_hypotheses": [],
+                "trace_location": str(pred_p.as_posix()),
+            })
+            # Duplicate (condition, environment_id, intervention_id) rejected by freeze_predictions.
+            with self.assertRaises(ValueError):
+                g4_harness.freeze_predictions([dict(base_row), dict(base_row)], pred_p, lock_p, spec_version="g4_v3")
+            # Valid write succeeds once, then overwrite is rejected with FileExistsError.
+            g4_harness.freeze_predictions([dict(base_row)], pred_p, lock_p, spec_version="g4_v3")
+            with self.assertRaises(FileExistsError):
+                g4_harness.freeze_predictions([dict(base_row)], pred_p, lock_p, spec_version="g4_v3")
+
+            # Duplicate row forged directly into a validly hashed lock must be rejected by score_locked_predictions.
+            dup_pred_p = out / "dup_preds.jsonl"
+            dup_lock_p = out / "dup_lock.json"
+            frozen_ts = "2026-12-28T00:00:00.000000+00:00"
+            r_dup = dict(base_row, predictions_frozen_at=frozen_ts)
+            payload = "\n".join(json.dumps(x, ensure_ascii=False, separators=(",", ":")) for x in (r_dup, r_dup)) + "\n"
+            dup_pred_p.write_text(payload, encoding="utf-8", newline="\n")
+            dup_lock_p.write_text(json.dumps({
+                "locked_predictions_file": str(dup_pred_p.as_posix()),
+                "sha256": hashlib.sha256(payload.encode("utf-8")).hexdigest(),
+                "record_count": 2,
+                "predictions_frozen_at": frozen_ts,
+                "conditions": ["ai_c"],
+                "environments": ["ENV00"],
+                "intervention_spec_version": "g4_v3",
+            }), encoding="utf-8", newline="\n")
+            gt = {"ENV00": {"ENV00_IV037": {
+                "environment_id": "ENV00",
+                "intervention_id": "ENV00_IV037",
+                "intervention_spec_version": "g4_v3",
+                "one_intervention": iv,
+                "observed_delta_yes": 0.0,
+                "true_class": "flat",
+                "record_type": "eval_ground_truth_v3",
+            }}}
+            with self.assertRaises(ValueError):
+                g4_harness.score_locked_predictions(dup_pred_p, dup_lock_p, gt, expected_spec_version="g4_v3")
+
+    def test_exploratory_runner_rejects_existing_or_protected_out_root(self):
+        with self.assertRaises(FileExistsError):
+            run_g2_g5_exploratory.run_all(out_root=ROOT / "results" / "G4" / "exploratory")
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            g4_v3 = troot / "G4" / "exploratory" / "v3_clean_features_and_position"
+            g4_v3.mkdir(parents=True)
+            (g4_v3 / "prediction_lock.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(FileExistsError):
+                run_g2_g5_exploratory.run_all(out_root=troot)
+
+    def test_pure_polarity_helper_and_disjoint_env_partition(self):
+        q_n_sim = {"area": "北", "question": "橋1つの閉鎖で2経路を同時に止められるか", "buttons": ["いいえ", "はい"]}
+        q_n_sur_same_btn = {"area": "北", "question": "どの1橋が閉鎖しても少なくとも1経路は残るか", "buttons": ["いいえ", "はい"]}
+        q_n_sur_flip_btn = {"area": "北", "question": "どの1橋が閉鎖しても少なくとも1経路は残るか", "buttons": ["はい", "いいえ"]}
+        q_c_sim_same_btn = {"area": "中央", "question": "橋1つの閉鎖で2経路を同時に止められるか", "buttons": ["いいえ", "はい"]}
+        recs = [
+            {"id": "pure", "q_before": q_n_sim, "q_after": q_n_sur_same_btn},
+            {"id": "pol_btn", "q_before": q_n_sim, "q_after": q_n_sur_flip_btn},
+            {"id": "area", "q_before": q_n_sim, "q_after": q_c_sim_same_btn},
+        ]
+        pure = fix_wave3_g4_g5.extract_pure_polarity_inversions(recs)
+        self.assertEqual([r["id"] for r in pure], ["pure"])
+        self.assertEqual(fix_wave3_g4_g5.classify_change_question_pair(q_n_sim, q_n_sur_flip_btn), "polarity_and_button_order_change")
+
+        wids = [f"W{i:03d}" for i in range(128)]
+        strata_map = {w: f"{i % 8:03b}" for i, w in enumerate(wids)}
+        parts = fix_wave3_g4_g5.partition_disjoint_environment_worlds(wids, strata_map, n_envs=32, donors_per_env=3, seed=20261227)
+        self.assertEqual(len(parts), 32)
+        all_used = []
+        for p in parts:
+            all_used.append(p["base_world_id"])
+            all_used.extend(p["donor_world_ids"])
+        self.assertEqual(len(all_used), 128)
+        self.assertEqual(len(set(all_used)), 128)
+        with self.assertRaises(ValueError):
+            fix_wave3_g4_g5.partition_disjoint_environment_worlds(wids[:100], {w: strata_map[w] for w in wids[:100]}, n_envs=32, donors_per_env=3)
 
     def test_recorded_environment_adapter_schema(self):
         iv_init = g4_harness.Intervention("E0_I0", "E0", "suppress_component", 0, 0, False, 0, 1.0)
@@ -544,6 +638,69 @@ class Wave3ExploratoryTests(unittest.TestCase):
             self.assertEqual(h6_gate["who"], "")
             h6_tasks = [t for t in partial["tasks"] if 29 <= int(t["id"][1:]) <= 36]
             self.assertTrue(all(not t["done"] for t in h6_tasks))
+
+    def test_tracker_rejects_zero_byte_logs_and_missing_revised_dirs(self):
+        # Verify real-campaign behavior when git-ignored logs are 0-byte and 4 revised dirs are absent.
+        req_check = ROOT / "results/H6_aligned/h6_summary.json"
+        if not req_check.is_file():
+            self.skipTest("Revised campaign outputs not present in this checkout")
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            for rel in (
+                "Signal_Tracker.html",
+                "protocol/roadmap.json",
+                "records",
+                "results/G0",
+                "results/G1",
+                "results/G1_v2/data_audit.json",
+                "results/H5",
+                "results/L5",
+                "results/H6",
+                "results/L6",
+                "results/G2/exploratory",
+                "results/G3/exploratory",
+                "results/G4/exploratory",
+                "results/G5/exploratory",
+                "results/G6",
+            ):
+                src = ROOT / rel
+                dst = troot / rel
+                if src.is_dir():
+                    shutil.copytree(src, dst, ignore=shutil.ignore_patterns("*.pt", "*.safetensors", "cache", "eval_v2", "eval_pairs", "eval_h6*", "eval_l6*", "v3_contradiction_first", "v2_rescored"))
+                elif src.is_file():
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, dst)
+            # Zero out the 4 git-ignored logs and ensure the 4 revised dirs are absent.
+            for log_rel in (
+                "results/L5/messages.jsonl",
+                "results/L5/trials.jsonl",
+                "results/H6/data/manifest.json",
+                "results/L6/messages.jsonl",
+            ):
+                lp = troot / log_rel
+                lp.parent.mkdir(parents=True, exist_ok=True)
+                lp.write_bytes(b"")
+            for rev_dir in (
+                "results/L5/v3_contradiction_first",
+                "results/H6_aligned",
+                "results/L6/v2_rescored",
+                "results/L6_aligned",
+            ):
+                shutil.rmtree(troot / rev_dir, ignore_errors=True)
+
+            with self.assertRaises(ValueError):
+                build_tracker_state.build_state(troot, strict_campaign_verify=True)
+            partial = build_tracker_state.build_state(troot, strict_campaign_verify=False)
+            serialized = json.dumps(partial, ensure_ascii=False)
+            self.assertNotIn("0.485677", serialized)
+            gmap = {g["id"]: g for g in partial["gates"]}
+            for gid in ("L5", "H6", "L6"):
+                self.assertEqual(gmap[gid]["status"], "未評価", gid)
+                self.assertEqual(gmap[gid]["who"], "", gid)
+            for t in partial["tasks"]:
+                num = int(t["id"][1:])
+                if 21 <= num <= 44:
+                    self.assertFalse(t["done"], t["id"])
 
 
 class ArtifactFormatTests(unittest.TestCase):

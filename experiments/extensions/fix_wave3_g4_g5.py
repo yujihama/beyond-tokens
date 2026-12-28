@@ -591,15 +591,373 @@ def run_g4_v3_clean(out_dir: Path | None = None) -> dict[str, Any]:
     return v3_summary
 
 
+def classify_change_question_pair(q_before: dict[str, Any], q_after: dict[str, Any]) -> str:
+    """Classify a change_question intervention by area, polarity, and button-order changes."""
+    area_changed = q_before["area"] != q_after["area"]
+    pol_changed = q_before["question"] != q_after["question"]
+    btn_changed = list(q_before["buttons"]) != list(q_after["buttons"])
+    if not area_changed and pol_changed and not btn_changed:
+        return "pure_polarity_inversion"
+    if not area_changed and pol_changed and btn_changed:
+        return "polarity_and_button_order_change"
+    if area_changed and not pol_changed and not btn_changed:
+        return "area_only_change"
+    if area_changed and not pol_changed and btn_changed:
+        return "area_and_button_order_change"
+    if area_changed and pol_changed and not btn_changed:
+        return "area_and_polarity_change"
+    if area_changed and pol_changed and btn_changed:
+        return "area_polarity_and_button_order_change"
+    if not area_changed and not pol_changed and btn_changed:
+        return "button_order_only_change"
+    return "no_change"
+
+
+def extract_pure_polarity_inversions(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return only records where area and button order stay fixed and question polarity flips."""
+    return [
+        r for r in records if classify_change_question_pair(r["q_before"], r["q_after"]) == "pure_polarity_inversion"
+    ]
+
+
+def partition_disjoint_environment_worlds(
+    all_world_ids: list[str],
+    env_strata_map: dict[str, str],
+    n_envs: int = 32,
+    donors_per_env: int = 3,
+    seed: int = 20261227,
+) -> list[dict[str, Any]]:
+    """Partition worlds into mutually disjoint (base_world + donor_worlds) groups per environment."""
+    unique_wids = sorted(set(all_world_ids))
+    if len(unique_wids) != len(all_world_ids):
+        raise ValueError("Duplicate world IDs provided to partition_disjoint_environment_worlds.")
+    needed = n_envs * (1 + donors_per_env)
+    if needed > len(unique_wids):
+        raise ValueError(f"Need {needed} unique worlds for {n_envs} envs x (1 + {donors_per_env}), got {len(unique_wids)}.")
+
+    by_stratum: dict[str, list[str]] = {}
+    for w in unique_wids:
+        by_stratum.setdefault(env_strata_map[w], []).append(w)
+    strata_keys = sorted(by_stratum)
+    per_stratum = n_envs // len(strata_keys)
+    rem = n_envs % len(strata_keys)
+    base_worlds: list[str] = []
+    for si, sk in enumerate(strata_keys):
+        take = per_stratum + (1 if si < rem else 0)
+        if len(by_stratum[sk]) < take:
+            raise ValueError(f"Stratum {sk} has {len(by_stratum[sk])} worlds, need {take}.")
+        base_worlds.extend(by_stratum[sk][:take])
+    assert len(base_worlds) == n_envs
+
+    base_set = set(base_worlds)
+    remaining = [w for w in unique_wids if w not in base_set]
+    rng = random.Random(seed)
+    rng.shuffle(remaining)
+
+    assignments: list[dict[str, Any]] = []
+    used: set[str] = set()
+    cursor = 0
+    for e_idx, base_w in enumerate(base_worlds):
+        donors = remaining[cursor : cursor + donors_per_env]
+        cursor += donors_per_env
+        group = [base_w] + donors
+        assert not (set(group) & used)
+        used.update(group)
+        assignments.append(
+            {
+                "environment_id": f"ENV{e_idx:02d}",
+                "stratum": env_strata_map[base_w],
+                "base_world_id": base_w,
+                "donor_world_ids": donors,
+            }
+        )
+    return assignments
+
+
+def _replay_g4_v3_eval_topology() -> dict[str, Any]:
+    """Deterministically replay the G4 v3 RNG split on CPU to map every intervention to its worlds/questions."""
+    ev_a, ev_b, ev_k = (
+        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "sender_A.jsonl"),
+        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "receiver_B.jsonl"),
+        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "answer_key.jsonl"),
+    )
+    ev_wids, _, ev_k_w, ev_q_w, ev_ans = _index_split(ev_a, ev_b, ev_k)
+    ev_qs = _flat_q_list(ev_wids, ev_q_w, ev_ans)
+    by_bits: dict[str, list[int]] = {}
+    for wi, w in enumerate(ev_wids):
+        by_bits.setdefault(ev_k_w[w]["bits"], []).append(wi)
+    env_world_indices = [wi for bpat in sorted(by_bits) for wi in by_bits[bpat][:4]]
+    assert len(env_world_indices) == 32
+
+    rng_g4 = random.Random(20261227)
+    eval_specs: list[dict[str, Any]] = []
+    donor_slots: list[str] = []
+    base_worlds: list[str] = [ev_wids[wi] for wi in env_world_indices]
+    env_donor_map: dict[str, list[str]] = {}
+    for e_idx, wi in enumerate(env_world_indices):
+        eid = f"ENV{e_idx:02d}"
+        donors = rng_g4.sample([j for j in range(len(ev_wids)) if j != wi], 12)
+        env_donor_map[eid] = [ev_wids[d] for d in donors]
+        donor_slots.extend(env_donor_map[eid])
+        specs: list[dict[str, Any]] = []
+        cid = 0
+        for comp in range(3):
+            for q_local in (0, 2, 4, 1):
+                specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "suppress_component", "wi": wi, "ctx_wi": wi, "qb_local": q_local, "qa_local": q_local, "donor_sign": 0})
+                cid += 1
+        for d_wi in donors[:8]:
+            for q_local in (0, 2):
+                specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "swap_signal", "wi": wi, "ctx_wi": d_wi, "qb_local": q_local, "qa_local": q_local, "donor_sign": 1})
+                cid += 1
+        for pos_m in (1, 2):
+            for q_local in range(6):
+                specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "change_position", "wi": wi, "ctx_wi": wi, "qb_local": q_local, "qa_local": q_local, "donor_sign": 0})
+                cid += 1
+        for q_local in (1, 2, 3, 4, 5):
+            specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "change_question", "wi": wi, "ctx_wi": wi, "qb_local": 0, "qa_local": q_local, "donor_sign": 0})
+            cid += 1
+        specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "change_question", "wi": wi, "ctx_wi": wi, "qb_local": 1, "qa_local": 2, "donor_sign": 0})
+        cid += 1
+        for q_local in (1, 2, 3, 4, 5):
+            specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "change_question", "wi": wi, "ctx_wi": donors[0], "qb_local": 0, "qa_local": q_local, "donor_sign": 1})
+            cid += 1
+        specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "change_question", "wi": wi, "ctx_wi": donors[0], "qb_local": 1, "qa_local": 2, "donor_sign": 1})
+        cid += 1
+        for d_wi in donors[8:12]:
+            specs.append({"eid": eid, "iid": f"{eid}_IV{cid:03d}", "kind": "swap_signal", "wi": wi, "ctx_wi": d_wi, "qb_local": 4, "qa_local": 4, "donor_sign": 1})
+            cid += 1
+        assert len(specs) == 56
+        rng_g4.shuffle(specs)
+        eval_specs.extend(specs[:24])
+    return {
+        "ev_wids": ev_wids,
+        "ev_k_w": ev_k_w,
+        "ev_qs": ev_qs,
+        "base_worlds": base_worlds,
+        "donor_slots": donor_slots,
+        "env_donor_map": env_donor_map,
+        "eval_specs": eval_specs,
+    }
+
+
+def audit_g4_v3_cpu(write_outputs: bool = True) -> dict[str, Any]:
+    """CPU-only audits for G4 v3: (1) change_question polarity breakdown, (2) 32-env independence."""
+    v3_dir = G4_OUT / "v3_clean_features_and_position"
+    topo = _replay_g4_v3_eval_topology()
+    ev_wids = topo["ev_wids"]
+    ev_qs = topo["ev_qs"]
+    eval_specs = topo["eval_specs"]
+
+    g2_trials = _read_jsonl(G2_OUT / "g2_trials.jsonl")
+    g2_by_wq = {(r["world_id"], r["question_id"]): r for r in g2_trials}
+    gt_v3 = _read_jsonl(v3_dir / "ground_truth_eval.jsonl")
+    gt_map = {(r["environment_id"], r["intervention_id"]): r for r in gt_v3}
+    preds_v3 = _read_jsonl(v3_dir / "predictions_locked.jsonl")
+    preds_by_key: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
+    for r in preds_v3:
+        preds_by_key.setdefault((r["environment_id"], r["one_intervention"]["intervention_id"]), {})[r["condition"]] = r
+
+    # ---- Audit 1: change_question polarity breakdown (162 eval items) ----
+    cq_records: list[dict[str, Any]] = []
+    cat_counts: dict[str, int] = {}
+    g2_matched = 0
+    env00_iv046_entry: dict[str, Any] | None = None
+    for sp in eval_specs:
+        if sp["kind"] != "change_question":
+            continue
+        wi = sp["wi"]
+        qb = ev_qs[wi * 6 + sp["qb_local"]]
+        qa = ev_qs[wi * 6 + sp["qa_local"]]
+        gb = g2_by_wq.get((qb["wid"], qb["qid"]))
+        ga = g2_by_wq.get((qa["wid"], qa["qid"]))
+        if gb is not None and ga is not None:
+            assert int(gb["yes_button"]) == int(qb["yes_btn"]) and int(ga["yes_button"]) == int(qa["yes_btn"])
+            g2_matched += 1
+        cat = classify_change_question_pair(qb, qa)
+        cat_counts[cat] = cat_counts.get(cat, 0) + 1
+        rec = {
+            "environment_id": sp["eid"],
+            "intervention_id": sp["iid"],
+            "base_world_id": ev_wids[wi],
+            "context_world_id": ev_wids[sp["ctx_wi"]],
+            "donor_sign": sp["donor_sign"],
+            "q_before_local": sp["qb_local"],
+            "q_after_local": sp["qa_local"],
+            "q_before": {"question_id": qb["qid"], "area": qb["area"], "question": qb["question"], "buttons": qb["buttons"], "yes_button": qb["yes_btn"]},
+            "q_after": {"question_id": qa["qid"], "area": qa["area"], "question": qa["question"], "buttons": qa["buttons"], "yes_button": qa["yes_btn"]},
+            "category": cat,
+            "observed_delta_yes": gt_map[(sp["eid"], sp["iid"])]["observed_delta_yes"],
+            "true_class": gt_map[(sp["eid"], sp["iid"])]["true_class"],
+            "g2_trial_matched": bool(gb is not None and ga is not None),
+        }
+        cq_records.append(rec)
+        if sp["eid"] == "ENV00" and sp["iid"] == "ENV00_IV046":
+            env00_iv046_entry = rec
+
+    pure_items = extract_pure_polarity_inversions(cq_records)
+    pure_metrics: dict[str, dict[str, Any]] = {}
+    for cond in ("ai_c", "fixed", "random"):
+        n_p = len(pure_items)
+        if n_p == 0:
+            pure_metrics[cond] = {"n": 0, "accuracy": None, "brier_score_sum_sq": None}
+            continue
+        corr = 0
+        brier = 0.0
+        for rec in pure_items:
+            pr = preds_by_key[(rec["environment_id"], rec["intervention_id"])][cond]
+            tcls = rec["true_class"]
+            if pr["predicted_direction"] == tcls:
+                corr += 1
+            target = [1.0 if tcls == c else 0.0 for c in CLASSES]
+            brier += sum((float(p) - y) ** 2 for p, y in zip(pr["probabilities_up_flat_down"], target))
+        pure_metrics[cond] = {
+            "n": n_p,
+            "correct": corr,
+            "accuracy": round(corr / n_p, 6),
+            "brier_score_sum_sq": round(brier / n_p, 6),
+        }
+
+    polarity_audit = {
+        **META_BASE,
+        "audit_type": "g4_v3_change_question_polarity_audit",
+        "source_g4_dir": "results/G4/exploratory/v3_clean_features_and_position",
+        "source_g2_trials": "results/G2/exploratory/g2_trials.jsonl",
+        "prereg_reference": "records/preregistration_G2_G5.md line 22 ('質問極性反転')",
+        "total_eval_change_question": len(cq_records),
+        "g2_trial_matched_count": g2_matched,
+        "category_counts": dict(sorted(cat_counts.items())),
+        "summary_flags": {
+            "area_changed_count": sum(1 for r in cq_records if r["q_before"]["area"] != r["q_after"]["area"]),
+            "button_order_changed_count": sum(1 for r in cq_records if r["q_before"]["buttons"] != r["q_after"]["buttons"]),
+            "polarity_changed_count": sum(1 for r in cq_records if r["q_before"]["question"] != r["q_after"]["question"]),
+            "pure_polarity_inversion_count": len(pure_items),
+            "polarity_and_button_order_change_count": cat_counts.get("polarity_and_button_order_change", 0),
+        },
+        "env00_iv046_example": env00_iv046_entry,
+        "pure_polarity_inversion_metrics_by_condition": pure_metrics,
+        "pure_polarity_inversion_items": [
+            {
+                "environment_id": r["environment_id"],
+                "intervention_id": r["intervention_id"],
+                "base_world_id": r["base_world_id"],
+                "context_world_id": r["context_world_id"],
+                "true_class": r["true_class"],
+                "observed_delta_yes": r["observed_delta_yes"],
+            }
+            for r in pure_items
+        ],
+        "statistical_limitation": (
+            f"純粋極性反転（区画固定・ボタン順固定・極性のみ反転）は {len(pure_items)} 件のみであり、"
+            "標本数が小さいため条件間の優劣判定はできない。事前登録票記載の「質問極性反転」に対し、"
+            "実データの change_question 大半は区画変化またはボタン順変化を伴う。"
+        ),
+    }
+
+    # ---- Audit 2: 32-environment independence audit ----
+    base_worlds = topo["base_worlds"]
+    donor_slots = topo["donor_slots"]
+    donor_set = set(donor_slots)
+    base_set = set(base_worlds)
+    donor_freq: dict[str, int] = {}
+    for w in donor_slots:
+        donor_freq[w] = donor_freq.get(w, 0) + 1
+
+    # Find cross-environment identical (context_world_id, kind, q_before_local, q_after_local)
+    by_ctx_spec: dict[tuple[str, str, int, int], list[dict[str, Any]]] = {}
+    for sp in eval_specs:
+        if sp["kind"] not in ("change_question", "swap_signal"):
+            continue
+        key = (ev_wids[sp["ctx_wi"]], sp["kind"], sp["qb_local"], sp["qa_local"])
+        wi = sp["wi"]
+        qb = ev_qs[wi * 6 + sp["qb_local"]]
+        qa = ev_qs[wi * 6 + sp["qa_local"]]
+        by_ctx_spec.setdefault(key, []).append(
+            {
+                "environment_id": sp["eid"],
+                "intervention_id": sp["iid"],
+                "base_world_id": ev_wids[wi],
+                "context_world_id": ev_wids[sp["ctx_wi"]],
+                "donor_sign": sp["donor_sign"],
+                "qb_buttons": qb["buttons"],
+                "qa_buttons": qa["buttons"],
+                "observed_delta_yes": gt_map[(sp["eid"], sp["iid"])]["observed_delta_yes"],
+            }
+        )
+    shared_ctx_items = []
+    exact_same_delta_pairs = []
+    for key, entries in sorted(by_ctx_spec.items()):
+        envs_involved = {e["environment_id"] for e in entries}
+        if len(envs_involved) > 1:
+            same_buttons = len({(tuple(e["qb_buttons"]), tuple(e["qa_buttons"])) for e in entries}) == 1
+            same_delta = len({e["observed_delta_yes"] for e in entries}) == 1
+            rec = {
+                "context_world_id": key[0],
+                "kind": key[1],
+                "q_before_local": key[2],
+                "q_after_local": key[3],
+                "same_buttons": same_buttons,
+                "same_observed_delta_yes": same_delta,
+                "entries": entries,
+            }
+            shared_ctx_items.append(rec)
+            if same_buttons and same_delta:
+                exact_same_delta_pairs.append(rec)
+
+    independence_audit = {
+        **META_BASE,
+        "audit_type": "g4_v3_environment_independence_audit",
+        "source_g4_dir": "results/G4/exploratory/v3_clean_features_and_position",
+        "rng_seed": 20261227,
+        "n_environments": 32,
+        "base_worlds_count": len(base_worlds),
+        "unique_base_worlds_count": len(base_set),
+        "donor_slots_total": len(donor_slots),
+        "unique_donor_worlds_count": len(donor_set),
+        "donor_overlap_with_base_worlds_count": len(donor_set & base_set),
+        "max_donor_reuse_count": max(donor_freq.values()),
+        "donor_reuse_histogram": {
+            str(k): sum(1 for v in donor_freq.values() if v == k)
+            for k in sorted(set(donor_freq.values()))
+        },
+        "cross_env_shared_context_spec_count": len(shared_ctx_items),
+        "cross_env_identical_buttons_and_delta_count": len(exact_same_delta_pairs),
+        "cross_env_identical_buttons_and_delta_examples": exact_same_delta_pairs,
+        "cross_env_shared_context_spec_examples": shared_ctx_items[:15],
+        "ci_interpretation_constraint": (
+            "g4_harness.py の環境単位ブートストラップ95%信頼区間は32環境間の独立性を仮定する。"
+            "しかし実データ構成では384ドナー枠が124固有地図から重複抽出され、うち31地図が他環境の基準地図と重複し、"
+            "ENV01_IV047 と ENV21_IV041（ともに W0A01D94E の q 0->2、差 -0.509953）のように同一介入が複数環境に出現する。"
+            "したがって算出済み95%信頼区間は独立標本下の厳密な区間推定ではなく、探索的参照値としてのみ解釈する。"
+        ),
+    }
+
+    if write_outputs:
+        write_json(v3_dir / "change_question_polarity_audit.json", polarity_audit)
+        write_json(v3_dir / "environment_independence_audit.json", independence_audit)
+    return {"polarity_audit": polarity_audit, "independence_audit": independence_audit}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="G4/G5 exploratory differential runner.")
     parser.add_argument(
         "--mode",
-        choices=("g4_v3", "upgrade_gt_v1_v2", "legacy_wave3_all"),
+        choices=("g4_v3", "upgrade_gt_v1_v2", "audit_v3_cpu", "legacy_wave3_all"),
         default="g4_v3",
     )
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
+    if args.mode == "audit_v3_cpu":
+        res = audit_g4_v3_cpu(write_outputs=True)
+        print(json.dumps({
+            "pure_polarity_inversion_count": res["polarity_audit"]["summary_flags"]["pure_polarity_inversion_count"],
+            "category_counts": res["polarity_audit"]["category_counts"],
+            "pure_metrics": res["polarity_audit"]["pure_polarity_inversion_metrics_by_condition"],
+            "donor_slots": res["independence_audit"]["donor_slots_total"],
+            "unique_donors": res["independence_audit"]["unique_donor_worlds_count"],
+            "overlap_base": res["independence_audit"]["donor_overlap_with_base_worlds_count"],
+            "exact_same_delta_count": res["independence_audit"]["cross_env_identical_buttons_and_delta_count"],
+        }, ensure_ascii=False))
+        return
     if args.mode == "upgrade_gt_v1_v2":
         res = upgrade_legacy_ground_truth_files()
         print(json.dumps({"upgraded": res}, ensure_ascii=False))
@@ -607,7 +965,7 @@ def main() -> None:
     if args.mode == "g4_v3":
         run_g4_v3_clean(args.out_dir)
         return
-    raise RuntimeError("legacy_wave3_all is frozen to preserve v1/v2 audit artifacts; use --mode g4_v3 or upgrade_gt_v1_v2.")
+    raise RuntimeError("legacy_wave3_all is frozen to preserve v1/v2 audit artifacts; use --mode g4_v3, audit_v3_cpu, or upgrade_gt_v1_v2.")
 
     set_offline_env()
     import torch

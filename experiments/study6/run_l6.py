@@ -51,8 +51,64 @@ from experiments.study6.run_h6 import (
 
 ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = ROOT / "results" / "H6" / "data"
-H6_DIR = ROOT / "results" / "H6"
+H6_DIR = ROOT / "results" / "H6_aligned"
 OUT_DIR = ROOT / "results" / "L6"
+L6_EVAL_SEED = 0
+EXPECTED_H6_RUN_ID = "h6_qwen15b_v1_aligned"
+EXPECTED_H6_QUERY_ROLE_MODE = "aligned"
+
+
+def verify_h6_source_for_l6(
+    h6_dir: Path,
+    *,
+    expected_run_id: str = EXPECTED_H6_RUN_ID,
+    expected_query_role_mode: str = EXPECTED_H6_QUERY_ROLE_MODE,
+    ckpt_path: Path | None = None,
+    expected_prereg_config_sha256: str | None = None,
+    expected_prereg_md_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Verify H6 summary and optional checkpoint metadata BEFORE loading models/data."""
+    h6_path = Path(h6_dir)
+    summary_path = h6_path / "h6_summary.json"
+    scores_path = h6_path / "h6_parent_scores.json"
+    if not summary_path.is_file():
+        raise RuntimeError(f"H6 集計JSONが存在しません: {summary_path}")
+    if not scores_path.is_file():
+        raise RuntimeError(f"H6 親事例スコアJSONが存在しません: {scores_path}")
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    if summary.get("run_id") != expected_run_id:
+        raise RuntimeError(
+            f"H6 run_id 不一致のため拒否します: got={summary.get('run_id')!r}, expected={expected_run_id!r}"
+        )
+    if summary.get("query_role_mode") != expected_query_role_mode:
+        raise RuntimeError(
+            f"H6 query_role_mode 不一致のため拒否します: got={summary.get('query_role_mode')!r}, expected={expected_query_role_mode!r}"
+        )
+    if expected_prereg_config_sha256 is not None and summary.get("prereg_config_sha256") != expected_prereg_config_sha256:
+        raise RuntimeError(
+            f"H6 prereg_config_sha256 不一致のため拒否します: got={summary.get('prereg_config_sha256')!r}, expected={expected_prereg_config_sha256!r}"
+        )
+    if expected_prereg_md_sha256 is not None and summary.get("prereg_md_sha256") != expected_prereg_md_sha256:
+        raise RuntimeError(
+            f"H6 prereg_md_sha256 不一致のため拒否します: got={summary.get('prereg_md_sha256')!r}, expected={expected_prereg_md_sha256!r}"
+        )
+    ref_int = summary.get("referential_integrity")
+    if not isinstance(ref_int, dict) or ref_int.get("passed") is not True:
+        raise RuntimeError(f"H6 参照整合検査が通過していないため拒否します: {ref_int!r}")
+
+    if ckpt_path is not None and Path(ckpt_path).is_file():
+        ck = torch.load(Path(ckpt_path), map_location="cpu", weights_only=True)
+        if not isinstance(ck, dict):
+            raise RuntimeError(f"H6 チェックポイント形式が不正です: {ckpt_path}")
+        if "run_id" in ck and ck["run_id"] != expected_run_id:
+            raise RuntimeError(
+                f"H6 ckpt run_id 不一致のため拒否します: got={ck['run_id']!r}, expected={expected_run_id!r}"
+            )
+        if "query_role_mode" in ck and ck["query_role_mode"] != expected_query_role_mode:
+            raise RuntimeError(
+                f"H6 ckpt query_role_mode 不一致のため拒否します: got={ck['query_role_mode']!r}, expected={expected_query_role_mode!r}"
+            )
+    return summary
 
 
 def _eos_ids_set(model: nn.Module, tokenizer: Any) -> set[int]:
@@ -549,6 +605,7 @@ def _run_three_turn_text_condition(
                         sender_visible_messages=s_vis,
                         receiver_private_inputs=r_priv,
                         receiver_visible_messages=r_vis,
+                        seed=L6_EVAL_SEED,
                         intervention=None if oracle_turns == 0 else f"oracle_turns_{oracle_turns}",
                         total_token_limit=None if oracle_turns > 0 else total_limit,
                         turn_token_limit=None if oracle_turns > 0 else t_lim,
@@ -715,6 +772,13 @@ def cmd_eval(args: argparse.Namespace) -> int:
     prereg_json_sha = sha256_file(prereg_json_path)
     prereg_md_sha = sha256_file(prereg_md_path)
 
+    verify_h6_source_for_l6(
+        h6_dir,
+        ckpt_path=h6_dir / "checkpoints" / "main_seed0.pt",
+        expected_prereg_config_sha256=prereg_json_sha,
+        expected_prereg_md_sha256=prereg_md_sha,
+    )
+
     h6_scores_path = h6_dir / "h6_parent_scores.json"
     h6_scores = json.loads(h6_scores_path.read_text(encoding="utf-8"))
     eval_pids: list[str] = list(h6_scores["eval_parent_ids"])
@@ -766,7 +830,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 all_trials.append(
                     ph.make_study6_trial_record(
                         run_id=run_id, experiment="L6", parent=parent_map[tr["parent_id"]],
-                        question_id=tr["question_id"], train_seed=0, condition=cname,
+                        question_id=tr["question_id"], train_seed=L6_EVAL_SEED, condition=cname,
                         message_id=f"l6_{tr['parent_id']}_{cname}_m3", model_revision=meta["model_revision"],
                         yes_button=tr["yes_button"], predicted_button=tr["predicted_button"],
                         score_yes=tr["score_yes"], score_no=tr["score_no"], p_yes=tr["p_yes"],
@@ -812,6 +876,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
                         decoding_settings={"do_sample": False, "use_chat": use_chat},
                         sender_private_inputs=["s", "f"], sender_visible_messages=[],
                         receiver_private_inputs=["g"], receiver_visible_messages=[f"{ex_id}_m1"],
+                        seed=L6_EVAL_SEED,
                         total_token_limit=total_lim, is_one_way=True,
                         generated_tokens=m["generated_tokens"], sent_tokens=m["sent_tokens"],
                         received_tokens=m["received_tokens"], reached_limit=m["reached_limit"],
@@ -825,7 +890,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
                 all_trials.append(
                     ph.make_study6_trial_record(
                         run_id=run_id, experiment="L6", parent=parent_map[tr["parent_id"]],
-                        question_id=tr["question_id"], train_seed=0, condition=cname,
+                        question_id=tr["question_id"], train_seed=L6_EVAL_SEED, condition=cname,
                         message_id=f"l6_{tr['parent_id']}_{cname}_m1", model_revision=meta["model_revision"],
                         yes_button=tr["yes_button"], predicted_button=tr["predicted_button"],
                         score_yes=tr["score_yes"], score_no=tr["score_no"], p_yes=tr["p_yes"],
@@ -907,6 +972,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
         "one_latent": h6_scores["one_latent_ow48"],
         "one_long": one_way_results["one_long"]["parent_scores"],
     }
+    integrity = ph.check_trial_message_integrity(all_trials, all_messages, require_full_chain=True)
+    if not integrity["passed"]:
+        raise AssertionError(f"L6 trial->message integrity check failed: {integrity}")
     ph.write_l6_csv(out_dir / "L6.csv", eval_parents, l6_values)
     ph.write_and_validate_records(out_dir / "messages.jsonl", all_messages)
     ph.write_and_validate_records(out_dir / "trials.jsonl", all_trials)
@@ -959,6 +1027,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         },
         "conditions": cond_summaries,
         "mixed_media": mixed_summary_clean,
+        "referential_integrity": integrity,
         "extra_paired_bootstrap": extra_ci,
         "total_elapsed_s": round(time.perf_counter() - t_all, 2),
         "peak_vram_mib": round(peak_vram_mib, 2),
@@ -1180,6 +1249,13 @@ def cmd_aligned_from_text(args: argparse.Namespace) -> int:
     prereg_json_sha = sha256_file(prereg_json_path)
     prereg_md_sha = sha256_file(prereg_md_path)
 
+    verify_h6_source_for_l6(
+        h6_dir,
+        ckpt_path=h6_dir / "checkpoints" / "main_seed0.pt",
+        expected_prereg_config_sha256=prereg_json_sha,
+        expected_prereg_md_sha256=prereg_md_sha,
+    )
+
     h6_scores = json.loads((h6_dir / "h6_parent_scores.json").read_text(encoding="utf-8"))
     eval_pids: list[str] = list(h6_scores["eval_parent_ids"])
     eval_strata: list[str] = list(h6_scores["eval_strata"])
@@ -1293,7 +1369,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_eval = sub.add_parser("eval")
     p_eval.add_argument("--prereg-config", required=True)
     p_eval.add_argument("--prereg-md", default=str(ROOT / "records" / "preregistration_H6_L6.md"))
-    p_eval.add_argument("--h6-dir", default=str(ROOT / "results" / "H6"))
+    p_eval.add_argument("--h6-dir", default=str(ROOT / "results" / "H6_aligned"))
     p_eval.add_argument("--out-dir", default=str(ROOT / "results" / "L6_v2"))
     p_eval.add_argument("--extractor-version", default=fe.EXTRACTOR_VERSION_V2)
     p_eval.add_argument("--batch-size-override", type=int, default=None)

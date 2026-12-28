@@ -625,6 +625,20 @@ def freeze_predictions(
     spec_version: str | None = None,
 ) -> dict[str, Any]:
     """Write predictions to JSONL and lock them with a SHA-256 digest prior to scoring."""
+    if pred_path.exists() or lock_path.exists():
+        raise FileExistsError(
+            f"Refusing to overwrite existing prediction or lock file: {pred_path} / {lock_path}"
+        )
+    seen_keys: set[tuple[str, str, str]] = set()
+    for row in predictions:
+        key = (
+            str(row["condition"]),
+            str(row["environment_id"]),
+            str(row["one_intervention"]["intervention_id"]),
+        )
+        if key in seen_keys:
+            raise ValueError(f"Duplicate prediction key in freeze_predictions: {key}")
+        seen_keys.add(key)
     frozen_at = _utc_now_iso()
     pred_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -736,6 +750,7 @@ def score_locked_predictions(
     # Verify identical scoring key sets across all conditions AND exact one_intervention identity.
     by_cond_env: dict[str, dict[str, list[tuple[str, str, list[float]]]]] = {}
     keys_per_cond: dict[str, set[tuple[str, str]]] = {}
+    seen_cond_keys: set[tuple[str, str, str]] = set()
     for row in rows:
         if row["predictions_frozen_at"] != frozen_at:
             raise ValueError("Inconsistent predictions_frozen_at inside frozen predictions.")
@@ -743,6 +758,10 @@ def score_locked_predictions(
         eid = row["environment_id"]
         pred_iv = row["one_intervention"]
         iid = pred_iv["intervention_id"]
+        dup_key = (str(cond), str(eid), str(iid))
+        if dup_key in seen_cond_keys:
+            raise ValueError(f"Duplicate locked prediction key in score_locked_predictions: {dup_key}")
+        seen_cond_keys.add(dup_key)
         if eid not in ground_truth_by_env or iid not in ground_truth_by_env[eid]:
             raise ValueError(f"Missing ground truth entry for ({eid}, {iid}).")
         gt = ground_truth_by_env[eid][iid]

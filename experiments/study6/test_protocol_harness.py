@@ -273,12 +273,14 @@ class ProtocolHarnessTests(unittest.TestCase):
             s_vis: list[str],
             r_vis: list[str],
             donor_mid: str | None = None,
+            ex_id: str | None = None,
         ) -> dict[str, object]:
             return {
                 "message_id": mid,
                 "parent_id": pid,
                 "seed": seed,
                 "condition": cond,
+                "exchange_id": ex_id if ex_id is not None else f"ex_{pid}_{cond}_s{seed}",
                 "turn": turn,
                 "sender_visible_messages": s_vis,
                 "receiver_visible_messages": r_vis,
@@ -302,7 +304,8 @@ class ProtocolHarnessTests(unittest.TestCase):
                 "donor_world_id": donor_world_id,
             }
 
-        # Valid full 3-turn main + donor + control2 (m2 s_vis=[]) + reply_replaced_recompute + one_way.
+        # Valid full 3-turn main + donor + control2 (m2 s_vis=[]) + reply_replaced_recompute
+        # + reply_replaced_fixed_m3 (allowed main m2 exception) + one_way_compute_matched.
         valid_msgs = [
             _mk_msg("p1_main_m1", "P1", 0, "main", 1, [], ["p1_main_m1"]),
             _mk_msg("p1_main_m2", "P1", 0, "main", 2, ["p1_main_m1"], ["p1_main_m2"]),
@@ -316,6 +319,9 @@ class ProtocolHarnessTests(unittest.TestCase):
             _mk_msg("p1_rep_m1", "P1", 0, "reply_replaced_recompute", 1, [], ["p1_rep_m1"]),
             _mk_msg("p1_rep_m2", "P1", 0, "reply_replaced_recompute", 2, ["p1_rep_m1"], ["p1_rep_m2"], donor_mid="p2_main_m2"),
             _mk_msg("p1_rep_m3", "P1", 0, "reply_replaced_recompute", 3, ["p1_rep_m2"], ["p1_rep_m1", "p1_rep_m3"], donor_mid="p2_main_m2"),
+            _mk_msg("p1_fix_m1", "P1", 0, "reply_replaced_fixed_m3", 1, [], ["p1_fix_m1"]),
+            _mk_msg("p1_fix_m2", "P1", 0, "reply_replaced_fixed_m3", 2, ["p1_fix_m1"], ["p1_fix_m2"], donor_mid="p2_main_m2"),
+            _mk_msg("p1_fix_m3", "P1", 0, "reply_replaced_fixed_m3", 3, ["p1_main_m2"], ["p1_fix_m1", "p1_fix_m3"], donor_mid="p2_main_m2"),
             _mk_msg("p1_ow_m1", "P1", 0, "one_way_compute_matched", 1, [], ["p1_ow_m1"]),
         ]
         valid_trials = [
@@ -323,6 +329,7 @@ class ProtocolHarnessTests(unittest.TestCase):
             _mk_trial("p2_main_m3", "P2", 0, "main"),
             _mk_trial("p1_c2_m3", "P1", 0, "control2", intervention="precommitted_reply"),
             _mk_trial("p1_rep_m3", "P1", 0, "reply_replaced_recompute", intervention="reply_replaced_recompute", donor_world_id="P2"),
+            _mk_trial("p1_fix_m3", "P1", 0, "reply_replaced_fixed_m3", intervention="reply_replaced_fixed_m3", donor_world_id="P2"),
             _mk_trial("p1_ow_m1", "P1", 0, "one_way_compute_matched"),
         ]
         ok = ph.check_trial_message_integrity(valid_trials, valid_msgs, require_full_chain=True)
@@ -338,7 +345,52 @@ class ProtocolHarnessTests(unittest.TestCase):
             self.assertFalse(rep["passed"])
             self.assertGreater(rep["metadata_mismatch_count"], 0)
 
-        # (ii) m3-only without m1/m2 chain must fail; bad turn order must fail.
+        # (ii) m1-only trial on a 3-turn condition must fail.
+        rep_m1_only = ph.check_trial_message_integrity(
+            [_mk_trial("p1_main_m1", "P1", 0, "main")],
+            [_mk_msg("p1_main_m1", "P1", 0, "main", 1, [], ["p1_main_m1"])],
+            require_full_chain=True,
+        )
+        self.assertFalse(rep_m1_only["passed"])
+        self.assertGreater(rep_m1_only["chain_error_count"], 0)
+
+        # Cross-parent / cross-seed reference (P2, seed=1) must fail.
+        cross_msgs = [
+            _mk_msg("p2_s1_m1", "P2", 1, "main", 1, [], ["p2_s1_m1"]),
+            _mk_msg("p1_s0_m1", "P1", 0, "main", 1, [], ["p1_s0_m1"]),
+            _mk_msg("p1_s0_m2", "P1", 0, "main", 2, ["p2_s1_m1"], ["p1_s0_m2"]),
+            _mk_msg("p1_s0_m3", "P1", 0, "main", 3, ["p1_s0_m2"], ["p1_s0_m1", "p1_s0_m3"]),
+        ]
+        rep_cross = ph.check_trial_message_integrity(
+            [_mk_trial("p1_s0_m3", "P1", 0, "main")], cross_msgs, require_full_chain=True
+        )
+        self.assertFalse(rep_cross["passed"])
+        self.assertGreater(rep_cross["chain_error_count"], 0)
+
+        # Cross-exchange receiver_visible reference must fail.
+        ex_msgs = [
+            _mk_msg("e1_m1", "P1", 0, "main", 1, [], ["e1_m1"], ex_id="exA"),
+            _mk_msg("e2_m1", "P1", 0, "main", 1, [], ["e1_m1"], ex_id="exB"),
+        ]
+        rep_ex = ph.check_trial_message_integrity([], ex_msgs, require_full_chain=True)
+        self.assertFalse(rep_ex["passed"])
+        self.assertGreater(rep_ex["chain_error_count"], 0)
+
+        # control2 turn-2 with non-empty sender_visible_messages must fail.
+        c2_bad = [
+            _mk_msg("c_m1", "P1", 0, "control2", 1, [], ["c_m1"]),
+            _mk_msg("c_m2", "P1", 0, "control2", 2, ["c_m1"], ["c_m2"]),
+            _mk_msg("c_m3", "P1", 0, "control2", 3, ["c_m2"], ["c_m1", "c_m3"]),
+        ]
+        rep_c2 = ph.check_trial_message_integrity(
+            [_mk_trial("c_m3", "P1", 0, "control2", intervention="precommitted_reply")],
+            c2_bad,
+            require_full_chain=True,
+        )
+        self.assertFalse(rep_c2["passed"])
+        self.assertGreater(rep_c2["chain_error_count"], 0)
+
+        # m3-only without m1/m2 chain must fail; bad turn order must fail.
         m3_only = [_mk_msg("p1_main_m3", "P1", 0, "main", 3, [], ["p1_main_m3"])]
         rep_chain = ph.check_trial_message_integrity(
             [_mk_trial("p1_main_m3", "P1", 0, "main")], m3_only, require_full_chain=True
@@ -357,7 +409,7 @@ class ProtocolHarnessTests(unittest.TestCase):
         self.assertFalse(rep_ord["passed"])
         self.assertGreater(rep_ord["chain_error_count"], 0)
 
-        # (iii) Missing donor_message_id or wrong donor_world_id must fail.
+        # (iii) Missing donor_message_id, wrong donor_world_id, same-parent donor, wrong donor turn/seed must fail.
         rep_d_miss = ph.check_trial_message_integrity(
             [_mk_trial("p1_main_m3", "P1", 0, "main", intervention="reply_replaced_recompute", donor_world_id="P2")],
             valid_msgs,
@@ -373,6 +425,133 @@ class ProtocolHarnessTests(unittest.TestCase):
         )
         self.assertFalse(rep_d_wrong["passed"])
         self.assertGreater(rep_d_wrong["donor_error_count"], 0)
+
+        bad_donor_msgs = valid_msgs + [
+            _mk_msg("p2_s1_dm2", "P2", 1, "main", 2, [], ["p2_s1_dm2"]),
+            _mk_msg("p1_bd_m1", "P1", 0, "reply_replaced_recompute", 1, [], ["p1_bd_m1"]),
+            _mk_msg("p1_bd_m2", "P1", 0, "reply_replaced_recompute", 2, ["p1_bd_m1"], ["p1_bd_m2"], donor_mid="p2_s1_dm2"),
+            _mk_msg("p1_bd_m3", "P1", 0, "reply_replaced_recompute", 3, ["p1_bd_m2"], ["p1_bd_m1", "p1_bd_m3"], donor_mid="p2_s1_dm2"),
+        ]
+        rep_d_seed = ph.check_trial_message_integrity(
+            [_mk_trial("p1_bd_m3", "P1", 0, "reply_replaced_recompute", intervention="reply_replaced_recompute", donor_world_id="P2")],
+            bad_donor_msgs,
+            require_full_chain=True,
+        )
+        self.assertFalse(rep_d_seed["passed"])
+        self.assertGreater(rep_d_seed["donor_error_count"], 0)
+
+    def test_l6_eval_128_mock_seed_alignment_integrity(self) -> None:
+        from experiments.study6.run_l6 import L6_EVAL_SEED
+
+        self.assertEqual(L6_EVAL_SEED, 0)
+        bundles = d6.generate_all_splits(split_sizes={"dev": 128})
+        parents = bundles["dev"].parents
+        msgs: list[dict[str, object]] = []
+        trials: list[dict[str, object]] = []
+        for p in parents:
+            for cname in ("short", "mid128", "mid512", "long"):
+                ex_id = f"l6_{p.parent_id}_{cname}"
+                for ti, (sender, recv, s_priv, s_vis, r_priv, r_vis) in enumerate(
+                    (
+                        ("A", "B", ["s", "f"], [], ["g"], [f"{ex_id}_m1"]),
+                        ("B", "A", ["g"], [f"{ex_id}_m1"], ["s", "f"], [f"{ex_id}_m2"]),
+                        ("A", "B", ["s", "f"], [f"{ex_id}_m2"], ["g"], [f"{ex_id}_m1", f"{ex_id}_m3"]),
+                    ),
+                    start=1,
+                ):
+                    msgs.append(
+                        ph.make_study6_message_record(
+                            run_id="l6_mock_128",
+                            experiment="L6",
+                            parent=p,
+                            condition=cname,
+                            exchange_id=ex_id,
+                            message_id=f"{ex_id}_m{ti}",
+                            turn=ti,
+                            sender=sender,
+                            receiver=recv,
+                            medium="text",
+                            model_revision="mock",
+                            tokenizer_revision="mock",
+                            decoding_settings={"do_sample": False},
+                            sender_private_inputs=s_priv,
+                            sender_visible_messages=s_vis,
+                            receiver_private_inputs=r_priv,
+                            receiver_visible_messages=r_vis,
+                            seed=L6_EVAL_SEED,
+                            total_token_limit=32 if cname == "short" else 2048,
+                        )
+                    )
+                for qi in range(2):
+                    trials.append(
+                        ph.make_study6_trial_record(
+                            run_id="l6_mock_128",
+                            experiment="L6",
+                            parent=p,
+                            question_id=f"{p.parent_id}_q{qi}",
+                            train_seed=L6_EVAL_SEED,
+                            condition=cname,
+                            message_id=f"{ex_id}_m3",
+                            model_revision="mock",
+                            yes_button="A",
+                            predicted_button="A",
+                            score_yes=1.0,
+                            score_no=-1.0,
+                            p_yes=0.7,
+                            correct_button_after_scoring="A",
+                        )
+                    )
+            for cname in ("one_short", "one_mid128", "one_mid512", "one_long"):
+                ex_id = f"l6_{p.parent_id}_{cname}"
+                msgs.append(
+                    ph.make_study6_message_record(
+                        run_id="l6_mock_128",
+                        experiment="L6",
+                        parent=p,
+                        condition=cname,
+                        exchange_id=ex_id,
+                        message_id=f"{ex_id}_m1",
+                        turn=1,
+                        sender="A",
+                        receiver="B",
+                        medium="text",
+                        model_revision="mock",
+                        tokenizer_revision="mock",
+                        decoding_settings={"do_sample": False},
+                        sender_private_inputs=["s", "f"],
+                        sender_visible_messages=[],
+                        receiver_private_inputs=["g"],
+                        receiver_visible_messages=[f"{ex_id}_m1"],
+                        seed=L6_EVAL_SEED,
+                        total_token_limit=32 if cname == "one_short" else 2048,
+                        is_one_way=True,
+                    )
+                )
+                for qi in range(2):
+                    trials.append(
+                        ph.make_study6_trial_record(
+                            run_id="l6_mock_128",
+                            experiment="L6",
+                            parent=p,
+                            question_id=f"{p.parent_id}_ow_q{qi}",
+                            train_seed=L6_EVAL_SEED,
+                            condition=cname,
+                            message_id=f"{ex_id}_m1",
+                            model_revision="mock",
+                            yes_button="A",
+                            predicted_button="A",
+                            score_yes=1.0,
+                            score_no=-1.0,
+                            p_yes=0.7,
+                            correct_button_after_scoring="A",
+                        )
+                    )
+        rep = ph.check_trial_message_integrity(trials, msgs, require_full_chain=True)
+        self.assertTrue(rep["passed"], msg=str(rep))
+        self.assertEqual(rep["metadata_mismatch_count"], 0)
+        self.assertEqual(rep["chain_error_count"], 0)
+        self.assertEqual(rep["donor_error_count"], 0)
+        self.assertEqual(rep["matched"], 128 * 8 * 2)
 
     def test_iter_parent_subbatches_all_batch_sizes(self) -> None:
         from experiments.study6.run_l6 import iter_parent_subbatches
