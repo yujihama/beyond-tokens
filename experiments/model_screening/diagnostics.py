@@ -335,12 +335,21 @@ def build_diagnostic_arms() -> tuple[dict[str, list[DiagCase]], dict]:
     return arms, arm_digests
 
 
-def compute_calibration_stats(logits_last, valid_ids: list[int], tok, top_k: int = 5) -> dict:
+def compute_calibration_stats(
+    logits_last,
+    valid_ids: list[int],
+    tok,
+    top_k: int = 5,
+    valid_masses: list[float] | None = None,
+) -> dict:
     """Compute valid-button probability mass and top predicted token histogram from [N, V] logits."""
     import torch
 
-    probs = torch.softmax(logits_last.float(), dim=-1)
-    valid_mass = probs[:, valid_ids].sum(dim=-1)
+    if valid_masses is None:
+        probs = torch.softmax(logits_last.float(), dim=-1)
+        sorted_mass = sorted(probs[:, valid_ids].sum(dim=-1).tolist())
+    else:
+        sorted_mass = sorted(valid_masses)
     top1_ids = logits_last.argmax(dim=-1).tolist()
     valid_set = set(valid_ids)
     counts = Counter(top1_ids)
@@ -348,7 +357,6 @@ def compute_calibration_stats(logits_last, valid_ids: list[int], tok, top_k: int
         {"token_id": tid, "text": tok.decode([tid]), "count": cnt}
         for tid, cnt in counts.most_common(top_k)
     ]
-    sorted_mass = sorted(valid_mass.tolist())
     n = len(sorted_mass)
     mid = sorted_mass[n // 2] if n % 2 else 0.5 * (sorted_mass[n // 2 - 1] + sorted_mass[n // 2])
     return {
@@ -401,6 +409,7 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_
     rows = []
     serialized_rows = []
     full_logits_chunks = []
+    all_valid_masses: list[float] = []
     disagree_count = 0
     with torch.inference_mode():
         for start in range(0, len(items), batch_size):
@@ -429,6 +438,7 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_
             top1_ids = vocab_logits.argmax(dim=-1).tolist()
             full_btn_logits = vocab_logits[:, valid_ids].tolist()
             full_logits_chunks.append(vocab_logits.cpu())
+            all_valid_masses.extend(valid_mass)
             for c, (a, b), (fa, fb), vmass, top1 in zip(
                 chunk, logits.tolist(), full_btn_logits, valid_mass, top1_ids
             ):
@@ -467,7 +477,7 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_
         by_parent.setdefault(c.parent, []).append(pred == c.correct)
     pat = Counter(tuple(sorted(v)) for v in by_parent.values())
     all_vocab_logits = torch.cat(full_logits_chunks, dim=0)
-    calib = compute_calibration_stats(all_vocab_logits, valid_ids, tok)
+    calib = compute_calibration_stats(all_vocab_logits, valid_ids, tok, valid_masses=all_valid_masses)
     calib["two_button_vs_full_vocab_disagree_count"] = disagree_count
     summary = {
         "prompts": n,
@@ -502,12 +512,28 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
         pad_token_id=pad_id,
         eos_token_id=tok.eos_token_id,
         repetition_penalty=1.0,
-        suppress_tokens=None,
-        begin_suppress_tokens=None,
+        suppress_tokens=[],
+        begin_suppress_tokens=[],
         temperature=None,
         top_p=None,
         top_k=None,
     )
+    if hasattr(model, "_prepare_generation_config"):
+        prep_res = model._prepare_generation_config(gen_cfg)
+        effective_cfg = prep_res[0] if isinstance(prep_res, tuple) else prep_res
+    else:
+        effective_cfg = gen_cfg
+    if (effective_cfg.suppress_tokens != []
+            or effective_cfg.begin_suppress_tokens != []
+            or effective_cfg.repetition_penalty != 1.0
+            or effective_cfg.do_sample is not False):
+        raise ValueError(
+            "Effective GenerationConfig did not override defaults: "
+            f"suppress_tokens={effective_cfg.suppress_tokens!r}, "
+            f"begin_suppress_tokens={effective_cfg.begin_suppress_tokens!r}, "
+            f"repetition_penalty={effective_cfg.repetition_penalty!r}, "
+            f"do_sample={effective_cfg.do_sample!r}"
+        )
     device = model.get_output_embeddings().weight.device
     results = []
     agree_cnt = 0
@@ -555,12 +581,12 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
         "sample_size": n,
         "generation_config": {
             "max_new_tokens": max_new_tokens,
-            "do_sample": False,
+            "do_sample": bool(effective_cfg.do_sample),
             "pad_token_id": pad_id,
             "eos_token_id": tok.eos_token_id,
-            "repetition_penalty": 1.0,
-            "suppress_tokens": None,
-            "begin_suppress_tokens": None,
+            "repetition_penalty": effective_cfg.repetition_penalty,
+            "suppress_tokens": list(effective_cfg.suppress_tokens),
+            "begin_suppress_tokens": list(effective_cfg.begin_suppress_tokens),
         },
         "parsed_ab_count": parsed_cnt,
         "agree_with_logit_count": agree_cnt,
@@ -684,6 +710,8 @@ def run_diagnostics(
     import transformers
 
     resolved_rows_out = rows_out_path if rows_out_path is not None else _default_rows_out(out_path)
+    if out_path.resolve() == resolved_rows_out.resolve():
+        raise ValueError("Output JSON and rows JSONL paths must differ.")
     for target in (out_path, resolved_rows_out):
         if target.exists() or target.is_symlink():
             raise FileExistsError(target)
@@ -728,8 +756,8 @@ def run_diagnostics(
         if target.exists() or target.is_symlink():
             raise FileExistsError(target)
 
-    tmp_json = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
-    tmp_rows = resolved_rows_out.with_name(f".{resolved_rows_out.name}.{os.getpid()}.tmp")
+    tmp_json = out_path.with_name(f".{out_path.stem}.json.{os.getpid()}.tmp")
+    tmp_rows = resolved_rows_out.with_name(f".{resolved_rows_out.stem}.jsonl.{os.getpid()}.tmp")
     try:
         tmp_json.write_text(
             json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n",

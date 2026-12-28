@@ -372,6 +372,14 @@ class ScreeningTests(unittest.TestCase):
         self.assertLess(stats["min_valid_button_prob_mass"], 0.01)
         self.assertEqual({t["text"] for t in stats["top_tokens"]}, {"0", "X"})
 
+        # Same resolved --out and --rows-out fails with ValueError BEFORE acquiring gpu_lock
+        with tempfile.TemporaryDirectory() as td:
+            same = Path(td) / "diag.json"
+            with patch.object(diagnostics, "gpu_lock") as lock:
+                with self.assertRaisesRegex(ValueError, "must differ"):
+                    diagnostics.run_diagnostics({"baseline": Path(".")}, same, 1, rows_out_path=same)
+                lock.assert_not_called()
+
         # Existing --out or --rows-out fails BEFORE acquiring gpu_lock
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "diag.json"
@@ -425,10 +433,23 @@ class ScreeningTests(unittest.TestCase):
         self.assertEqual(ser[0]["predicted"], 0)
         self.assertEqual(ser[0]["full_vocab_btn_pred"], 1)
 
-        # Explicit GenerationConfig overrides model.generation_config defaults
+        # Verify compute_calibration_stats uses supplied per-row valid_masses directly
+        supplied = diagnostics.compute_calibration_stats(logits, [0, 1], DummyTok(), top_k=3, valid_masses=[0.25, 0.75])
+        self.assertEqual(supplied["min_valid_button_prob_mass"], 0.25)
+        self.assertEqual(supplied["max_valid_button_prob_mass"], 0.75)
+        self.assertEqual(supplied["mean_valid_button_prob_mass"], 0.5)
+        self.assertEqual(supplied["median_valid_button_prob_mass"], 0.5)
+
+        # Explicit GenerationConfig empty lists override GenerationMixin defaults via _prepare_generation_config
+        from transformers import GenerationConfig, GenerationMixin
         captured = {}
-        class GenModel:
-            generation_config = SimpleNamespace(repetition_penalty=1.1, suppress_tokens=[1, 2])
+        class GenModel(GenerationMixin):
+            def __init__(self):
+                self.generation_config = GenerationConfig(
+                    repetition_penalty=1.1, suppress_tokens=[1, 2],
+                    begin_suppress_tokens=[3], do_sample=True,
+                )
+                self.config = SimpleNamespace(is_encoder_decoder=False)
             def get_output_embeddings(self):
                 return SimpleNamespace(weight=torch.zeros((4, 1)))
             def generate(self, **kwargs):
@@ -438,9 +459,12 @@ class ScreeningTests(unittest.TestCase):
         gr = diagnostics._run_greedy_sample(GenModel(), DummyTok(), [sample_c], [(sample_c, 0, [1.0, 0.0])], 16)
         cfg = captured["generation_config"]
         self.assertEqual(cfg.repetition_penalty, 1.0)
-        self.assertIsNone(cfg.suppress_tokens)
+        self.assertEqual(cfg.suppress_tokens, [])
+        self.assertEqual(cfg.begin_suppress_tokens, [])
         self.assertFalse(cfg.do_sample)
         self.assertEqual(gr["generation_config"]["repetition_penalty"], 1.0)
+        self.assertEqual(gr["generation_config"]["suppress_tokens"], [])
+        self.assertEqual(gr["generation_config"]["begin_suppress_tokens"], [])
 
         # _diagnose_single_model releases head/model on return (weakref check)
         holder = []

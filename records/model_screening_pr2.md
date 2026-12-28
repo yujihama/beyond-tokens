@@ -27,7 +27,7 @@
 
 ## 実測した結果：receiver_dev_v1 本測定
 
-出典は [summary.json](../results/model_screening/receiver_dev_v1/summary.json)、[baseline.jsonl](../results/model_screening/receiver_dev_v1/baseline.jsonl)、[4b.jsonl](../results/model_screening/receiver_dev_v1/4b.jsonl)（`batch_size=4`、層別ブートストラップ 10,000 回、シード `20261227`）です。なお、これらの `results/` 配下ファイルは `.gitignore` 対象です。
+出典は [summary.json](../results/model_screening/receiver_dev_v1/summary.json)、[baseline.jsonl](../results/model_screening/receiver_dev_v1/baseline.jsonl)、[4b.jsonl](../results/model_screening/receiver_dev_v1/4b.jsonl)（`batch_size=4`、層別ブートストラップ 10,000 回、シード `20261227`）です。なお、これらの `results/` 配下ファイルは `.gitignore` の `results/` に該当しますが、`git add -f` で追跡されています。
 
 | 課題 | モデル | `none` 正答率 | `full` 正答率 | `explicit` 正答率 | `full - none`（95% CI） | `explicit - none`（95% CI） | `full - baseline_full`（95% CI） | `eligible` | `candidate_for_retest` |
 |---|---|---:|---:|---:|---|---|---|---|---|
@@ -96,7 +96,7 @@
 
 Round 1 レビュー指摘を反映した最新診断の出典は [diagnostics_v2.json](../results/model_screening/diagnostics_v2.json) および行単位ログ [diagnostics_v2_rows.jsonl](../results/model_screening/diagnostics_v2_rows.jsonl)（`9,728` 行、同一128親事例、`eval_pairs=0`、`split_sizes={"dev": 128}`、`batch_size=4`、最大予約 VRAM は `baseline=21.27%`、`4b=50.95%`、所要時間は `baseline=136.6` 秒、`4b=311.0` 秒）です。初回履歴として [diagnostics_v1.json](../results/model_screening/diagnostics_v1.json)（13アーム、元4条件のみ全語彙較正）は変更せずに保持されています。`h5_single_route_presence`・`h5_route1_vs_route2_exclusive`・`h5_single_bridge_shared` は `(shared=1 vs 2) × (yes_button=0 vs 1)` が `32/32/32/32`、`h6_one_hop_b_lookup`・`h6_one_hop_a_lookup` は各層（`s00`..`s15`）で `yes_button` が `4/4` に均衡化されています。
 
-全19条件（元4条件＋15分解アーム、各256件＝4,864件/モデル）でのボタン限定 FP32 内積 `head.weight[indices].float()` と全語彙 BF16 射影 `head(last).float()` の `argmax` 不一致件数（`two_button_vs_full_vocab_disagree_count`）は、`baseline` が `17/4,864`、`4b` が `8/4,864` でした。
+全19条件（元4条件＋15分解アーム、各256件＝4,864件/モデル）でのボタン限定 FP32 内積 `head.weight[indices].float()` と、全語彙 BF16 射影 `head(last).float()` を有効2ボタンに限定した `argmax` の不一致件数（`two_button_vs_full_vocab_disagree_count`）は、`baseline` が `17/4,864`、`4b` が `8/4,864` でした。一方、全語彙の非制約 top-1 トークンとボタン限定 FP32 内積の予測の不一致は、`baseline` が `17/4,864`（非ボタン語彙 `0` 件）、`4b` が `279/4,864`（非ボタン語彙 `271` 件）でした。また保存済み `diagnostics_v2` では、GPU 側行ログ（`full_vocab_valid_mass`）と CPU 側 `softmax` 再集計の間に `baseline` で小数第4位の丸め差が3箇所あります（`h5_explicit_arabic` 平均 `0.9998` vs `0.9997`、`orig_h6_explicit` 中央値 `0.9946` vs `0.9945`、`h6_one_hop_a_lookup` 最小 `0.8885` vs `0.8884`、正答率への影響は0件）。以降の実行では `diagnostics.py` が行ごとの `full_vocab_valid_mass` を直接集計します。
 
 ### 元4条件の全語彙較正と 2×2 内訳（diagnostics_v2）
 
@@ -153,7 +153,7 @@ Round 1 レビュー指摘を反映した最新診断の出典は [diagnostics_v
 
 ### ⑥ H6 の短い greedy 生成（明示的 `GenerationConfig`、`max_new_tokens=16`、`8 yes + 8 no`）
 
-`do_sample=False`、`repetition_penalty=1.0`、`suppress_tokens=None`、`begin_suppress_tokens=None` を明示した `GenerationConfig` を渡しました。
+保存済み `diagnostics_v2` の greedy 実行では、`do_sample=False`、`repetition_penalty=1.0`、`suppress_tokens=None`、`begin_suppress_tokens=None` を明示した `GenerationConfig` を渡しました（両モデルの公式 `generation_config.json` に `suppress_tokens`・`begin_suppress_tokens` キーは含まれず、以降の実行コードでは空リスト `[]` を渡して `_prepare_generation_config` 後の実効値を検証します）。
 
 | モデル | 対象 | 先頭文字が`A`/`B`の件数 | ロジット採点との一致数 | 正答数 | 備考 |
 |---|---|---:|---:|---:|---|
