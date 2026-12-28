@@ -1,0 +1,494 @@
+{
+  "protocol": "batch_diff_check_v1",
+  "gate_verdict_allowed": false,
+  "models": {
+    "baseline": {
+      "bfloat16_sdpa": {
+        "max_diff_bs4_vs_bs1": 0.11240959167480469,
+        "max_diff_pad32_vs_bs1": 0.07696151733398438,
+        "rows": [
+          {
+            "study": "H5",
+            "parent": "P6385E3F8",
+            "question": "Q81DDD396",
+            "condition": "explicit",
+            "global_index": 242,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 353,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              22.946928024291992,
+              23.043100357055664
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.9484920501709,
+              22.93069076538086
+            ],
+            "bs1_pred": 0,
+            "bs1_rightpad32_logits": [
+              22.896453857421875,
+              22.923892974853516
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 0.11240959167480469,
+            "max_abs_diff_pad32_vs_bs1": 0.05203819274902344
+          },
+          {
+            "study": "H5",
+            "parent": "P7A2701CB",
+            "question": "Q967FC542",
+            "condition": "explicit",
+            "global_index": 269,
+            "pos_in_chunk": 1,
+            "seq_len": 148,
+            "chunk_width": 388,
+            "padded_single_width": 180,
+            "bs4_logits": [
+              23.449363708496094,
+              23.296009063720703
+            ],
+            "bs4_pred": 0,
+            "bs1_logits": [
+              23.353206634521484,
+              23.36977767944336
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              23.355613708496094,
+              23.446739196777344
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 0.09615707397460938,
+            "max_abs_diff_pad32_vs_bs1": 0.07696151733398438
+          },
+          {
+            "study": "H5",
+            "parent": "P20A5F0DF",
+            "question": "QC1B1D290",
+            "condition": "explicit",
+            "global_index": 386,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 413,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              22.946928024291992,
+              23.043100357055664
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.9484920501709,
+              22.93069076538086
+            ],
+            "bs1_pred": 0,
+            "bs1_rightpad32_logits": [
+              22.896453857421875,
+              22.923892974853516
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 0.11240959167480469,
+            "max_abs_diff_pad32_vs_bs1": 0.05203819274902344
+          }
+        ]
+      },
+      "bfloat16_eager": {
+        "max_diff_bs4_vs_bs1": 0.17781829833984375,
+        "max_diff_pad32_vs_bs1": 0.06390190124511719,
+        "rows": [
+          {
+            "study": "H5",
+            "parent": "P6385E3F8",
+            "question": "Q81DDD396",
+            "condition": "explicit",
+            "global_index": 242,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 353,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              22.989259719848633,
+              23.695335388183594
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.858196258544922,
+              23.6257381439209
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              22.858196258544922,
+              23.6257381439209
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 0.13106346130371094,
+            "max_abs_diff_pad32_vs_bs1": 0.0
+          },
+          {
+            "study": "H5",
+            "parent": "P7A2701CB",
+            "question": "Q967FC542",
+            "condition": "explicit",
+            "global_index": 269,
+            "pos_in_chunk": 1,
+            "seq_len": 148,
+            "chunk_width": 388,
+            "padded_single_width": 180,
+            "bs4_logits": [
+              23.944957733154297,
+              23.819889068603516
+            ],
+            "bs4_pred": 0,
+            "bs1_logits": [
+              23.995494842529297,
+              23.850021362304688
+            ],
+            "bs1_pred": 0,
+            "bs1_rightpad32_logits": [
+              24.05925750732422,
+              23.78611946105957
+            ],
+            "bs1_rightpad32_pred": 0,
+            "max_abs_diff_bs4_vs_bs1": 0.050537109375,
+            "max_abs_diff_pad32_vs_bs1": 0.06390190124511719
+          },
+          {
+            "study": "H5",
+            "parent": "P20A5F0DF",
+            "question": "QC1B1D290",
+            "condition": "explicit",
+            "global_index": 386,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 413,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              23.036014556884766,
+              23.78165054321289
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.858196258544922,
+              23.6257381439209
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              22.858196258544922,
+              23.6257381439209
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 0.17781829833984375,
+            "max_abs_diff_pad32_vs_bs1": 0.0
+          }
+        ]
+      },
+      "float32_sdpa": {
+        "max_diff_bs4_vs_bs1": 1.1444091796875e-05,
+        "max_diff_pad32_vs_bs1": 2.09808349609375e-05,
+        "rows": [
+          {
+            "study": "H5",
+            "parent": "P6385E3F8",
+            "question": "Q81DDD396",
+            "condition": "explicit",
+            "global_index": 242,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 353,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              22.734825134277344,
+              22.875499725341797
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.734832763671875,
+              22.87549591064453
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              22.734853744506836,
+              22.87549591064453
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 7.62939453125e-06,
+            "max_abs_diff_pad32_vs_bs1": 2.09808349609375e-05
+          },
+          {
+            "study": "H5",
+            "parent": "P7A2701CB",
+            "question": "Q967FC542",
+            "condition": "explicit",
+            "global_index": 269,
+            "pos_in_chunk": 1,
+            "seq_len": 148,
+            "chunk_width": 388,
+            "padded_single_width": 180,
+            "bs4_logits": [
+              23.27605438232422,
+              23.262222290039062
+            ],
+            "bs4_pred": 0,
+            "bs1_logits": [
+              23.276046752929688,
+              23.26223373413086
+            ],
+            "bs1_pred": 0,
+            "bs1_rightpad32_logits": [
+              23.27605438232422,
+              23.262237548828125
+            ],
+            "bs1_rightpad32_pred": 0,
+            "max_abs_diff_bs4_vs_bs1": 1.1444091796875e-05,
+            "max_abs_diff_pad32_vs_bs1": 7.62939453125e-06
+          },
+          {
+            "study": "H5",
+            "parent": "P20A5F0DF",
+            "question": "QC1B1D290",
+            "condition": "explicit",
+            "global_index": 386,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 413,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              22.734825134277344,
+              22.875499725341797
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.734832763671875,
+              22.87549591064453
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              22.734853744506836,
+              22.87549591064453
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 7.62939453125e-06,
+            "max_abs_diff_pad32_vs_bs1": 2.09808349609375e-05
+          }
+        ]
+      },
+      "float32_eager": {
+        "max_diff_bs4_vs_bs1": 3.24249267578125e-05,
+        "max_diff_pad32_vs_bs1": 0.0,
+        "rows": [
+          {
+            "study": "H5",
+            "parent": "P6385E3F8",
+            "question": "Q81DDD396",
+            "condition": "explicit",
+            "global_index": 242,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 353,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              22.734840393066406,
+              22.875526428222656
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.734853744506836,
+              22.875499725341797
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              22.734853744506836,
+              22.875499725341797
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 2.6702880859375e-05,
+            "max_abs_diff_pad32_vs_bs1": 0.0
+          },
+          {
+            "study": "H5",
+            "parent": "P7A2701CB",
+            "question": "Q967FC542",
+            "condition": "explicit",
+            "global_index": 269,
+            "pos_in_chunk": 1,
+            "seq_len": 148,
+            "chunk_width": 388,
+            "padded_single_width": 180,
+            "bs4_logits": [
+              23.276042938232422,
+              23.262252807617188
+            ],
+            "bs4_pred": 0,
+            "bs1_logits": [
+              23.276042938232422,
+              23.26222038269043
+            ],
+            "bs1_pred": 0,
+            "bs1_rightpad32_logits": [
+              23.276042938232422,
+              23.26222038269043
+            ],
+            "bs1_rightpad32_pred": 0,
+            "max_abs_diff_bs4_vs_bs1": 3.24249267578125e-05,
+            "max_abs_diff_pad32_vs_bs1": 0.0
+          },
+          {
+            "study": "H5",
+            "parent": "P20A5F0DF",
+            "question": "QC1B1D290",
+            "condition": "explicit",
+            "global_index": 386,
+            "pos_in_chunk": 2,
+            "seq_len": 149,
+            "chunk_width": 413,
+            "padded_single_width": 181,
+            "bs4_logits": [
+              22.734840393066406,
+              22.875526428222656
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              22.734853744506836,
+              22.875499725341797
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              22.734853744506836,
+              22.875499725341797
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 2.6702880859375e-05,
+            "max_abs_diff_pad32_vs_bs1": 0.0
+          }
+        ]
+      }
+    },
+    "4b": {
+      "bfloat16_sdpa": {
+        "max_diff_bs4_vs_bs1": 0.8118247985839844,
+        "max_diff_pad32_vs_bs1": 0.470550537109375,
+        "rows": [
+          {
+            "study": "H5",
+            "parent": "PB30DDE9A",
+            "question": "Q43E6A79D",
+            "condition": "explicit",
+            "global_index": 2,
+            "pos_in_chunk": 2,
+            "seq_len": 128,
+            "chunk_width": 393,
+            "padded_single_width": 160,
+            "bs4_logits": [
+              42.916587829589844,
+              43.487525939941406
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              43.72841262817383,
+              43.45634460449219
+            ],
+            "bs1_pred": 0,
+            "bs1_rightpad32_logits": [
+              43.78721618652344,
+              43.45271682739258
+            ],
+            "bs1_rightpad32_pred": 0,
+            "max_abs_diff_bs4_vs_bs1": 0.8118247985839844,
+            "max_abs_diff_pad32_vs_bs1": 0.058803558349609375
+          },
+          {
+            "study": "H5",
+            "parent": "P33475204",
+            "question": "Q525614B0",
+            "condition": "full",
+            "global_index": 736,
+            "pos_in_chunk": 0,
+            "seq_len": 339,
+            "chunk_width": 355,
+            "padded_single_width": 371,
+            "bs4_logits": [
+              40.214752197265625,
+              40.38438034057617
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              40.45833206176758,
+              40.38771057128906
+            ],
+            "bs1_pred": 0,
+            "bs1_rightpad32_logits": [
+              39.9877815246582,
+              40.18391036987305
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 0.24357986450195312,
+            "max_abs_diff_pad32_vs_bs1": 0.470550537109375
+          }
+        ]
+      },
+      "bfloat16_eager": {
+        "max_diff_bs4_vs_bs1": 1.1433219909667969,
+        "max_diff_pad32_vs_bs1": 0.4108390808105469,
+        "rows": [
+          {
+            "study": "H5",
+            "parent": "PB30DDE9A",
+            "question": "Q43E6A79D",
+            "condition": "explicit",
+            "global_index": 2,
+            "pos_in_chunk": 2,
+            "seq_len": 128,
+            "chunk_width": 393,
+            "padded_single_width": 160,
+            "bs4_logits": [
+              43.273014068603516,
+              43.254478454589844
+            ],
+            "bs4_pred": 0,
+            "bs1_logits": [
+              43.577247619628906,
+              43.63365173339844
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              43.91264724731445,
+              43.22281265258789
+            ],
+            "bs1_rightpad32_pred": 0,
+            "max_abs_diff_bs4_vs_bs1": 0.37917327880859375,
+            "max_abs_diff_pad32_vs_bs1": 0.4108390808105469
+          },
+          {
+            "study": "H5",
+            "parent": "P33475204",
+            "question": "Q525614B0",
+            "condition": "full",
+            "global_index": 736,
+            "pos_in_chunk": 0,
+            "seq_len": 339,
+            "chunk_width": 355,
+            "padded_single_width": 371,
+            "bs4_logits": [
+              40.41886520385742,
+              40.62995147705078
+            ],
+            "bs4_pred": 1,
+            "bs1_logits": [
+              39.275543212890625,
+              39.95439910888672
+            ],
+            "bs1_pred": 1,
+            "bs1_rightpad32_logits": [
+              39.275543212890625,
+              39.95439910888672
+            ],
+            "bs1_rightpad32_pred": 1,
+            "max_abs_diff_bs4_vs_bs1": 1.1433219909667969,
+            "max_abs_diff_pad32_vs_bs1": 0.0
+          }
+        ]
+      }
+    }
+  }
+}

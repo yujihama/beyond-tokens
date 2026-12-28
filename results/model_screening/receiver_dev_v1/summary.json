@@ -1,0 +1,265 @@
+{
+  "protocol": "receiver_dev_v1",
+  "gate_verdict_allowed": false,
+  "seeds": {
+    "H5": 2026122905,
+    "H6": 2026122906
+  },
+  "parents_per_study": 128,
+  "prompts_per_model": 1536,
+  "cases_sha256": "2d8ccccb1783b4572e5c89b3bae6aeadedc050d33a95363ac6fff3424d9ae8bb",
+  "models": {
+    "baseline": {
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "model_artifact_sha256": "4f8652adc59a00e0ff7ed439b7059a87d0f91eaa69695aa812dd3721dbf57c2c",
+      "template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+      "button_ids": {
+        "H5": [
+          15,
+          16
+        ],
+        "H6": [
+          32,
+          33
+        ]
+      },
+      "pad_token_id": 151643,
+      "python": "3.13.12 (tags/v3.13.12:1cbe481, Feb  3 2026, 18:22:25) [MSC v.1944 64 bit (AMD64)]",
+      "numpy": "2.5.5",
+      "safetensors": "0.8.0",
+      "torch": "2.11.0+cu128",
+      "transformers": "5.27.1",
+      "device": "NVIDIA GeForce RTX 5060 Ti",
+      "dtype": "bfloat16",
+      "batch_size": 4,
+      "total_vram_bytes": 17102864384,
+      "peak_reserved_bytes": 3552575488,
+      "scoring_seconds": 52.638403500197455
+    },
+    "4b": {
+      "repo": "Qwen/Qwen3-4B-Instruct-2507",
+      "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+      "model_artifact_sha256": "79a02fa4b04bd8bcf48599c8339b6e55620e2bc6cb892bd427ee18c64c2e232e",
+      "template_sha256": "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326",
+      "button_ids": {
+        "H5": [
+          15,
+          16
+        ],
+        "H6": [
+          32,
+          33
+        ]
+      },
+      "pad_token_id": 151643,
+      "python": "3.13.12 (tags/v3.13.12:1cbe481, Feb  3 2026, 18:22:25) [MSC v.1944 64 bit (AMD64)]",
+      "numpy": "2.5.5",
+      "safetensors": "0.8.0",
+      "torch": "2.11.0+cu128",
+      "transformers": "5.27.1",
+      "device": "NVIDIA GeForce RTX 5060 Ti",
+      "dtype": "bfloat16",
+      "batch_size": 4,
+      "total_vram_bytes": 17102864384,
+      "peak_reserved_bytes": 8438939648,
+      "scoring_seconds": 133.07877469994128
+    }
+  },
+  "results": {
+    "H5": {
+      "models": {
+        "baseline": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.5,
+            "explicit": 0.60546875
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "central_00": 10,
+              "central_01": 11,
+              "central_10": 11,
+              "central_11": 11,
+              "north_00": 10,
+              "north_01": 11,
+              "north_10": 10,
+              "north_11": 11,
+              "south_00": 10,
+              "south_01": 11,
+              "south_10": 11,
+              "south_11": 11
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "full_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "explicit_minus_none": {
+                "mean": 0.10546875,
+                "lower95": 0.078125,
+                "upper95": 0.1328125
+              }
+            }
+          },
+          "eligible": false
+        },
+        "4b": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.546875,
+            "explicit": 0.7578125
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "central_00": 10,
+              "central_01": 11,
+              "central_10": 11,
+              "central_11": 11,
+              "north_00": 10,
+              "north_01": 11,
+              "north_10": 10,
+              "north_11": 11,
+              "south_00": 10,
+              "south_01": 11,
+              "south_10": 11,
+              "south_11": 11
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.046875,
+                "lower95": 0.0234375,
+                "upper95": 0.0703125
+              },
+              "full_minus_none": {
+                "mean": 0.046875,
+                "lower95": 0.0234375,
+                "upper95": 0.0703125
+              },
+              "explicit_minus_none": {
+                "mean": 0.2578125,
+                "lower95": 0.21875,
+                "upper95": 0.30078125
+              }
+            }
+          },
+          "eligible": false
+        }
+      },
+      "candidate_for_retest": null
+    },
+    "H6": {
+      "models": {
+        "baseline": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.5,
+            "explicit": 0.5
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "s00": 8,
+              "s01": 8,
+              "s02": 8,
+              "s03": 8,
+              "s04": 8,
+              "s05": 8,
+              "s06": 8,
+              "s07": 8,
+              "s08": 8,
+              "s09": 8,
+              "s10": 8,
+              "s11": 8,
+              "s12": 8,
+              "s13": 8,
+              "s14": 8,
+              "s15": 8
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "full_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "explicit_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              }
+            }
+          },
+          "eligible": false
+        },
+        "4b": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.5,
+            "explicit": 0.5
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "s00": 8,
+              "s01": 8,
+              "s02": 8,
+              "s03": 8,
+              "s04": 8,
+              "s05": 8,
+              "s06": 8,
+              "s07": 8,
+              "s08": 8,
+              "s09": 8,
+              "s10": 8,
+              "s11": 8,
+              "s12": 8,
+              "s13": 8,
+              "s14": 8,
+              "s15": 8
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "full_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "explicit_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              }
+            }
+          },
+          "eligible": false
+        }
+      },
+      "candidate_for_retest": null
+    }
+  }
+}

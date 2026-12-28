@@ -1324,9 +1324,40 @@ def _run_mixed_media_with_aligned_role(
     return mixed_summaries
 
 
+def _load_aligned_text_inputs(
+    text_dir: Path, rescored_csv: Path, eval_pids: Sequence[str]
+) -> tuple[dict[str, dict[str, str]], list[dict[str, str]]]:
+    """Load one CSV row and one long first message per evaluated parent, in H6 order."""
+    import csv as _csv
+
+    text_rows = {}
+    with rescored_csv.open(encoding="utf-8-sig", newline="") as f:
+        for row in _csv.DictReader(f):
+            pid = row["parent_id"]
+            if pid in text_rows:
+                raise ValueError(f"L6 再採点CSVで親ID {pid} が重複しています。")
+            text_rows[pid] = row
+    if set(text_rows) != set(eval_pids):
+        raise ValueError("H6_aligned と L6 再採点CSVの parent_id 集合が一致しません。")
+
+    m1_long_by_pid = {}
+    with (text_dir / "messages.jsonl").open(encoding="utf-8") as f:
+        for line in f:
+            msg = json.loads(line)
+            if msg["condition"] != "long" or int(msg["turn"]) != 1:
+                continue
+            pid = msg["parent_id"]
+            if pid in m1_long_by_pid:
+                raise ValueError(f"親ID {pid} の long 条件の初回送信が重複しています。")
+            m1_long_by_pid[pid] = {"received_text": msg["received_text"]}
+    for pid in eval_pids:
+        if pid not in m1_long_by_pid:
+            raise ValueError(f"親ID {pid} の long 条件の初回送信がありません。")
+    return text_rows, [m1_long_by_pid[pid] for pid in eval_pids]
+
+
 def cmd_aligned_from_text(args: argparse.Namespace) -> int:
     """Build L6_aligned by pairing H6_aligned latent scores with saved L6 text results + aligned mixed runs."""
-    import csv as _csv
     from scripts import paired_analysis as _pa
 
     set_offline_env()
@@ -1362,19 +1393,7 @@ def cmd_aligned_from_text(args: argparse.Namespace) -> int:
 
     # Resolve messages.jsonl directory and explicit or default v2-rescored CSV BEFORE GPU/model load.
     rescored_csv = resolve_rescored_csv_path(text_dir, getattr(args, "rescored_csv", None))
-    with rescored_csv.open(encoding="utf-8-sig", newline="") as f:
-        text_rows = {r["parent_id"]: r for r in _csv.DictReader(f)}
-    if set(text_rows) != set(eval_pids):
-        raise ValueError("H6_aligned と L6 再採点CSVの parent_id 集合が一致しません。")
-
-    # Load saved long m1 received texts for mixed_reply_latent reuse.
-    msgs = [json.loads(line) for line in (text_dir / "messages.jsonl").read_text(encoding="utf-8").splitlines()]
-    m1_long_by_pid = {
-        m["parent_id"]: {"received_text": m["received_text"]}
-        for m in msgs
-        if m["condition"] == "long" and int(m["turn"]) == 1
-    }
-    m1_long_list = [m1_long_by_pid[pid] for pid in eval_pids]
+    text_rows, m1_long_list = _load_aligned_text_inputs(text_dir, rescored_csv, eval_pids)
 
     model_key = cfg_data["model_key"]
     use_chat = bool(cfg_data["use_chat"])

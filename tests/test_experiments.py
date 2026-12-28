@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from experiments.extensions import build_tracker_state, fix_wave3_g4_g5, g4_harness, g6_materials, run_g2_g5_exploratory
 
@@ -337,6 +338,51 @@ class G4Tests(unittest.TestCase):
 
         after_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in saved_audits if p.is_file()}
         self.assertEqual(before_hashes, after_hashes)
+
+    def test_g4_archived_replay_requires_original_g2_question_layout(self):
+        runner = fix_wave3_g4_g5
+        rows = []
+        for wi in range(128):
+            stratum = f"{wi % 8:03b}"
+            for j in range(6):
+                rows.append({
+                    "world_id": f"W{wi:03d}",
+                    "question_id": f"W{wi:03d}_Q{j}",
+                    "stratum": stratum,
+                    "yes_button": (wi + j) % 2,
+                    "recorded_at": "2026-12-27T00:00:00+00:00",
+                })
+        layout = [[r["world_id"], r["question_id"], r["stratum"], r["yes_button"]] for r in rows]
+        synth_sha = hashlib.sha256(json.dumps(layout, separators=(",", ":")).encode("utf-8")).hexdigest()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            g4_dir = root / "g4"
+            g4_dir.mkdir()
+            trials_path = root / "g2_trials.jsonl"
+            with patch.object(runner, "EXP_DATA_DIR", root / "exp"), \
+                    patch.object(runner, "G2_OUT", root), \
+                    patch.object(runner, "G4_OUT", g4_dir), \
+                    patch.object(runner, "_ARCHIVED_G2_LAYOUT_SHA256", synth_sha):
+                # Different timestamp and JSON formatting must not affect replay.
+                varied = [dict(r, recorded_at="2026-12-28T00:00:00+00:00") for r in rows]
+                topo = runner._replay_g4_v3_eval_topology(varied)
+                self.assertEqual(len(topo["ev_wids"]), 128)
+                self.assertEqual(len(topo["eval_specs"]), 32 * 24)
+                reordered = rows.copy()
+                reordered[1], reordered[2] = reordered[2], reordered[1]
+                changed = rows.copy()
+                changed[0] = dict(rows[0], yes_button=1 - rows[0]["yes_button"])
+                missing_key = rows.copy()
+                bad_row = dict(rows[0])
+                del bad_row["yes_button"]
+                missing_key[0] = bad_row
+                for case, data in (("reordered", reordered), ("changed", changed), ("missing_key", missing_key)):
+                    with self.subTest(case=case):
+                        trials_path.write_text("\n".join(map(json.dumps, data)), encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "G2 question layout"):
+                            runner.audit_g4_v3_cpu(g4_dir)
+                        self.assertFalse((g4_dir / "change_question_polarity_audit.json").exists())
+                        self.assertFalse((g4_dir / "environment_independence_audit.json").exists())
 
     def test_pure_polarity_helper_and_disjoint_env_partition(self):
         q_n_sim = {"area": "北", "question": "橋1つの閉鎖で2経路を同時に止められるか", "buttons": ["いいえ", "はい"]}

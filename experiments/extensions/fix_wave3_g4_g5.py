@@ -13,6 +13,7 @@ Fixes applied:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -675,7 +676,12 @@ def partition_disjoint_environment_worlds(
     return assignments
 
 
-def _replay_g4_v3_eval_topology() -> dict[str, Any]:
+# Only the archived G2 question layout supports reconstruction by row offset.
+# Trial timestamps, predictions and JSON formatting are irrelevant to this layout.
+_ARCHIVED_G2_LAYOUT_SHA256 = "bbad1832f03ac54a56f14947c72c40bd214509111ed18219fe30f3324aac91d9"
+
+
+def _replay_g4_v3_eval_topology(g2_trials: list[dict[str, Any]]) -> dict[str, Any]:
     """Deterministically replay the G4 v3 RNG split on CPU to map every intervention to its worlds/questions."""
     exp_eval_dir = EXP_DATA_DIR / "exp_eval"
     if (exp_eval_dir / "sender_A.jsonl").is_file():
@@ -687,7 +693,15 @@ def _replay_g4_v3_eval_topology() -> dict[str, Any]:
         ev_wids, _, ev_k_w, ev_q_w, ev_ans = _index_split(ev_a, ev_b, ev_k)
         ev_qs = _flat_q_list(ev_wids, ev_q_w, ev_ans)
     else:
-        g2_trials = _read_jsonl(G2_OUT / "g2_trials.jsonl")
+        try:
+            layout = [[r["world_id"], r["question_id"], r["stratum"], r["yes_button"]] for r in g2_trials]
+        except KeyError as exc:
+            raise ValueError(
+                "G2 question layout differs from the archived G4 v3 run. Supply exp_eval for this run."
+            ) from exc
+        payload = json.dumps(layout, separators=(",", ":")).encode("utf-8")
+        if hashlib.sha256(payload).hexdigest() != _ARCHIVED_G2_LAYOUT_SHA256:
+            raise ValueError("G2 question layout differs from the archived G4 v3 run. Supply exp_eval for this run.")
         areas = ("北", "中央", "南")
         questions = (
             "橋1つの閉鎖で2経路を同時に止められるか",
@@ -793,12 +807,12 @@ def audit_g4_v3_cpu(
     except ValueError:
         source_g4_dir = resolved_target.as_posix()
 
-    topo = _replay_g4_v3_eval_topology()
+    g2_trials = _read_jsonl(G2_OUT / "g2_trials.jsonl")
+    topo = _replay_g4_v3_eval_topology(g2_trials)
     ev_wids = topo["ev_wids"]
     ev_qs = topo["ev_qs"]
     eval_specs = topo["eval_specs"]
 
-    g2_trials = _read_jsonl(G2_OUT / "g2_trials.jsonl")
     g2_by_wq = {(r["world_id"], r["question_id"]): r for r in g2_trials}
     gt_v3 = _read_jsonl(target_dir / "ground_truth_eval.jsonl")
     gt_map: dict[tuple[str, str], dict[str, Any]] = {}
