@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from experiments.extensions import build_tracker_state, fix_wave3_g4_g5, g4_harness, g6_materials, run_g2_g5_exploratory
 
@@ -337,6 +338,30 @@ class G4Tests(unittest.TestCase):
 
         after_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in saved_audits if p.is_file()}
         self.assertEqual(before_hashes, after_hashes)
+
+    def test_g4_archived_replay_requires_original_g2_question_layout(self):
+        runner = fix_wave3_g4_g5
+        trials = ROOT / "results/G2/exploratory/g2_trials.jsonl"
+        rows = [json.loads(line) for line in trials.read_text(encoding="utf-8").splitlines()]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with patch.object(runner, "EXP_DATA_DIR", root), patch.object(runner, "G2_OUT", root):
+                # A different timestamp and JSON formatting must not affect the replay.
+                rows[0]["recorded_at"] = "2026-12-28T00:00:00+00:00"
+                (root / trials.name).write_text("\n".join(map(json.dumps, rows)), encoding="utf-8")
+                audit = runner.audit_g4_v3_cpu(write_outputs=False)["polarity_audit"]
+                self.assertEqual(audit["summary_flags"]["pure_polarity_inversion_count"], 10)
+                reordered = rows.copy()
+                reordered[1], reordered[2] = reordered[2], reordered[1]
+                changed = rows.copy()
+                changed[0] = dict(rows[0], yes_button=1 - rows[0]["yes_button"])
+                for case, data in (("reordered", reordered), ("changed", changed)):
+                    with self.subTest(case=case):
+                        (root / trials.name).write_text("\n".join(map(json.dumps, data)), encoding="utf-8")
+                        with self.assertRaisesRegex(ValueError, "G2 question layout"):
+                            runner.audit_g4_v3_cpu(root)
+                        self.assertFalse((root / "change_question_polarity_audit.json").exists())
+                        self.assertFalse((root / "environment_independence_audit.json").exists())
 
     def test_pure_polarity_helper_and_disjoint_env_partition(self):
         q_n_sim = {"area": "北", "question": "橋1つの閉鎖で2経路を同時に止められるか", "buttons": ["いいえ", "はい"]}

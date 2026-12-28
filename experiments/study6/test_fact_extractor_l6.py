@@ -573,6 +573,44 @@ class FactExtractorL6Tests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 run_l6.verify_h6_source_for_l6(td)
 
+    def test_aligned_text_inputs_require_one_row_and_first_message_per_parent(self) -> None:
+        import json
+        from pathlib import Path
+        import tempfile
+
+        from experiments.study6.run_l6 import _load_aligned_text_inputs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            text_dir = Path(tmp)
+            csv_path = text_dir / "L6_rescored_v2.csv"
+            parents = ["p1", "p2"]
+
+            def load(csv_ids, message_ids):
+                csv_path.write_text("parent_id\n" + "\n".join(csv_ids) + "\n", encoding="utf-8-sig")
+                messages = [
+                    {"parent_id": pid, "condition": "long", "turn": 1, "received_text": pid}
+                    for pid in message_ids
+                ]
+                messages.extend([
+                    {"parent_id": "p2", "condition": "long", "turn": 2, "received_text": "reply"},
+                    {"parent_id": "p2", "condition": "short", "turn": 1, "received_text": "short"},
+                ])
+                (text_dir / "messages.jsonl").write_text(
+                    "\n".join(json.dumps(m) for m in messages), encoding="utf-8"
+                )
+                return _load_aligned_text_inputs(text_dir, csv_path, parents)
+
+            _, m1 = load(parents, ["p2", "p1"])
+            self.assertEqual([msg["received_text"] for msg in m1], parents)
+            with self.assertRaisesRegex(ValueError, "CSV.*p1.*重複"):
+                load(parents + ["p1"], parents)
+            with self.assertRaisesRegex(ValueError, "CSV.*一致しません"):
+                load(["p1"], parents)
+            with self.assertRaisesRegex(ValueError, "p1.*初回送信.*重複"):
+                load(parents, parents + ["p1"])
+            with self.assertRaisesRegex(ValueError, "p2.*初回送信.*ありません"):
+                load(parents, ["p1"])
+
     def test_aligned_from_text_selects_explicit_rescored_csv(self) -> None:
         import contextlib
         import csv
