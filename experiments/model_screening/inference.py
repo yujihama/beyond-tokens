@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
+import sys
 import time
 
 from experiments.common.models import load_causal_lm, load_tokenizer
@@ -17,13 +18,21 @@ def verify_files(root: Path, expected: dict[str, str]) -> None:
     # No adapter, separate template or additional tokenizer entries may override the pinned files.
     overrides = ("adapter_config.json", "chat_template.jinja", "chat_templates",
                  "chat_template.json", "added_tokens.json", "special_tokens_map.json")
-    extras = {f.name for f in root.glob("*.safetensors")} - expected.keys()
-    if extras or any((root / name).exists() for name in overrides):
+    conditional = ("model.safetensors.index.json", "pytorch_model.bin.index.json", "adapter_model.bin")
+    bad_shards = [f for f in root.rglob("*.safetensors")
+                  if f.parent != root or f.name not in expected]
+    bad_bins = list(root.rglob("*.bin"))
+    if (bad_shards or bad_bins
+            or any((root / name).exists() for name in overrides)
+            or any((root / name).exists() and name not in expected for name in conditional)):
         raise ValueError(f"Unexpected local model overrides in {root}")
     for name, digest in expected.items():
-        with (root / name).open("rb") as stream:
+        path = root / name
+        if not path.is_file():
+            raise ValueError(f"Missing pinned model file: {path}")
+        with path.open("rb") as stream:
             if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                raise ValueError(f"Model file does not match the pinned snapshot: {root / name}")
+                raise ValueError(f"Model file does not match the pinned snapshot: {path}")
 
 
 def encode(tok, case: Case) -> list[int]:
@@ -50,6 +59,8 @@ def score(model, tok, cases: list[Case], batch_size: int) -> list[dict]:
     if batch_size < 1:
         raise ValueError("batch_size must be positive")
     pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    if type(pad) is not int:
+        raise ValueError(f"Expected integer pad_token_id or eos_token_id, got {pad!r}")
     head = model.get_output_embeddings()
     if head.bias is not None:
         raise ValueError("Only bias-free Qwen output heads are supported")
@@ -84,6 +95,8 @@ def score(model, tok, cases: list[Case], batch_size: int) -> list[dict]:
 
 
 def run_model(name: str, root: Path, cases: list[Case], batch_size: int):
+    import numpy
+    import safetensors
     import torch
     import transformers
 
@@ -91,8 +104,15 @@ def run_model(name: str, root: Path, cases: list[Case], batch_size: int):
     verify_files(root, spec["sha256"])
     torch.cuda.reset_peak_memory_stats()
     tok = load_tokenizer(root)
+    if not isinstance(tok.chat_template, str) or not tok.chat_template:
+        raise ValueError(f"Expected non-empty string chat_template for {name}")
+    template_sha256 = hashlib.sha256(tok.chat_template.encode()).hexdigest()
+    choices = {k: button_ids(tok, k) for k in BUTTONS}
+    pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
     model, _, meta = load_causal_lm(root, device="cuda", dtype="bfloat16")
-    if next(model.parameters()).dtype != torch.bfloat16:
+    head = model.get_output_embeddings()
+    if (any(p.dtype != torch.bfloat16 for p in model.parameters())
+            or head.weight.dtype != torch.bfloat16):
         raise ValueError("Expected BF16 weights")
     torch.cuda.synchronize()
     start = time.perf_counter()
@@ -106,7 +126,9 @@ def run_model(name: str, root: Path, cases: list[Case], batch_size: int):
     record = dict(
         repo=spec["repo"], revision=spec["revision"],
         model_artifact_sha256=meta["model_artifact_sha256"],
-        template_sha256=hashlib.sha256(tok.chat_template.encode()).hexdigest(),
+        template_sha256=template_sha256,
+        button_ids=choices, pad_token_id=pad,
+        python=sys.version, numpy=numpy.__version__, safetensors=safetensors.__version__,
         torch=torch.__version__, transformers=transformers.__version__,
         device=torch.cuda.get_device_name(0), dtype=meta["dtype"], batch_size=batch_size,
         total_vram_bytes=total, peak_reserved_bytes=peak, scoring_seconds=elapsed,

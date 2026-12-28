@@ -19,10 +19,16 @@ def check_capacity(names, total_bytes: int) -> None:
                                "Omit the optional model or use a larger GPU.")
 
 
+def _non_empty_path(value: str) -> Path:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("Path argument must not be empty")
+    return Path(value)
+
+
 def run(paths, out_dir: Path, batch_size: int, cases, summary):
     import torch
 
-    if out_dir.exists():
+    if out_dir.exists() or out_dir.is_symlink():
         raise FileExistsError(out_dir)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("A BF16-capable CUDA device is required for model screening")
@@ -48,7 +54,7 @@ def run(paths, out_dir: Path, batch_size: int, cases, summary):
         (stage / "summary.json").write_text(
             json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n", encoding="utf-8"
         )
-        if out_dir.exists():
+        if out_dir.exists() or out_dir.is_symlink():
             raise FileExistsError(out_dir)
         stage.rename(out_dir)
     return report
@@ -57,11 +63,11 @@ def run(paths, out_dir: Path, batch_size: int, cases, summary):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="Generate only the development cases")
-    parser.add_argument("--baseline", type=Path, help=MODELS["baseline"]["repo"])
-    parser.add_argument("--qwen4b", type=Path, help=MODELS["4b"]["repo"])
-    parser.add_argument("--qwen8b", type=Path, help=MODELS["8b"]["repo"] + " (optional)")
+    parser.add_argument("--baseline", type=_non_empty_path, help=MODELS["baseline"]["repo"])
+    parser.add_argument("--qwen4b", type=_non_empty_path, help=MODELS["4b"]["repo"])
+    parser.add_argument("--qwen8b", type=_non_empty_path, help=MODELS["8b"]["repo"] + " (optional)")
     parser.add_argument("--batch-size", type=int, default=4)
-    parser.add_argument("--out-dir", type=Path)
+    parser.add_argument("--out-dir", type=_non_empty_path)
     args = parser.parse_args(argv)
     if args.check and any((args.out_dir, args.baseline, args.qwen4b, args.qwen8b)):
         parser.error("--check does not load models or write scores")

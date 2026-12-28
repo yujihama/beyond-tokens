@@ -33,7 +33,7 @@ python -m unittest discover -s tests -p test_model_screening.py
 
 ## GPUで比較する
 
-Python 3.12、NumPy、CUDA対応のPyTorch、Transformers 4.57.1、safetensorsを想定します。[モデル一覧](models.json)の各 `revision` に対応する公式スナップショットを非量子化のまま手元に用意します。モデル本体は同梱されず、実行時に外部から取得されることもありません。ローカルの保存先を指定し、実行ごとに未使用の出力先を選びます。
+実測環境は Python 3.13.12、NumPy 2.5.5、PyTorch 2.11.0+cu128（CUDA 12.8）、Transformers 5.27.1、safetensors 0.8.0、accelerate 1.16.0、huggingface_hub 2.8.0、regex 2026.5.9、NVIDIA GeForce RTX 5060 Ti（16,311 MiB、17,102,864,384 bytes、compute capability 12.0）です。Windows のアプリケーション制御ポリシーで `regex==2026.12.31` の `_regex` がブロックされたため、システム環境に導入済みの `regex==2026.5.9` を固定しました。[モデル一覧](models.json)の各 `revision` に対応する公式スナップショットを非量子化のまま手元に用意します。公式スナップショットには `models.json` の照合対象に加え、`generation_config.json`、`merges.txt`、`vocab.json` などの配布ファイルが含まれます。モデル本体は同梱されず、実行時に外部から取得されることもありません。ローカルの保存先を指定し、実行ごとに未使用の出力先を選びます。
 
 ```sh
 python -m experiments.model_screening --baseline models/Qwen2.5-1.5B-Instruct --qwen4b models/Qwen3-4B-Instruct-2507 --batch-size 4 --out-dir runs/receiver-dev-4b
@@ -46,8 +46,19 @@ python -m experiments.model_screening --baseline models/Qwen2.5-1.5B-Instruct --
 ```
 
 - 重みだけでGPU容量の85%を超える候補がある場合は、最初のモデルの推論前に処理が停止します。実測したPyTorchの最大予約量が85%を超えた場合は、バッチサイズを半分にして全条件を再測定してください。
-- 設定、トークナイザー、重みと分割索引のSHA-256がモデルごとに照合されます。照合元は指定版の配布ファイルとHugging Faceが公開する重みのLFSメタデータです。別のチャットテンプレートやアダプターを追加したディレクトリは使いません。
-- 全モデルの処理が終わると、各問のロジット、予測、正解、入力長がモデル別のJSONLに保存されます。`summary.json` に問題のハッシュ、モデルの版、GPU、最大予約量、採点時間、集計結果が記録されます。途中で失敗した場合は既存の結果を維持し、部分的な集計は公開されません。
+- 設定、トークナイザー、重みと分割索引のSHA-256がモデルごとに照合されます。照合元は指定版の配布ファイルとHugging Faceが公開する重みのLFSメタデータです。別のチャットテンプレートやアダプターを追加したディレクトリ、未登録の `model.safetensors.index.json`、`*.bin`、サブディレクトリ内の `*.safetensors`、必須ファイル欠損は拒否されます。
+- 推論開始前に、チャットテンプレートが非空文字列であること、および全パラメーターと出力層重みがBF16であることが確認されます。
+- 全モデルの処理が終わると、各問のロジット、予測、正解、入力長がモデル別のJSONLに保存されます。`summary.json` に問題のハッシュ、モデルの版、テンプレートのハッシュ、`button_ids`、`pad_token_id`、主要ライブラリの版、GPU、最大予約量、採点時間、集計結果が記録されます。途中で失敗した場合は、既存の結果は維持され、部分的な集計は公開されません。
+
+## 分解診断を実行する
+
+再試験候補が残らない場合は、同じ開発用128親事例だけを使って失敗箇所を分解します。既存の評価用ファイルは読み込まれず、公式判定は変更されません。
+
+```sh
+python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B-Instruct --qwen4b models/Qwen3-4B-Instruct-2507 --batch-size 4 --out results/model_screening/diagnostics_v1.json
+```
+
+全語彙でのボタン確率質量、⑤の単一経路探索・共有橋判定・区画分離・アラビア数字表記・選択肢入替、⑥の1段参照・集合所属分離・選択肢入替・短い greedy 生成（最大16新規トークン）が1つのJSONに保存されます。
 
 ## 再試験の候補を判断する
 
@@ -62,3 +73,7 @@ python -m experiments.model_screening --baseline models/Qwen2.5-1.5B-Instruct --
 - 事実を明示した場合だけ解けたら、⑤の経路照合と⑥の表の参照を個別に検査します。
 - 事実を明示しても解けなければ、選択肢の順序、指示文、採点位置、集合への所属判定を確認します。
 - 候補が残った課題では、モデルとテンプレートを固定し、G0の置換検査とG1の通信検査を再実施します。⑤・⑥の本試験では、モデルに合わせて層と変換器を設定し、自然文の実トークン数、事実の再現率、最終正答率を分けて記録します。今回の選定結果だけで内部通信の効果は判断できません。
+
+## 実測結果の要約
+
+2026-12-29 の開発群（[summary.json](../../results/model_screening/receiver_dev_v1/summary.json)）では、`Qwen3-8B` は 16 GiB VRAM の 85% 上限により推論前に拒否されました。`Qwen2.5-1.5B-Instruct` と `Qwen3-4B-Instruct-2507` を比較した結果、⑤・⑥ともに `candidate_for_retest` は `null` でした。`batch_size=4` と `1` の比較および `float32` 検証では、右パディングのマスクに誤差は見られず、少数の予測反転は BF16 の丸め差に由来すると確認されました。正答率・信頼区間・分解診断の詳細は [PR #2 実測・診断記録](../../records/model_screening_pr2.md) を参照してください。

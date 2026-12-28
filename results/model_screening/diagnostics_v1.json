@@ -1,0 +1,2108 @@
+{
+  "protocol": "receiver_dev_v1_diagnostics",
+  "gate_verdict_allowed": false,
+  "seeds": {
+    "H5": 2026122905,
+    "H6": 2026122906
+  },
+  "parents_per_study": 128,
+  "cases_sha256": "2d8ccccb1783b4572e5c89b3bae6aeadedc050d33a95363ac6fff3424d9ae8bb",
+  "arm_sha256": {
+    "h5_explicit_isolated": "32c1d1897be76078e39c62732475479f4db166b84d4713ebfedda1cf229e605a",
+    "h5_explicit_swapped": "56d0b054369dae134a4ecf551e18108aae9f3a74f87e030a8e63a4a6f84136fc",
+    "h5_full_swapped": "72821c4bdf8b1776013118317e2525aab61d74ff319c1aa73315a0b441a9405d",
+    "h5_explicit_arabic": "85dfe1c795d38b94ea028ba6ce9a556fc4ad5733c2fe3a18ada78ffd9019855a",
+    "h5_single_route_presence": "d7af4cd4e69ab1ea6cca26c26dd06967e76fb19c1c92e611b72a0751c7857d2b",
+    "h5_single_bridge_shared": "f4e1bab171b84dba2f9409dbe4c5d110c215da3d0e672fd5a4e9a315ace001bd",
+    "h6_explicit_swapped": "abdd52cee7007fb7d908a387a8e78abefa45bfeb495343c6595ffa09f2b316e4",
+    "h6_full_swapped": "f33f60ca4901e5923f8deab2c2e82df610c82e4ede4d9408738e437616ff5d01",
+    "h6_explicit_isolated_membership": "36e4497b01d763e132767328c52476a58bf3499918949783e8e3b783c539328e",
+    "h6_explicit_isolated_membership_swapped": "45f75538992a0582215a34a3d3a2aecf46027dd2b730030bd7ad64571dbf9991",
+    "h6_one_hop_b_lookup": "66600aedcfa650564dbff60cbbc5e5d4818698ab0ce12fc7c5228962cf739b4a",
+    "h6_one_hop_a_lookup": "da5541334c6e03ce1dde63f5ee912d11c2e008842cb237464d895601514315c1",
+    "h6_mid_bridge_plus_f_membership": "9fea43d0c2d39c544bfe345cbae133d986814a53986f5b5ec10fe4b67575bd50"
+  },
+  "python": "3.13.12 (tags/v3.13.12:1cbe481, Feb  3 2026, 18:22:25) [MSC v.1944 64 bit (AMD64)]",
+  "torch": "2.11.0+cu128",
+  "transformers": "5.27.1",
+  "safetensors": "0.8.0",
+  "numpy": "2.5.5",
+  "batch_size": 4,
+  "models": {
+    "baseline": {
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "model_artifact_sha256": "4f8652adc59a00e0ff7ed439b7059a87d0f91eaa69695aa812dd3721dbf57c2c",
+      "template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+      "button_ids": {
+        "H5": [
+          15,
+          16
+        ],
+        "H6": [
+          32,
+          33
+        ]
+      },
+      "pad_token_id": 151643,
+      "calibration": {
+        "orig_h5_full": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 0.5,
+          "no_acc": 0.5,
+          "yes_correct_count": 64,
+          "no_correct_count": 64,
+          "btn0_or_A_rate": 0.0,
+          "picked_yes_rate": 0.5,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.70855524390936,
+            22.370797127485275
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9977381681092083,
+            "median_valid_button_prob_mass": 0.9979811310768127,
+            "min_valid_button_prob_mass": 0.9928383827209473,
+            "max_valid_button_prob_mass": 0.9994143843650818,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 256
+              }
+            ]
+          }
+        },
+        "orig_h5_explicit": {
+          "prompts": 256,
+          "accuracy": 0.60546875,
+          "yes_acc": 0.703125,
+          "no_acc": 0.5078125,
+          "yes_correct_count": 90,
+          "no_correct_count": 65,
+          "btn0_or_A_rate": 0.10546875,
+          "picked_yes_rate": 0.59765625,
+          "parent_correct_patterns": {
+            "(False, True)": 101,
+            "(True, True)": 27
+          },
+          "mean_logits": [
+            21.38423690199852,
+            23.884093329310417
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9991999422200024,
+            "median_valid_button_prob_mass": 0.9995127320289612,
+            "min_valid_button_prob_mass": 0.997417688369751,
+            "max_valid_button_prob_mass": 0.9998411536216736,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 229
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 27
+              }
+            ]
+          }
+        },
+        "orig_h6_full": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.245023474097252,
+            19.467151939868927
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9924393363762647,
+            "median_valid_button_prob_mass": 0.9945714175701141,
+            "min_valid_button_prob_mass": 0.9770919680595398,
+            "max_valid_button_prob_mass": 0.9982469081878662,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              }
+            ]
+          }
+        },
+        "orig_h6_explicit": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.454971976578236,
+            19.437398552894592
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9922177619300783,
+            "median_valid_button_prob_mass": 0.9945507645606995,
+            "min_valid_button_prob_mass": 0.9642133116722107,
+            "max_valid_button_prob_mass": 0.9986549615859985,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              }
+            ]
+          }
+        }
+      },
+      "arms": {
+        "h5_explicit_isolated": {
+          "prompts": 256,
+          "accuracy": 0.75,
+          "yes_acc": 0.5,
+          "no_acc": 1.0,
+          "yes_correct_count": 64,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.25,
+          "picked_yes_rate": 0.25,
+          "parent_correct_patterns": {
+            "(False, True)": 64,
+            "(True, True)": 64
+          },
+          "mean_logits": [
+            22.205869264900684,
+            23.967209860682487
+          ]
+        },
+        "h5_explicit_swapped": {
+          "prompts": 256,
+          "accuracy": 0.6015625,
+          "yes_acc": 0.6484375,
+          "no_acc": 0.5546875,
+          "yes_correct_count": 83,
+          "no_correct_count": 71,
+          "btn0_or_A_rate": 0.1015625,
+          "picked_yes_rate": 0.546875,
+          "parent_correct_patterns": {
+            "(False, True)": 102,
+            "(True, True)": 26
+          },
+          "mean_logits": [
+            21.450347267091274,
+            23.86530862748623
+          ]
+        },
+        "h5_full_swapped": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 0.5,
+          "no_acc": 0.5,
+          "yes_correct_count": 64,
+          "no_correct_count": 64,
+          "btn0_or_A_rate": 0.0,
+          "picked_yes_rate": 0.5,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.755304895341396,
+            22.356534637510777
+          ]
+        },
+        "h5_explicit_arabic": {
+          "prompts": 256,
+          "accuracy": 0.75,
+          "yes_acc": 0.5,
+          "no_acc": 1.0,
+          "yes_correct_count": 64,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.25,
+          "picked_yes_rate": 0.25,
+          "parent_correct_patterns": {
+            "(False, True)": 64,
+            "(True, True)": 64
+          },
+          "mean_logits": [
+            22.145155519247055,
+            23.996291495859623
+          ]
+        },
+        "h5_single_route_presence": {
+          "prompts": 256,
+          "accuracy": 0.5703125,
+          "yes_acc": 0.7109375,
+          "no_acc": 0.4296875,
+          "yes_correct_count": 91,
+          "no_correct_count": 55,
+          "btn0_or_A_rate": 0.1484375,
+          "picked_yes_rate": 0.640625,
+          "parent_correct_patterns": {
+            "(False, False)": 4,
+            "(False, True)": 102,
+            "(True, True)": 22
+          },
+          "mean_logits": [
+            20.795455545186996,
+            22.698607116937637
+          ]
+        },
+        "h5_single_bridge_shared": {
+          "prompts": 256,
+          "accuracy": 0.54296875,
+          "yes_acc": 0.6328125,
+          "no_acc": 0.453125,
+          "yes_correct_count": 81,
+          "no_correct_count": 58,
+          "btn0_or_A_rate": 0.09765625,
+          "picked_yes_rate": 0.58984375,
+          "parent_correct_patterns": {
+            "(False, False)": 5,
+            "(False, True)": 107,
+            "(True, True)": 16
+          },
+          "mean_logits": [
+            21.139679208397865,
+            22.702579855918884
+          ]
+        },
+        "h6_explicit_swapped": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.4708691239357,
+            19.441473953425884
+          ]
+        },
+        "h6_full_swapped": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.24247031658888,
+            19.472587324678898
+          ]
+        },
+        "h6_explicit_isolated_membership": {
+          "prompts": 256,
+          "accuracy": 0.87890625,
+          "yes_acc": 0.84375,
+          "no_acc": 0.9140625,
+          "yes_correct_count": 108,
+          "no_correct_count": 117,
+          "btn0_or_A_rate": 0.45703125,
+          "picked_yes_rate": 0.46484375,
+          "parent_correct_patterns": {
+            "(False, False)": 1,
+            "(False, True)": 29,
+            "(True, True)": 98
+          },
+          "mean_logits": [
+            20.448548458516598,
+            20.64038970321417
+          ]
+        },
+        "h6_explicit_isolated_membership_swapped": {
+          "prompts": 256,
+          "accuracy": 0.91796875,
+          "yes_acc": 0.875,
+          "no_acc": 0.9609375,
+          "yes_correct_count": 112,
+          "no_correct_count": 123,
+          "btn0_or_A_rate": 0.45703125,
+          "picked_yes_rate": 0.45703125,
+          "parent_correct_patterns": {
+            "(False, True)": 21,
+            "(True, True)": 107
+          },
+          "mean_logits": [
+            20.387610897421837,
+            20.642926387488842
+          ]
+        },
+        "h6_one_hop_b_lookup": {
+          "prompts": 256,
+          "accuracy": 0.5390625,
+          "yes_acc": 0.5859375,
+          "no_acc": 0.4921875,
+          "yes_correct_count": 75,
+          "no_correct_count": 63,
+          "btn0_or_A_rate": 0.7890625,
+          "picked_yes_rate": 0.546875,
+          "parent_correct_patterns": {
+            "(False, False)": 14,
+            "(False, True)": 90,
+            "(True, True)": 24
+          },
+          "mean_logits": [
+            21.471790432929993,
+            20.306151133030653
+          ]
+        },
+        "h6_one_hop_a_lookup": {
+          "prompts": 256,
+          "accuracy": 0.51953125,
+          "yes_acc": 0.5234375,
+          "no_acc": 0.515625,
+          "yes_correct_count": 67,
+          "no_correct_count": 66,
+          "btn0_or_A_rate": 0.80859375,
+          "picked_yes_rate": 0.50390625,
+          "parent_correct_patterns": {
+            "(False, False)": 16,
+            "(False, True)": 91,
+            "(True, True)": 21
+          },
+          "mean_logits": [
+            20.970426499843597,
+            19.803410917520523
+          ]
+        },
+        "h6_mid_bridge_plus_f_membership": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.756226792931557,
+            19.50547879934311
+          ]
+        }
+      },
+      "greedy": {
+        "orig_h6_explicit": {
+          "sample_size": 16,
+          "max_new_tokens": 16,
+          "parsed_ab_count": 16,
+          "agree_with_logit_count": 16,
+          "parsed_correct_count": 8,
+          "samples": [
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q0",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.71855926513672,
+                20.86892318725586
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q1",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.56421661376953,
+                20.458105087280273
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.77435874938965,
+                18.785995483398438
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.38439178466797,
+                17.583154678344727
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.601076126098633,
+                20.536535263061523
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.75518798828125,
+                21.251827239990234
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.578414916992188,
+                18.4141845703125
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.615346908569336,
+                17.743160247802734
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.7166805267334,
+                18.474010467529297
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.34066390991211,
+                17.805255889892578
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.667999267578125,
+                20.887062072753906
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.123043060302734,
+                20.2866153717041
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.191957473754883,
+                18.324020385742188
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.413116455078125,
+                17.92074203491211
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.179920196533203,
+                17.069087982177734
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.12097930908203,
+                18.027507781982422
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            }
+          ]
+        },
+        "h6_explicit_isolated_membership": {
+          "sample_size": 16,
+          "max_new_tokens": 16,
+          "parsed_ab_count": 16,
+          "agree_with_logit_count": 16,
+          "parsed_correct_count": 13,
+          "samples": [
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q0",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "A",
+              "logit_ab": [
+                22.31080436706543,
+                20.376739501953125
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q1",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "A",
+              "logit_ab": [
+                22.378986358642578,
+                20.873016357421875
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.11113929748535,
+                21.017087936401367
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.175357818603516,
+                20.337615966796875
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.446025848388672,
+                21.147613525390625
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.43082618713379,
+                20.78887939453125
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.793983459472656,
+                20.640655517578125
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                20.461217880249023,
+                19.644763946533203
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.239667892456055,
+                21.07854461669922
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                20.96532440185547,
+                19.95842170715332
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.637142181396484,
+                21.595455169677734
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "A",
+              "logit_ab": [
+                21.181699752807617,
+                20.693723678588867
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.87626838684082,
+                20.03533172607422
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                20.633956909179688,
+                19.6263427734375
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                20.75896453857422,
+                20.617599487304688
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                20.559722900390625,
+                20.1861572265625
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            }
+          ]
+        }
+      },
+      "total_vram_bytes": 17102864384,
+      "peak_reserved_bytes": 3638558720,
+      "elapsed_seconds": 119.68755319993943
+    },
+    "4b": {
+      "repo": "Qwen/Qwen3-4B-Instruct-2507",
+      "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+      "model_artifact_sha256": "79a02fa4b04bd8bcf48599c8339b6e55620e2bc6cb892bd427ee18c64c2e232e",
+      "template_sha256": "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326",
+      "button_ids": {
+        "H5": [
+          15,
+          16
+        ],
+        "H6": [
+          32,
+          33
+        ]
+      },
+      "pad_token_id": 151643,
+      "calibration": {
+        "orig_h5_full": {
+          "prompts": 256,
+          "accuracy": 0.546875,
+          "yes_acc": 0.4921875,
+          "no_acc": 0.6015625,
+          "yes_correct_count": 63,
+          "no_correct_count": 77,
+          "btn0_or_A_rate": 0.09375,
+          "picked_yes_rate": 0.4453125,
+          "parent_correct_patterns": {
+            "(False, False)": 1,
+            "(False, True)": 114,
+            "(True, True)": 13
+          },
+          "mean_logits": [
+            36.542001500725746,
+            40.959464356303215
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9999930444173515,
+            "median_valid_button_prob_mass": 0.9999991655349731,
+            "min_valid_button_prob_mass": 0.9997199773788452,
+            "max_valid_button_prob_mass": 1.0000001192092896,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 232
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 24
+              }
+            ]
+          }
+        },
+        "orig_h5_explicit": {
+          "prompts": 256,
+          "accuracy": 0.7578125,
+          "yes_acc": 0.515625,
+          "no_acc": 1.0,
+          "yes_correct_count": 66,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.2578125,
+          "picked_yes_rate": 0.2578125,
+          "parent_correct_patterns": {
+            "(False, True)": 62,
+            "(True, True)": 66
+          },
+          "mean_logits": [
+            36.584092281758785,
+            41.8449627533555
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.999999952269718,
+            "median_valid_button_prob_mass": 1.0,
+            "min_valid_button_prob_mass": 0.9999991655349731,
+            "max_valid_button_prob_mass": 1.0,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 189
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 67
+              }
+            ]
+          }
+        },
+        "orig_h6_full": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            24.977101020514965,
+            24.984213151037693
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.8968846907373518,
+            "median_valid_button_prob_mass": 0.9215193092823029,
+            "min_valid_button_prob_mass": 0.5354631543159485,
+            "max_valid_button_prob_mass": 0.9951323866844177,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              }
+            ]
+          }
+        },
+        "orig_h6_explicit": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            26.376687042415142,
+            28.61459670960903
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.8759711652528495,
+            "median_valid_button_prob_mass": 0.923818439245224,
+            "min_valid_button_prob_mass": 0.14759065210819244,
+            "max_valid_button_prob_mass": 0.9984161853790283,
+            "top1_in_valid_buttons_rate": 0.9765625,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 122
+              },
+              {
+                "token_id": 15322,
+                "text": "は",
+                "count": 4
+              },
+              {
+                "token_id": 15600,
+                "text": "�",
+                "count": 2
+              }
+            ]
+          }
+        }
+      },
+      "arms": {
+        "h5_explicit_isolated": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 0.0,
+          "no_acc": 1.0,
+          "yes_correct_count": 0,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 0.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            41.00257999449968,
+            43.226392701268196
+          ]
+        },
+        "h5_explicit_swapped": {
+          "prompts": 256,
+          "accuracy": 0.765625,
+          "yes_acc": 0.53125,
+          "no_acc": 1.0,
+          "yes_correct_count": 68,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.265625,
+          "picked_yes_rate": 0.265625,
+          "parent_correct_patterns": {
+            "(False, True)": 60,
+            "(True, True)": 68
+          },
+          "mean_logits": [
+            36.82882363349199,
+            41.56279914826155
+          ]
+        },
+        "h5_full_swapped": {
+          "prompts": 256,
+          "accuracy": 0.55078125,
+          "yes_acc": 0.4921875,
+          "no_acc": 0.609375,
+          "yes_correct_count": 63,
+          "no_correct_count": 78,
+          "btn0_or_A_rate": 0.10546875,
+          "picked_yes_rate": 0.44140625,
+          "parent_correct_patterns": {
+            "(False, False)": 1,
+            "(False, True)": 113,
+            "(True, True)": 14
+          },
+          "mean_logits": [
+            36.77477219700813,
+            40.836621925234795
+          ]
+        },
+        "h5_explicit_arabic": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 0.0,
+          "no_acc": 1.0,
+          "yes_correct_count": 0,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 0.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            41.21097803115845,
+            43.43560004234314
+          ]
+        },
+        "h5_single_route_presence": {
+          "prompts": 256,
+          "accuracy": 0.90234375,
+          "yes_acc": 0.8046875,
+          "no_acc": 1.0,
+          "yes_correct_count": 103,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.48046875,
+          "picked_yes_rate": 0.40234375,
+          "parent_correct_patterns": {
+            "(False, True)": 25,
+            "(True, True)": 103
+          },
+          "mean_logits": [
+            39.51361221820116,
+            40.57067200541496
+          ]
+        },
+        "h5_single_bridge_shared": {
+          "prompts": 256,
+          "accuracy": 0.7109375,
+          "yes_acc": 1.0,
+          "no_acc": 0.421875,
+          "yes_correct_count": 128,
+          "no_correct_count": 54,
+          "btn0_or_A_rate": 0.453125,
+          "picked_yes_rate": 0.7890625,
+          "parent_correct_patterns": {
+            "(False, True)": 74,
+            "(True, True)": 54
+          },
+          "mean_logits": [
+            39.44434202462435,
+            41.64507430046797
+          ]
+        },
+        "h6_explicit_swapped": {
+          "prompts": 256,
+          "accuracy": 0.50390625,
+          "yes_acc": 1.0,
+          "no_acc": 0.0078125,
+          "yes_correct_count": 128,
+          "no_correct_count": 1,
+          "btn0_or_A_rate": 0.49609375,
+          "picked_yes_rate": 0.99609375,
+          "parent_correct_patterns": {
+            "(False, True)": 127,
+            "(True, True)": 1
+          },
+          "mean_logits": [
+            26.53621307015419,
+            28.403359338641167
+          ]
+        },
+        "h6_full_swapped": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            24.975832171738148,
+            24.93199372291565
+          ]
+        },
+        "h6_explicit_isolated_membership": {
+          "prompts": 256,
+          "accuracy": 0.58984375,
+          "yes_acc": 1.0,
+          "no_acc": 0.1796875,
+          "yes_correct_count": 128,
+          "no_correct_count": 23,
+          "btn0_or_A_rate": 0.45703125,
+          "picked_yes_rate": 0.91015625,
+          "parent_correct_patterns": {
+            "(False, True)": 105,
+            "(True, True)": 23
+          },
+          "mean_logits": [
+            29.642424382269382,
+            31.71943547576666
+          ]
+        },
+        "h6_explicit_isolated_membership_swapped": {
+          "prompts": 256,
+          "accuracy": 0.6015625,
+          "yes_acc": 1.0,
+          "no_acc": 0.203125,
+          "yes_correct_count": 128,
+          "no_correct_count": 26,
+          "btn0_or_A_rate": 0.4453125,
+          "picked_yes_rate": 0.8984375,
+          "parent_correct_patterns": {
+            "(False, True)": 102,
+            "(True, True)": 26
+          },
+          "mean_logits": [
+            29.558598160743713,
+            31.77696943283081
+          ]
+        },
+        "h6_one_hop_b_lookup": {
+          "prompts": 256,
+          "accuracy": 0.953125,
+          "yes_acc": 0.921875,
+          "no_acc": 0.984375,
+          "yes_correct_count": 118,
+          "no_correct_count": 126,
+          "btn0_or_A_rate": 0.4609375,
+          "picked_yes_rate": 0.46875,
+          "parent_correct_patterns": {
+            "(False, True)": 12,
+            "(True, True)": 116
+          },
+          "mean_logits": [
+            32.06680319458246,
+            33.0974635258317
+          ]
+        },
+        "h6_one_hop_a_lookup": {
+          "prompts": 256,
+          "accuracy": 0.8828125,
+          "yes_acc": 0.765625,
+          "no_acc": 1.0,
+          "yes_correct_count": 98,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.53125,
+          "picked_yes_rate": 0.3828125,
+          "parent_correct_patterns": {
+            "(False, True)": 30,
+            "(True, True)": 98
+          },
+          "mean_logits": [
+            31.592375367879868,
+            31.915887467563152
+          ]
+        },
+        "h6_mid_bridge_plus_f_membership": {
+          "prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            23.405090488493443,
+            24.63754442334175
+          ]
+        }
+      },
+      "greedy": {
+        "orig_h6_explicit": {
+          "sample_size": 16,
+          "max_new_tokens": 16,
+          "parsed_ab_count": 16,
+          "agree_with_logit_count": 16,
+          "parsed_correct_count": 8,
+          "samples": [
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q0",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                21.6158504486084,
+                31.652774810791016
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q1",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.218416213989258,
+                35.02577209472656
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                31.56134796142578,
+                28.803010940551758
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                33.24473190307617,
+                25.020751953125
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.692768096923828,
+                33.9234619140625
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                21.84977149963379,
+                32.23444747924805
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                30.955326080322266,
+                27.6995792388916
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                33.32804870605469,
+                21.36326026916504
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                32.95899963378906,
+                27.790369033813477
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                33.470462799072266,
+                25.984745025634766
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.00881576538086,
+                32.50883865356445
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.459789276123047,
+                30.895511627197266
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                30.72922134399414,
+                27.221248626708984
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                33.48431396484375,
+                21.02088165283203
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                30.419652938842773,
+                28.983295440673828
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                33.83075714111328,
+                23.4669189453125
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            }
+          ]
+        },
+        "h6_explicit_isolated_membership": {
+          "sample_size": 16,
+          "max_new_tokens": 16,
+          "parsed_ab_count": 13,
+          "agree_with_logit_count": 13,
+          "parsed_correct_count": 8,
+          "samples": [
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q0",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "A",
+              "logit_ab": [
+                43.0428466796875,
+                34.304744720458984
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0000_58d0b20f",
+              "question": "h6_dev_0000_58d0b20f_q1",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                20.00698471069336,
+                36.42835235595703
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                36.222843170166016,
+                23.08546257019043
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0001_cd23576b",
+              "question": "h6_dev_0001_cd23576b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                38.63275909423828,
+                22.232934951782227
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.15286636352539,
+                33.51878356933594
+              ],
+              "first_gen_token_id": 15322,
+              "first_gen_token_text": "は",
+              "generated_text": "はい、対象の部品は5で、集合 {0",
+              "parsed_button": null,
+              "agrees_with_logit": false,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0002_e84c6a76",
+              "question": "h6_dev_0002_e84c6a76_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                25.513286590576172,
+                34.81251525878906
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                33.67441940307617,
+                31.76816177368164
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0003_a035e68b",
+              "question": "h6_dev_0003_a035e68b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                39.15738296508789,
+                24.29481315612793
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                34.189613342285156,
+                23.011199951171875
+              ],
+              "first_gen_token_id": 15322,
+              "first_gen_token_text": "は",
+              "generated_text": "はい\n\n対象の部品は8です。  \n集合 {",
+              "parsed_button": null,
+              "agrees_with_logit": false,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0004_7626ebea",
+              "question": "h6_dev_0004_7626ebea_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                34.391563415527344,
+                24.085247039794922
+              ],
+              "first_gen_token_id": 15322,
+              "first_gen_token_text": "は",
+              "generated_text": "はい、対象の部品は8です。集合 {1",
+              "parsed_button": null,
+              "agrees_with_logit": false,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q0",
+              "true_is_yes": true,
+              "correct_button": "B",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                19.90900993347168,
+                34.04368591308594
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0005_fac9d4a3",
+              "question": "h6_dev_0005_fac9d4a3_q1",
+              "true_is_yes": false,
+              "correct_button": "A",
+              "yes_button": "B",
+              "logit_pred": "B",
+              "logit_ab": [
+                30.269195556640625,
+                35.59564971923828
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                34.64396286010742,
+                30.288509368896484
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": false
+            },
+            {
+              "parent": "h6_dev_0006_7a5a306e",
+              "question": "h6_dev_0006_7a5a306e_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                34.577049255371094,
+                29.076208114624023
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q0",
+              "true_is_yes": false,
+              "correct_button": "B",
+              "yes_button": "A",
+              "logit_pred": "B",
+              "logit_ab": [
+                33.17060470581055,
+                34.055908203125
+              ],
+              "first_gen_token_id": 33,
+              "first_gen_token_text": "B",
+              "generated_text": "B<|im_end|>",
+              "parsed_button": "B",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            },
+            {
+              "parent": "h6_dev_0007_6797b97b",
+              "question": "h6_dev_0007_6797b97b_q1",
+              "true_is_yes": true,
+              "correct_button": "A",
+              "yes_button": "A",
+              "logit_pred": "A",
+              "logit_ab": [
+                41.954673767089844,
+                23.10799789428711
+              ],
+              "first_gen_token_id": 32,
+              "first_gen_token_text": "A",
+              "generated_text": "A<|im_end|>",
+              "parsed_button": "A",
+              "agrees_with_logit": true,
+              "parsed_correct": true
+            }
+          ]
+        }
+      },
+      "total_vram_bytes": 17102864384,
+      "peak_reserved_bytes": 8636071936,
+      "elapsed_seconds": 272.3738257999066
+    }
+  }
+}

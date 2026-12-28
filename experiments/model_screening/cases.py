@@ -99,7 +99,7 @@ def compare(cases: list[Case], predictions: dict[str, list[int]]) -> dict:
     if "baseline" not in predictions:
         raise ValueError("Missing baseline")
     for name, pred in predictions.items():
-        if len(pred) != len(cases) or not set(pred) <= {0, 1}:
+        if len(pred) != len(cases) or not all(type(x) is int and x in (0, 1) for x in pred):
             raise ValueError(f"Invalid predictions for {name}")
     report = {}
     for study in SEEDS:

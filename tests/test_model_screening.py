@@ -71,6 +71,39 @@ class ScreeningTests(unittest.TestCase):
             (folder / "chat_template.jinja").touch()
             with self.assertRaises(ValueError):
                 inference.verify_files(folder, expected)
+            (folder / "chat_template.jinja").unlink()
+            # Missing pinned file raises ValueError
+            with self.assertRaisesRegex(ValueError, "Missing pinned"):
+                inference.verify_files(folder, dict(expected, **{"config.json": "0" * 64}))
+            # Unexpected *.bin, nested *.safetensors, or unpinned index file fail
+            for rel in ("pytorch_model.bin", "sub/extra.safetensors", "model.safetensors.index.json"):
+                target = folder / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.touch()
+                with self.assertRaises(ValueError):
+                    inference.verify_files(folder, expected)
+                target.unlink()
+
+    def test_compare_rejects_bool_and_breaks_4b_8b_ties(self):
+        good = [c.correct if c.condition != "none" else 0 for c in self.items]
+        almost = list(good)
+        for study in ("H5", "H6"):
+            idx = next(i for i, c in enumerate(self.items) if c.study == study and c.condition == "full")
+            almost[idx] = 1 - almost[idx]
+        with self.assertRaises(ValueError):
+            cases.compare(self.items, {"baseline": [0] * len(good), "4b": [bool(x) for x in good]})
+        # Tie between 8b and 4b picks 4b even when 8b appears first
+        tied = cases.compare(self.items, {"baseline": [0] * len(good), "8b": good, "4b": good})
+        for study in ("H5", "H6"):
+            self.assertEqual(tied[study]["candidate_for_retest"], "4b")
+        # Strictly higher 8b beats 4b
+        higher = cases.compare(self.items, {"baseline": [0] * len(good), "4b": almost, "8b": good})
+        for study in ("H5", "H6"):
+            self.assertEqual(higher[study]["candidate_for_retest"], "8b")
+
+    def test_cli_rejects_empty_path_args(self):
+        with self.assertRaises(SystemExit):
+            cli.main(["--baseline", "", "--qwen4b", "b", "--out-dir", "c"])
 
     def test_weight_budget_before_running_the_baseline(self):
         cli.check_capacity(["baseline", "4b"], 16 * 2**30)
@@ -108,6 +141,100 @@ class ScreeningTests(unittest.TestCase):
             self.assertEqual([r["logits"] for r in rows], [[3, 6], [8, 6], [4, 8], [4, 3]])
             self.assertEqual([r["predicted"] for r in rows], [1, 0, 1, 0])
 
+    @unittest.skipUnless(HAS_TORCH, "PyTorch is required for the score guards test")
+    def test_score_guards_and_tie_break(self):
+        import torch
+
+        class Tok:
+            pad_token_id = 0
+            eos_token_id = None
+
+            def apply_chat_template(self, messages, **kwargs):
+                return messages[0]["content"]
+
+            def encode(self, text, **kwargs):
+                return ["01AB".index(text)] if text in "01AB" else [int(t) for t in text]
+
+        def make_model(weight, bias=None, max_pos=8, hidden_fn=None):
+            fn = hidden_fn or (lambda input_ids, **kw: SimpleNamespace(
+                last_hidden_state=input_ids.float().unsqueeze(-1)))
+            head = SimpleNamespace(weight=weight, bias=bias)
+            return SimpleNamespace(model=fn, get_output_embeddings=lambda: head,
+                                   config=SimpleNamespace(max_position_embeddings=max_pos))
+
+        one = [cases.Case("H5", "p", "s", "0", "none", "1", 0)]
+        # Tie break: equal logits -> 0
+        tied = inference.score(make_model(torch.tensor([[2.], [2.], [0.], [0.]])), Tok(), one, 1)
+        self.assertEqual(tied[0]["predicted"], 0)
+        # Non-int pad token
+        for bad_pad, bad_eos in ((None, None), (None, [1, 2]), (True, 1)):
+            tok = Tok()
+            tok.pad_token_id = bad_pad
+            tok.eos_token_id = bad_eos
+            with self.assertRaisesRegex(ValueError, "integer pad_token_id"):
+                inference.score(make_model(torch.tensor([[1.], [2.], [0.], [0.]])), tok, one, 1)
+        # Bias present
+        with self.assertRaisesRegex(ValueError, "bias-free"):
+            inference.score(make_model(torch.tensor([[1.], [2.], [0.], [0.]]), bias=torch.zeros(4)), Tok(), one, 1)
+        # Exceeds max_position_embeddings
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            inference.score(make_model(torch.tensor([[1.], [2.], [0.], [0.]]), max_pos=2),
+                            Tok(), [cases.Case("H5", "p", "s", "0", "none", "123", 0)], 1)
+        # Non-finite logits
+        nan_fn = lambda input_ids, **kw: SimpleNamespace(
+            last_hidden_state=torch.full((*input_ids.shape, 1), float("nan")))
+        with self.assertRaisesRegex(ValueError, "Non-finite"):
+            inference.score(make_model(torch.tensor([[1.], [2.], [0.], [0.]]), hidden_fn=nan_fn), Tok(), one, 1)
+
+    @unittest.skipUnless(HAS_TORCH, "PyTorch is required for the run_model guards test")
+    def test_run_model_guards_template_dtype_and_vram(self):
+        import torch
+
+        def make_tok(tpl):
+            return SimpleNamespace(
+                chat_template=tpl, pad_token_id=0, eos_token_id=1,
+                encode=lambda text, **kw: ["01AB".index(text)] if text in "01AB" else [1],
+                apply_chat_template=lambda msgs, **kw: msgs[0]["content"],
+            )
+
+        with patch.object(inference, "verify_files"), \
+                patch("torch.cuda.reset_peak_memory_stats"), \
+                patch("torch.cuda.synchronize"), \
+                patch("torch.cuda.get_device_name", return_value="fake"), \
+                patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=100)):
+            # Invalid chat_template fails BEFORE load_causal_lm
+            for bad_tpl in (None, {"default": "x"}, ""):
+                with patch.object(inference, "load_tokenizer", return_value=make_tok(bad_tpl)), \
+                        patch.object(inference, "load_causal_lm") as load_lm:
+                    with self.assertRaisesRegex(ValueError, "chat_template"):
+                        inference.run_model("baseline", Path("."), [], 1)
+                    load_lm.assert_not_called()
+
+            # Non-BF16 parameter (even when first parameter is BF16) fails
+            p1 = torch.nn.Parameter(torch.zeros(1, dtype=torch.bfloat16))
+            p2 = torch.nn.Parameter(torch.zeros(1, dtype=torch.float32))
+            head = SimpleNamespace(weight=torch.zeros((4, 1), dtype=torch.bfloat16), bias=None)
+            bad_model = SimpleNamespace(parameters=lambda: iter([p1, p2]),
+                                        get_output_embeddings=lambda: head)
+            with patch.object(inference, "load_tokenizer", return_value=make_tok("tpl")), \
+                    patch.object(inference, "load_causal_lm",
+                                 return_value=(bad_model, None, {"model_artifact_sha256": "x", "dtype": "bfloat16"})):
+                with self.assertRaisesRegex(ValueError, "BF16"):
+                    inference.run_model("baseline", Path("."), [], 1)
+
+            # Peak reserved VRAM > 85% fails
+            good_model = SimpleNamespace(
+                parameters=lambda: iter([torch.nn.Parameter(torch.zeros(1, dtype=torch.bfloat16))]),
+                get_output_embeddings=lambda: head,
+            )
+            with patch.object(inference, "load_tokenizer", return_value=make_tok("tpl")), \
+                    patch.object(inference, "load_causal_lm",
+                                 return_value=(good_model, None, {"model_artifact_sha256": "x", "dtype": "bfloat16"})), \
+                    patch.object(inference, "score", return_value=[]), \
+                    patch("torch.cuda.max_memory_reserved", return_value=86):
+                with self.assertRaisesRegex(RuntimeError, "85%"):
+                    inference.run_model("baseline", Path("."), [], 1)
+
     @unittest.skipUnless(HAS_TORCH, "PyTorch is required for the CLI test")
     def test_failure_cannot_publish_partial_results_or_overwrite(self):
         from contextlib import nullcontext
@@ -127,3 +254,65 @@ class ScreeningTests(unittest.TestCase):
             self.assertEqual({p.name for p in out.iterdir()}, {"summary.json", "4b.jsonl", "baseline.jsonl"})
             with self.assertRaises(FileExistsError):
                 cli.run({}, out, 1, self.items, {})
+            # Broken symlink check via Path.is_symlink
+            sym_out = Path(td) / "broken_link"
+            with patch.object(Path, "is_symlink", autospec=True,
+                              side_effect=lambda p: p == sym_out):
+                with self.assertRaises(FileExistsError):
+                    cli.run({}, sym_out, 1, self.items, {})
+
+    def test_diagnostic_arms_balance_swap_and_isolation(self):
+        from experiments.model_screening import diagnostics
+
+        with patch.object(diagnostics.d5, "generate_dataset", wraps=diagnostics.d5.generate_dataset) as make5, \
+                patch.object(diagnostics.d6, "generate_all_splits", wraps=diagnostics.d6.generate_all_splits) as make6:
+            arms, digests = diagnostics.build_diagnostic_arms()
+        self.assertEqual(make5.call_args.kwargs["config"]["eval_pairs"], 0)
+        self.assertEqual(make6.call_args.kwargs["split_sizes"], {"dev": 128})
+        expected_arms = {
+            "h5_explicit_isolated", "h5_explicit_swapped", "h5_full_swapped", "h5_explicit_arabic",
+            "h5_single_route_presence", "h5_single_bridge_shared",
+            "h6_explicit_swapped", "h6_full_swapped",
+            "h6_explicit_isolated_membership", "h6_explicit_isolated_membership_swapped",
+            "h6_one_hop_b_lookup", "h6_one_hop_a_lookup", "h6_mid_bridge_plus_f_membership",
+        }
+        self.assertEqual(set(arms), expected_arms)
+        self.assertEqual(set(digests), expected_arms)
+        # Swap symmetry on isolated H6 membership
+        for orig, sw in zip(arms["h6_explicit_isolated_membership"],
+                            arms["h6_explicit_isolated_membership_swapped"]):
+            self.assertEqual((orig.parent, orig.question, orig.true_is_yes),
+                             (sw.parent, sw.question, sw.true_is_yes))
+            self.assertEqual(orig.correct, 1 - sw.correct)
+            self.assertEqual(orig.yes_button, 1 - sw.yes_button)
+            self.assertNotIn("対応表（区画から橋）", orig.prompt)
+            self.assertNotIn("初回の説明", orig.prompt)
+            self.assertIn("最終の説明:", orig.prompt)
+        # Isolated H5 explicit keeps only 1 area sentence
+        for c in arms["h5_explicit_isolated"]:
+            self.assertEqual(c.prompt.count("区画の共通橋の本数は"), 1)
+        for c in arms["h5_explicit_arabic"]:
+            self.assertEqual(c.prompt.count("区画の共通橋の本数は「"), 1)
+            self.assertTrue(any(d in c.prompt for d in ("「0本」", "「1本」", "「2本」")))
+        # Swapped H5 explicit flips buttons relative to base cases
+        h5_explicit = [c for c in self.items if c.study == "H5" and c.condition == "explicit"]
+        for orig, sw in zip(h5_explicit, arms["h5_explicit_swapped"]):
+            self.assertEqual((orig.parent, orig.question), (sw.parent, sw.question))
+            self.assertEqual(orig.correct, 1 - sw.correct)
+
+    @unittest.skipUnless(HAS_TORCH, "PyTorch is required for calibration stats test")
+    def test_diagnostic_calibration_stats(self):
+        import torch
+        from experiments.model_screening import diagnostics
+
+        class DummyTok:
+            def decode(self, ids):
+                return {0: "0", 1: "1", 2: "X", 3: "Y"}[ids[0]]
+
+        logits = torch.tensor([[10.0, 0.0, 0.0, 0.0], [0.0, 0.0, 10.0, 0.0]])
+        stats = diagnostics.compute_calibration_stats(logits, [0, 1], DummyTok(), top_k=3)
+        self.assertEqual(stats["prompts"], 2)
+        self.assertAlmostEqual(stats["top1_in_valid_buttons_rate"], 0.5)
+        self.assertGreater(stats["max_valid_button_prob_mass"], 0.99)
+        self.assertLess(stats["min_valid_button_prob_mass"], 0.01)
+        self.assertEqual({t["text"] for t in stats["top_tokens"]}, {"0", "X"})
