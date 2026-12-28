@@ -262,6 +262,7 @@ class ScreeningTests(unittest.TestCase):
                     cli.run({}, sym_out, 1, self.items, {})
 
     def test_diagnostic_arms_balance_swap_and_isolation(self):
+        from collections import Counter
         from experiments.model_screening import diagnostics
 
         with patch.object(diagnostics.d5, "generate_dataset", wraps=diagnostics.d5.generate_dataset) as make5, \
@@ -271,8 +272,8 @@ class ScreeningTests(unittest.TestCase):
         self.assertEqual(make6.call_args.kwargs["split_sizes"], {"dev": 128})
         expected_arms = {
             "h5_explicit_isolated", "h5_explicit_swapped", "h5_full_swapped", "h5_explicit_arabic",
-            "h5_single_route_presence", "h5_single_bridge_shared",
-            "h6_explicit_swapped", "h6_full_swapped",
+            "h5_single_route_presence", "h5_route1_vs_route2_exclusive", "h5_single_bridge_shared",
+            "h6_explicit_swapped", "h6_explicit_clause_order_swapped", "h6_full_swapped",
             "h6_explicit_isolated_membership", "h6_explicit_isolated_membership_swapped",
             "h6_one_hop_b_lookup", "h6_one_hop_a_lookup", "h6_mid_bridge_plus_f_membership",
         }
@@ -288,6 +289,14 @@ class ScreeningTests(unittest.TestCase):
             self.assertNotIn("対応表（区画から橋）", orig.prompt)
             self.assertNotIn("初回の説明", orig.prompt)
             self.assertIn("最終の説明:", orig.prompt)
+        # Clause-order swap changes only instruction clause order while preserving answers/buttons
+        h6_explicit = [c for c in self.items if c.study == "H6" and c.condition == "explicit"]
+        for orig, cl in zip(h6_explicit, arms["h6_explicit_clause_order_swapped"]):
+            self.assertEqual((orig.parent, orig.question, orig.correct),
+                             (cl.parent, cl.question, cl.correct))
+            self.assertNotEqual(orig.prompt, cl.prompt)
+            self.assertIn("いいえなら ", cl.prompt)
+            self.assertLess(cl.prompt.index("いいえなら "), cl.prompt.index("はいなら "))
         # Isolated H5 explicit keeps only 1 area sentence
         for c in arms["h5_explicit_isolated"]:
             self.assertEqual(c.prompt.count("区画の共通橋の本数は"), 1)
@@ -299,15 +308,61 @@ class ScreeningTests(unittest.TestCase):
         for orig, sw in zip(h5_explicit, arms["h5_explicit_swapped"]):
             self.assertEqual((orig.parent, orig.question), (sw.parent, sw.question))
             self.assertEqual(orig.correct, 1 - sw.correct)
+        # Within-area route1 vs route2 exclusive negatives actually appear in route 2 of same area
+        for c in arms["h5_route1_vs_route2_exclusive"]:
+            self.assertIn("経路1に橋", c.prompt)
+        # (idx // 2) % 2 balances (shared=1 vs 2) x (yes_button=0 vs 1) at 32/32/32/32 per parent
+        for arm_name in ("h5_single_route_presence", "h5_route1_vs_route2_exclusive", "h5_single_bridge_shared"):
+            by_parent = {}
+            for c in arms[arm_name]:
+                by_parent.setdefault(c.parent, []).append(c)
+            # Determine shared count bucket from the parent's prompt in h5_single_route_presence
+            combo = Counter()
+            for pid, grp in by_parent.items():
+                area = grp[0].prompt.split("質問: ")[1].split("区画について")[0]
+                lines = {ln.split(": ")[0]: set(ln.split(": ")[1].split(" -> "))
+                         for ln in grp[0].prompt.split("届いた情報:\n")[1].split("\n\n")[0].splitlines()}
+                n_shared = len(lines[f"{area}区画 経路1"] & lines[f"{area}区画 経路2"])
+                combo[(n_shared, grp[0].yes_button)] += 1
+            self.assertEqual(combo, {(1, 0): 32, (1, 1): 32, (2, 0): 32, (2, 1): 32})
+        # H6 1-hop arms balance yes_button 4/4 inside every stratum (s00..s15)
+        data6 = diagnostics.d6.generate_all_splits(
+            split_sizes={"dev": diagnostics.N_PARENTS},
+            seeds=dict(diagnostics.d6.DEFAULT_SEEDS, dev=diagnostics.SEEDS["H6"]),
+        )["dev"]
+        strata6 = {p.parent_id: p.stratum for p in data6.parents}
+        for arm_name in ("h6_one_hop_b_lookup", "h6_one_hop_a_lookup"):
+            seen_p = {}
+            sc = Counter()
+            for c in arms[arm_name]:
+                if c.parent in seen_p:
+                    continue
+                seen_p[c.parent] = c.yes_button
+                sc[(strata6[c.parent], c.yes_button)] += 1
+            self.assertEqual(len(sc), 32)
+            self.assertEqual(set(sc.values()), {4})
 
     @unittest.skipUnless(HAS_TORCH, "PyTorch is required for calibration stats test")
-    def test_diagnostic_calibration_stats(self):
+    def test_diagnostic_calibration_stats_and_guards(self):
+        import gc
+        import weakref
         import torch
+        from contextlib import nullcontext
         from experiments.model_screening import diagnostics
 
         class DummyTok:
-            def decode(self, ids):
+            pad_token_id = 0
+            eos_token_id = 0
+            chat_template = "tpl"
+
+            def decode(self, ids, skip_special_tokens=False):
                 return {0: "0", 1: "1", 2: "X", 3: "Y"}[ids[0]]
+
+            def apply_chat_template(self, msgs, **kw):
+                return msgs[0]["content"]
+
+            def encode(self, text, **kw):
+                return ["01AB".index(text)] if text in "01AB" else [1]
 
         logits = torch.tensor([[10.0, 0.0, 0.0, 0.0], [0.0, 0.0, 10.0, 0.0]])
         stats = diagnostics.compute_calibration_stats(logits, [0, 1], DummyTok(), top_k=3)
@@ -316,3 +371,98 @@ class ScreeningTests(unittest.TestCase):
         self.assertGreater(stats["max_valid_button_prob_mass"], 0.99)
         self.assertLess(stats["min_valid_button_prob_mass"], 0.01)
         self.assertEqual({t["text"] for t in stats["top_tokens"]}, {"0", "X"})
+
+        # Existing --out or --rows-out fails BEFORE acquiring gpu_lock
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "diag.json"
+            rows = Path(td) / "diag_rows.jsonl"
+            out.write_text("{}", encoding="utf-8")
+            with patch.object(diagnostics, "gpu_lock") as lock:
+                with self.assertRaises(FileExistsError):
+                    diagnostics.run_diagnostics({"baseline": Path(".")}, out, 1, rows_out_path=rows)
+                lock.assert_not_called()
+            out.unlink()
+            rows.write_text("", encoding="utf-8")
+            with patch.object(diagnostics, "gpu_lock") as lock:
+                with self.assertRaises(FileExistsError):
+                    diagnostics.run_diagnostics({"baseline": Path(".")}, out, 1, rows_out_path=rows)
+                lock.assert_not_called()
+
+        # Verify by_yes_button, unique_prompts, and two_button_vs_full_vocab_disagree_count
+        class FakeHead(torch.nn.Module):
+            def __init__(self, w):
+                super().__init__()
+                self.weight = torch.nn.Parameter(w)
+                self.bias = None
+
+            def forward(self, x):
+                # Force opposite tie-break between dot-product and full-vocab call on item 0
+                out = x @ self.weight.t()
+                out = out.clone()
+                out[0, 0] = -1.0
+                out[0, 1] = 1.0
+                return out
+
+        fake_head = FakeHead(torch.tensor([[1.0], [1.0], [0.0], [0.0]]))
+        fake_model = SimpleNamespace(
+            model=lambda input_ids, **kw: SimpleNamespace(
+                last_hidden_state=torch.ones((*input_ids.shape, 1))
+            ),
+            get_output_embeddings=lambda: fake_head,
+            config=SimpleNamespace(max_position_embeddings=8),
+            parameters=lambda: iter([fake_head.weight]),
+        )
+        items = [
+            diagnostics.DiagCase("a", "H5", "p0", "q0", "same", 0, 0, True),
+            diagnostics.DiagCase("a", "H5", "p0", "q1", "same", 1, 0, False),
+        ]
+        summ, _, ser = diagnostics._score_diag_batch(fake_model, DummyTok(), items, 2, "baseline")
+        self.assertEqual(summ["unique_prompts"], 1)
+        self.assertEqual(summ["two_button_vs_full_vocab_disagree_count"], 1)
+        self.assertEqual(summ["by_yes_button"]["yes_at_0_true_yes"], {"correct": 1, "total": 1, "accuracy": 1.0})
+        self.assertEqual(summ["by_yes_button"]["yes_at_0_true_no"], {"correct": 0, "total": 1, "accuracy": 0.0})
+        self.assertEqual(len(ser), 2)
+        self.assertEqual(ser[0]["predicted"], 0)
+        self.assertEqual(ser[0]["full_vocab_btn_pred"], 1)
+
+        # Explicit GenerationConfig overrides model.generation_config defaults
+        captured = {}
+        class GenModel:
+            generation_config = SimpleNamespace(repetition_penalty=1.1, suppress_tokens=[1, 2])
+            def get_output_embeddings(self):
+                return SimpleNamespace(weight=torch.zeros((4, 1)))
+            def generate(self, **kwargs):
+                captured.update(kwargs)
+                return torch.cat([kwargs["input_ids"], torch.tensor([[2]])], dim=1)
+        sample_c = diagnostics.DiagCase("h", "H6", "p0", "q0", "x", 0, 0, True)
+        gr = diagnostics._run_greedy_sample(GenModel(), DummyTok(), [sample_c], [(sample_c, 0, [1.0, 0.0])], 16)
+        cfg = captured["generation_config"]
+        self.assertEqual(cfg.repetition_penalty, 1.0)
+        self.assertIsNone(cfg.suppress_tokens)
+        self.assertFalse(cfg.do_sample)
+        self.assertEqual(gr["generation_config"]["repetition_penalty"], 1.0)
+
+        # _diagnose_single_model releases head/model on return (weakref check)
+        holder = []
+        def make_lm(*args, **kw):
+            h = FakeHead(torch.zeros((4, 1), dtype=torch.bfloat16))
+            m = SimpleNamespace(
+                model=lambda input_ids, **kw: SimpleNamespace(
+                    last_hidden_state=torch.zeros((*input_ids.shape, 1), dtype=torch.bfloat16)
+                ),
+                get_output_embeddings=lambda: h,
+                config=SimpleNamespace(max_position_embeddings=8),
+                parameters=lambda: iter([h.weight]),
+            )
+            holder.append(weakref.ref(h))
+            return m, None, {"model_artifact_sha256": "x", "dtype": "bfloat16"}
+        with patch.object(diagnostics, "verify_files"), \
+                patch.object(diagnostics, "load_tokenizer", return_value=DummyTok()), \
+                patch.object(diagnostics, "load_causal_lm", side_effect=make_lm), \
+                patch("torch.cuda.reset_peak_memory_stats"), \
+                patch("torch.cuda.synchronize"), \
+                patch("torch.cuda.max_memory_reserved", return_value=1), \
+                patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=100)):
+            diagnostics._diagnose_single_model("baseline", Path("."), {}, {}, 1)
+        gc.collect()
+        self.assertIsNone(holder[0]())

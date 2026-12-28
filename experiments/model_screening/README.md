@@ -55,10 +55,10 @@ python -m experiments.model_screening --baseline models/Qwen2.5-1.5B-Instruct --
 再試験候補が残らない場合は、同じ開発用128親事例だけを使って失敗箇所を分解します。既存の評価用ファイルは読み込まれず、公式判定は変更されません。
 
 ```sh
-python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B-Instruct --qwen4b models/Qwen3-4B-Instruct-2507 --batch-size 4 --out results/model_screening/diagnostics_v1.json
+python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B-Instruct --qwen4b models/Qwen3-4B-Instruct-2507 --batch-size 4 --out runs/diagnostics-dev-4b.json --rows-out runs/diagnostics-dev-4b_rows.jsonl
 ```
 
-全語彙でのボタン確率質量、⑤の単一経路探索・共有橋判定・区画分離・アラビア数字表記・選択肢入替、⑥の1段参照・集合所属分離・選択肢入替・短い greedy 生成（最大16新規トークン）が1つのJSONに保存されます。
+`--rows-out` を省略すると、`--out` と同じディレクトリに `<out_stem>_rows.jsonl` が作成されます。既存の `--out` および `--rows-out`（壊れたシンボリックリンクを含む）は `gpu_lock` の取得前に `FileExistsError` で拒否されます。全15分解アームと元4条件の全語彙ボタン確率質量・2ボタン内積と全語彙射影の不一致件数・`by_yes_button` 2×2内訳・`unique_prompts`・短い greedy 生成（明示的な `GenerationConfig`、`max_new_tokens=16`）が保存されます。
 
 ## 再試験の候補を判断する
 
@@ -76,4 +76,4 @@ python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B
 
 ## 実測結果の要約
 
-2026-12-29 の開発群（[summary.json](../../results/model_screening/receiver_dev_v1/summary.json)）では、`Qwen3-8B` は 16 GiB VRAM の 85% 上限により推論前に拒否されました。`Qwen2.5-1.5B-Instruct` と `Qwen3-4B-Instruct-2507` を比較した結果、⑤・⑥ともに `candidate_for_retest` は `null` でした。`batch_size=4` と `1` の比較および `float32` 検証では、右パディングのマスクに誤差は見られず、少数の予測反転は BF16 の丸め差に由来すると確認されました。正答率・信頼区間・分解診断の詳細は [PR #2 実測・診断記録](../../records/model_screening_pr2.md) を参照してください。
+2026-12-29 の開発群（[summary.json](../../results/model_screening/receiver_dev_v1/summary.json)）では、`Qwen3-8B` は 16 GiB VRAM の 85% 上限により推論前に拒否されました。`Qwen2.5-1.5B-Instruct` と `Qwen3-4B-Instruct-2507` を比較した結果、⑤・⑥ともに `candidate_for_retest` は `null` でした。`batch_size=4` と `1` の比較で少数の予測反転が確認され、`float32` 検証は `baseline` のみで実施されました（`4b` は BF16 のみ測定済みで、`float32` は未測定）。正答率・信頼区間・分解診断の詳細は [PR #2 実測・診断記録](../../records/model_screening_pr2.md) および [Round 1 レビュー対応記録](../../records/reviews/pr2_triage.md) を参照してください。

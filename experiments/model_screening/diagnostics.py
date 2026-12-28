@@ -70,6 +70,18 @@ def _format_h6_lookup_prompt(
     )
 
 
+def _swap_h6_instruction_clause_order(prompt: str, q: d6.PostCommQuestion) -> str:
+    old = f"はいなら {q.yes_button}、いいえなら {q.no_button} の1文字だけで答えてください。"
+    new = f"いいえなら {q.no_button}、はいなら {q.yes_button} の1文字だけで答えてください。"
+    if prompt.count(old) != 1:
+        raise ValueError(f"Expected exactly 1 instruction clause matching {old!r}")
+    return prompt.replace(old, new, 1)
+
+
+def _default_rows_out(out_path: Path) -> Path:
+    return out_path.with_name(f"{out_path.stem}_rows.jsonl")
+
+
 def build_diagnostic_arms() -> tuple[dict[str, list[DiagCase]], dict]:
     """Build balanced, zero-leak dev-only diagnostic arms for H5 and H6."""
     arms: dict[str, list[DiagCase]] = {
@@ -78,8 +90,10 @@ def build_diagnostic_arms() -> tuple[dict[str, list[DiagCase]], dict]:
         "h5_full_swapped": [],
         "h5_explicit_arabic": [],
         "h5_single_route_presence": [],
+        "h5_route1_vs_route2_exclusive": [],
         "h5_single_bridge_shared": [],
         "h6_explicit_swapped": [],
+        "h6_explicit_clause_order_swapped": [],
         "h6_full_swapped": [],
         "h6_explicit_isolated_membership": [],
         "h6_explicit_isolated_membership_swapped": [],
@@ -160,22 +174,35 @@ def build_diagnostic_arms() -> tuple[dict[str, list[DiagCase]], dict]:
             b for a_name, pair in layout.items() if a_name != area
             for route in pair for b in route
         } - r1_set - r2_set)
+        r1_only = sorted(r1_set - r2_set)
+        r2_only = sorted(r2_set - r1_set)
         shared_bridges = sorted(r1_set & r2_set)
         exclusive_bridges = sorted(r1_set ^ r2_set)
-        if not other_bridges or not shared_bridges or not exclusive_bridges:
+        if not other_bridges or not r1_only or not r2_only or not shared_bridges or not exclusive_bridges:
             raise ValueError(f"Insufficient candidate bridges for {pid} area={area}")
 
-        btns = ["はい", "いいえ"] if idx % 2 == 0 else ["いいえ", "はい"]
+        # (idx // 2) % 2 balances (shared=1 vs 2) x (yes_button=0 vs 1) at 32/32/32/32.
+        btns = ["はい", "いいえ"] if (idx // 2) % 2 == 0 else ["いいえ", "はい"]
         yb = _h5_yes_button(btns)
         nb = 1 - yb
         full_text = l5_text.format_map_text(world)
 
-        # Single-route presence (route 1)
+        # Single-route presence (route 1) with other-area negative
         b_yes = rng5.choice(sorted(r1_set))
         b_no = rng5.choice(other_bridges)
         for suffix, bid, truth in (("yes", b_yes, True), ("no", b_no, False)):
             arms["h5_single_route_presence"].append(DiagCase(
                 "h5_single_route_presence", "H5", pid, f"{pid}_r1_{suffix}",
+                l5_text.build_receiver_question_prompt(full_text, area, f"経路1に橋{bid}が含まれるか", btns),
+                yb if truth else nb, yb, truth,
+            ))
+
+        # Within-area route1-only vs route2-only negative
+        e_yes = rng5.choice(r1_only)
+        e_no = rng5.choice(r2_only)
+        for suffix, bid, truth in (("yes", e_yes, True), ("no", e_no, False)):
+            arms["h5_route1_vs_route2_exclusive"].append(DiagCase(
+                "h5_route1_vs_route2_exclusive", "H5", pid, f"{pid}_rx_{suffix}",
                 l5_text.build_receiver_question_prompt(full_text, area, f"経路1に橋{bid}が含まれるか", btns),
                 yb if truth else nb, yb, truth,
             ))
@@ -212,11 +239,19 @@ def build_diagnostic_arms() -> tuple[dict[str, list[DiagCase]], dict]:
         m2 = d6.build_oracle_message_text(2, key.target_bridge)
         m3 = d6.build_oracle_message_text(3, key.target_part)
         full_a = d6.build_structured_japanese_full_a(p.agent_a_input())
+        explicit_prompt = d6.build_b_query_prompt(
+            p.agent_b_input(), q, received_m1_text=m1, received_m3_text=m3
+        )
 
         arms["h6_explicit_swapped"].append(DiagCase(
             "h6_explicit_swapped", "H6", p.parent_id, q.question_id,
             d6.build_b_query_prompt(p.agent_b_input(), sq, received_m1_text=m1, received_m3_text=m3),
             sw_correct, sw_yb, truth,
+        ))
+        arms["h6_explicit_clause_order_swapped"].append(DiagCase(
+            "h6_explicit_clause_order_swapped", "H6", p.parent_id, q.question_id,
+            _swap_h6_instruction_clause_order(explicit_prompt, q),
+            correct, yb, truth,
         ))
         arms["h6_full_swapped"].append(DiagCase(
             "h6_full_swapped", "H6", p.parent_id, q.question_id,
@@ -240,9 +275,11 @@ def build_diagnostic_arms() -> tuple[dict[str, list[DiagCase]], dict]:
         ))
 
     rng6 = random.Random(SEEDS["H6"] + 1)
-    for idx, p in enumerate(data6.parents):
+    stratum_seen: Counter[str] = Counter()
+    for p in data6.parents:
         key = data6.answer_keys[p.parent_id]
-        y_str, n_str = ("A", "B") if idx % 2 == 0 else ("B", "A")
+        y_str, n_str = ("A", "B") if stratum_seen[p.stratum] % 2 == 0 else ("B", "A")
+        stratum_seen[p.stratum] += 1
         yb = "AB".index(y_str)
         nb = 1 - yb
         b_alt = rng6.choice([b for b in d6.LABELS if b != key.target_bridge])
@@ -327,7 +364,22 @@ def compute_calibration_stats(logits_last, valid_ids: list[int], tok, top_k: int
     }
 
 
-def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, full_vocab: bool = False):
+def _summarize_by_yes_button(rows) -> dict:
+    out = {}
+    for yb in (0, 1):
+        for ty in (False, True):
+            key = f"yes_at_{yb}_true_{'yes' if ty else 'no'}"
+            sub = [(c, pred) for c, pred, _ in rows if c.yes_button == yb and c.true_is_yes == ty]
+            corr = sum(pred == c.correct for c, pred in sub)
+            out[key] = {
+                "correct": corr,
+                "total": len(sub),
+                "accuracy": (corr / len(sub)) if sub else None,
+            }
+    return out
+
+
+def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_name: str):
     import torch
 
     pad = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
@@ -339,8 +391,17 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, full_v
     device = head.weight.device
     choices = {k: button_ids(tok, k) for k in BUTTONS}
 
+    studies = {c.study for c in items}
+    if len(studies) != 1:
+        raise ValueError(f"Expected single study per arm, got {studies!r}")
+    study = next(iter(studies))
+    valid_ids = choices[study]
+    valid_set = set(valid_ids)
+
     rows = []
+    serialized_rows = []
     full_logits_chunks = []
+    disagree_count = 0
     with torch.inference_mode():
         for start in range(0, len(items), batch_size):
             chunk = items[start:start + batch_size]
@@ -360,15 +421,41 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, full_v
             logits = (weights * last.float().unsqueeze(1)).sum(-1)
             if not torch.isfinite(logits).all():
                 raise ValueError("Non-finite button logits")
-            if full_vocab:
-                vocab_logits = head(last).float()
-                full_logits_chunks.append(vocab_logits.cpu())
-            for c, (a, b) in zip(chunk, logits.tolist()):
+            vocab_logits = head(last).float()
+            if not torch.isfinite(vocab_logits).all():
+                raise ValueError("Non-finite full-vocab logits")
+            probs = torch.softmax(vocab_logits, dim=-1)
+            valid_mass = probs[:, valid_ids].sum(dim=-1).tolist()
+            top1_ids = vocab_logits.argmax(dim=-1).tolist()
+            full_btn_logits = vocab_logits[:, valid_ids].tolist()
+            full_logits_chunks.append(vocab_logits.cpu())
+            for c, (a, b), (fa, fb), vmass, top1 in zip(
+                chunk, logits.tolist(), full_btn_logits, valid_mass, top1_ids
+            ):
                 pred = int(b > a)
+                full_btn_pred = int(fb > fa)
+                if pred != full_btn_pred:
+                    disagree_count += 1
                 rows.append((c, pred, [a, b]))
+                serialized_rows.append({
+                    "model": model_name,
+                    "arm": c.arm,
+                    "study": c.study,
+                    "parent": c.parent,
+                    "question": c.question,
+                    "true_is_yes": c.true_is_yes,
+                    "yes_button": c.yes_button,
+                    "correct_button": c.correct,
+                    "logits": [a, b],
+                    "predicted": pred,
+                    "full_vocab_valid_mass": vmass,
+                    "full_vocab_top1_id": top1,
+                    "full_vocab_top1_is_valid": top1 in valid_set,
+                    "full_vocab_btn_logits": [fa, fb],
+                    "full_vocab_btn_pred": full_btn_pred,
+                })
             del base
 
-    # Summarize arm metrics
     n = len(rows)
     correct_cnt = sum(pred == c.correct for c, pred, _ in rows)
     yes_rows = [(c, pred) for c, pred, _ in rows if c.true_is_yes]
@@ -379,8 +466,12 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, full_v
     for c, pred, _ in rows:
         by_parent.setdefault(c.parent, []).append(pred == c.correct)
     pat = Counter(tuple(sorted(v)) for v in by_parent.values())
+    all_vocab_logits = torch.cat(full_logits_chunks, dim=0)
+    calib = compute_calibration_stats(all_vocab_logits, valid_ids, tok)
+    calib["two_button_vs_full_vocab_disagree_count"] = disagree_count
     summary = {
         "prompts": n,
+        "unique_prompts": len({c.prompt for c in items}),
         "accuracy": correct_cnt / n,
         "yes_acc": sum(pred == c.correct for c, pred in yes_rows) / len(yes_rows),
         "no_acc": sum(pred == c.correct for c, pred in no_rows) / len(no_rows),
@@ -388,26 +479,35 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, full_v
         "no_correct_count": sum(pred == c.correct for c, pred in no_rows),
         "btn0_or_A_rate": btn0_cnt / n,
         "picked_yes_rate": picked_yes_cnt / n,
+        "by_yes_button": _summarize_by_yes_button(rows),
         "parent_correct_patterns": {str(k): v for k, v in sorted(pat.items())},
         "mean_logits": [
             sum(l[0] for _, _, l in rows) / n,
             sum(l[1] for _, _, l in rows) / n,
         ],
+        "full_vocab_calibration": calib,
+        "two_button_vs_full_vocab_disagree_count": disagree_count,
     }
-    if full_vocab:
-        all_vocab_logits = torch.cat(full_logits_chunks, dim=0)
-        studies = {c.study for c in items}
-        assert len(studies) == 1
-        st = next(iter(studies))
-        summary["full_vocab_calibration"] = compute_calibration_stats(
-            all_vocab_logits, choices[st], tok
-        )
-    return summary, rows
+    return summary, rows, serialized_rows
 
 
 def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max_new_tokens: int = 16):
     import torch
+    from transformers import GenerationConfig
 
+    pad_id = tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id
+    gen_cfg = GenerationConfig(
+        max_new_tokens=max_new_tokens,
+        do_sample=False,
+        pad_token_id=pad_id,
+        eos_token_id=tok.eos_token_id,
+        repetition_penalty=1.0,
+        suppress_tokens=None,
+        begin_suppress_tokens=None,
+        temperature=None,
+        top_p=None,
+        top_k=None,
+    )
     device = model.get_output_embeddings().weight.device
     results = []
     agree_cnt = 0
@@ -420,9 +520,7 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
             out = model.generate(
                 input_ids=ids,
                 attention_mask=mask,
-                max_new_tokens=max_new_tokens,
-                do_sample=False,
-                pad_token_id=tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
+                generation_config=gen_cfg,
             )
             gen_ids = out[0, ids.shape[1]:].tolist()
             text = tok.decode(gen_ids, skip_special_tokens=False)
@@ -455,7 +553,15 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
     n = len(sample_items)
     return {
         "sample_size": n,
-        "max_new_tokens": max_new_tokens,
+        "generation_config": {
+            "max_new_tokens": max_new_tokens,
+            "do_sample": False,
+            "pad_token_id": pad_id,
+            "eos_token_id": tok.eos_token_id,
+            "repetition_penalty": 1.0,
+            "suppress_tokens": None,
+            "begin_suppress_tokens": None,
+        },
         "parsed_ab_count": parsed_cnt,
         "agree_with_logit_count": agree_cnt,
         "parsed_correct_count": correct_cnt,
@@ -469,8 +575,7 @@ def _select_balanced_h6_sample(items: list[DiagCase], n_parents: int = 8) -> lis
         by_parent.setdefault(c.parent, []).append(c)
     selected = []
     for pid in sorted(by_parent)[:n_parents]:
-        grp = by_parent[pid]
-        selected.extend(grp)
+        selected.extend(by_parent[pid])
     if len(selected) != 2 * n_parents:
         raise ValueError(f"Expected {2 * n_parents} sample items, got {len(selected)}")
     if sum(c.true_is_yes for c in selected) != n_parents:
@@ -478,18 +583,76 @@ def _select_balanced_h6_sample(items: list[DiagCase], n_parents: int = 8) -> lis
     return selected
 
 
-def run_diagnostics(paths: dict[str, Path], out_path: Path, batch_size: int = 4) -> dict:
-    import numpy
-    import safetensors
+def _diagnose_single_model(
+    name: str,
+    root: Path,
+    calib_arms: dict[str, list[DiagCase]],
+    arms: dict[str, list[DiagCase]],
+    batch_size: int,
+) -> tuple[dict, list[dict]]:
+    """Run all diagnostics for one model inside an isolated scope so tensors release on return."""
     import torch
-    import transformers
 
-    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
-        raise RuntimeError("A BF16-capable CUDA device is required for diagnostics")
-    base_cases = build_cases()
-    arms, arm_digests = build_diagnostic_arms()
+    spec = MODELS[name]
+    verify_files(root, spec["sha256"])
+    tok = load_tokenizer(root)
+    if not isinstance(tok.chat_template, str) or not tok.chat_template:
+        raise ValueError(f"Expected non-empty string chat_template for {name}")
+    template_sha256 = hashlib.sha256(tok.chat_template.encode()).hexdigest()
+    print(f"Diagnosing {spec['repo']}", flush=True)
+    t0 = time.perf_counter()
+    torch.cuda.reset_peak_memory_stats()
+    model, _, meta = load_causal_lm(root, device="cuda", dtype="bfloat16")
+    head = model.get_output_embeddings()
+    if (any(p.dtype != torch.bfloat16 for p in model.parameters())
+            or head.weight.dtype != torch.bfloat16):
+        raise ValueError("Expected BF16 weights")
+    model_report: dict = {
+        "repo": spec["repo"],
+        "revision": spec["revision"],
+        "model_artifact_sha256": meta["model_artifact_sha256"],
+        "template_sha256": template_sha256,
+        "button_ids": {k: button_ids(tok, k) for k in BUTTONS},
+        "pad_token_id": tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
+        "calibration": {},
+        "arms": {},
+        "greedy": {},
+    }
+    all_rows: list[dict] = []
+    for key, items in calib_arms.items():
+        summ, rows, ser = _score_diag_batch(model, tok, items, batch_size, name)
+        model_report["calibration"][key] = summ
+        all_rows.extend(ser)
+        if key == "orig_h6_explicit":
+            sample = _select_balanced_h6_sample(items, n_parents=8)
+            sample_ids = {(c.parent, c.question) for c in sample}
+            sample_rows = [r for r in rows if (r[0].parent, r[0].question) in sample_ids]
+            model_report["greedy"]["orig_h6_explicit"] = _run_greedy_sample(
+                model, tok, sample, sample_rows, max_new_tokens=16
+            )
+    for arm_name, items in arms.items():
+        summ, rows, ser = _score_diag_batch(model, tok, items, batch_size, name)
+        model_report["arms"][arm_name] = summ
+        all_rows.extend(ser)
+        if arm_name == "h6_explicit_isolated_membership":
+            sample = _select_balanced_h6_sample(items, n_parents=8)
+            sample_ids = {(c.parent, c.question) for c in sample}
+            sample_rows = [r for r in rows if (r[0].parent, r[0].question) in sample_ids]
+            model_report["greedy"]["h6_explicit_isolated_membership"] = _run_greedy_sample(
+                model, tok, sample, sample_rows, max_new_tokens=16
+            )
+    torch.cuda.synchronize()
+    peak = torch.cuda.max_memory_reserved()
+    total = torch.cuda.get_device_properties(0).total_memory
+    if peak > 0.85 * total:
+        raise RuntimeError("Peak reserved VRAM exceeded 85%.")
+    model_report["total_vram_bytes"] = total
+    model_report["peak_reserved_bytes"] = peak
+    model_report["elapsed_seconds"] = time.perf_counter() - t0
+    return model_report, all_rows
 
-    # Full-vocab calibration on original cases (full + explicit for H5 & H6)
+
+def _build_calib_arms(base_cases) -> dict[str, list[DiagCase]]:
     calib_arms: dict[str, list[DiagCase]] = {}
     for study in ("H5", "H6"):
         for cond in ("full", "explicit"):
@@ -506,15 +669,41 @@ def run_diagnostics(paths: dict[str, Path], out_path: Path, batch_size: int = 4)
                 sub.append(DiagCase(key, study, c.parent, c.question, c.prompt,
                                     c.correct, yb, c.correct == yb))
             calib_arms[key] = sub
+    return calib_arms
+
+
+def run_diagnostics(
+    paths: dict[str, Path],
+    out_path: Path,
+    batch_size: int = 4,
+    rows_out_path: Path | None = None,
+) -> dict:
+    import numpy
+    import safetensors
+    import torch
+    import transformers
+
+    resolved_rows_out = rows_out_path if rows_out_path is not None else _default_rows_out(out_path)
+    for target in (out_path, resolved_rows_out):
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(target)
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
+        raise RuntimeError("A BF16-capable CUDA device is required for diagnostics")
+
+    base_cases = build_cases()
+    arms, arm_digests = build_diagnostic_arms()
+    calib_arms = _build_calib_arms(base_cases)
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    resolved_rows_out.parent.mkdir(parents=True, exist_ok=True)
     report = {
-        "protocol": "receiver_dev_v1_diagnostics",
+        "protocol": "receiver_dev_v2_diagnostics",
         "gate_verdict_allowed": False,
         "seeds": SEEDS,
         "parents_per_study": N_PARENTS,
         "cases_sha256": case_digest(base_cases),
         "arm_sha256": arm_digests,
+        "rows_jsonl": resolved_rows_out.name if resolved_rows_out.parent == out_path.parent else str(resolved_rows_out),
         "python": sys.version,
         "torch": torch.__version__,
         "transformers": transformers.__version__,
@@ -523,79 +712,38 @@ def run_diagnostics(paths: dict[str, Path], out_path: Path, batch_size: int = 4)
         "batch_size": batch_size,
         "models": {},
     }
+    all_rows: list[dict] = []
 
     with gpu_lock(label="model_screening_diagnostics"):
         for name, root in paths.items():
-            spec = MODELS[name]
-            verify_files(root, spec["sha256"])
-            tok = load_tokenizer(root)
-            if not isinstance(tok.chat_template, str) or not tok.chat_template:
-                raise ValueError(f"Expected non-empty string chat_template for {name}")
-            template_sha256 = hashlib.sha256(tok.chat_template.encode()).hexdigest()
-            print(f"Diagnosing {spec['repo']}", flush=True)
-            t0 = time.perf_counter()
-            torch.cuda.reset_peak_memory_stats()
-            model, _, meta = load_causal_lm(root, device="cuda", dtype="bfloat16")
             try:
-                head = model.get_output_embeddings()
-                if (any(p.dtype != torch.bfloat16 for p in model.parameters())
-                        or head.weight.dtype != torch.bfloat16):
-                    raise ValueError("Expected BF16 weights")
-                model_report: dict = {
-                    "repo": spec["repo"],
-                    "revision": spec["revision"],
-                    "model_artifact_sha256": meta["model_artifact_sha256"],
-                    "template_sha256": template_sha256,
-                    "button_ids": {k: button_ids(tok, k) for k in BUTTONS},
-                    "pad_token_id": tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id,
-                    "calibration": {},
-                    "arms": {},
-                    "greedy": {},
-                }
-                for key, items in calib_arms.items():
-                    summ, rows = _score_diag_batch(model, tok, items, batch_size, full_vocab=True)
-                    model_report["calibration"][key] = summ
-                    if key == "orig_h6_explicit":
-                        sample = _select_balanced_h6_sample(items, n_parents=8)
-                        sample_ids = {(c.parent, c.question) for c in sample}
-                        sample_rows = [r for r in rows if (r[0].parent, r[0].question) in sample_ids]
-                        model_report["greedy"]["orig_h6_explicit"] = _run_greedy_sample(
-                            model, tok, sample, sample_rows, max_new_tokens=16
-                        )
-                for arm_name, items in arms.items():
-                    summ, rows = _score_diag_batch(model, tok, items, batch_size, full_vocab=False)
-                    model_report["arms"][arm_name] = summ
-                    if arm_name == "h6_explicit_isolated_membership":
-                        sample = _select_balanced_h6_sample(items, n_parents=8)
-                        sample_ids = {(c.parent, c.question) for c in sample}
-                        sample_rows = [r for r in rows if (r[0].parent, r[0].question) in sample_ids]
-                        model_report["greedy"]["h6_explicit_isolated_membership"] = _run_greedy_sample(
-                            model, tok, sample, sample_rows, max_new_tokens=16
-                        )
-                torch.cuda.synchronize()
-                peak = torch.cuda.max_memory_reserved()
-                total = torch.cuda.get_device_properties(0).total_memory
-                if peak > 0.85 * total:
-                    raise RuntimeError("Peak reserved VRAM exceeded 85%.")
-                model_report["total_vram_bytes"] = total
-                model_report["peak_reserved_bytes"] = peak
-                model_report["elapsed_seconds"] = time.perf_counter() - t0
-                report["models"][name] = model_report
+                model_report, model_rows = _diagnose_single_model(name, root, calib_arms, arms, batch_size)
             finally:
-                del model
                 gc.collect()
                 torch.cuda.empty_cache()
+            report["models"][name] = model_report
+            all_rows.extend(model_rows)
 
-    tmp_path = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    for target in (out_path, resolved_rows_out):
+        if target.exists() or target.is_symlink():
+            raise FileExistsError(target)
+
+    tmp_json = out_path.with_name(f".{out_path.name}.{os.getpid()}.tmp")
+    tmp_rows = resolved_rows_out.with_name(f".{resolved_rows_out.name}.{os.getpid()}.tmp")
     try:
-        tmp_path.write_text(
+        tmp_json.write_text(
             json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
             encoding="utf-8",
         )
-        tmp_path.replace(out_path)
+        with tmp_rows.open("w", encoding="utf-8") as stream:
+            for row in all_rows:
+                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+        tmp_rows.replace(resolved_rows_out)
+        tmp_json.replace(out_path)
     finally:
-        if tmp_path.exists():
-            tmp_path.unlink()
+        for tmp in (tmp_json, tmp_rows):
+            if tmp.exists():
+                tmp.unlink()
     return report
 
 
@@ -611,10 +759,16 @@ def main(argv=None) -> None:
     parser.add_argument("--qwen4b", type=_non_empty_path, required=True)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--out", type=_non_empty_path, required=True)
+    parser.add_argument("--rows-out", type=_non_empty_path, default=None)
     args = parser.parse_args(argv)
     if args.batch_size <= 0:
         parser.error("--batch-size must be positive")
-    report = run_diagnostics({"baseline": args.baseline, "4b": args.qwen4b}, args.out, args.batch_size)
+    report = run_diagnostics(
+        {"baseline": args.baseline, "4b": args.qwen4b},
+        args.out,
+        args.batch_size,
+        rows_out_path=args.rows_out,
+    )
     print(json.dumps({
         name: {k: v["accuracy"] for k, v in m["arms"].items()}
         for name, m in report["models"].items()

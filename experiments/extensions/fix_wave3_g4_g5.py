@@ -693,7 +693,12 @@ def _replay_g4_v3_eval_topology(g2_trials: list[dict[str, Any]]) -> dict[str, An
         ev_wids, _, ev_k_w, ev_q_w, ev_ans = _index_split(ev_a, ev_b, ev_k)
         ev_qs = _flat_q_list(ev_wids, ev_q_w, ev_ans)
     else:
-        layout = [[r["world_id"], r["question_id"], r["stratum"], r["yes_button"]] for r in g2_trials]
+        try:
+            layout = [[r["world_id"], r["question_id"], r["stratum"], r["yes_button"]] for r in g2_trials]
+        except KeyError as exc:
+            raise ValueError(
+                "G2 question layout differs from the archived G4 v3 run. Supply exp_eval for this run."
+            ) from exc
         payload = json.dumps(layout, separators=(",", ":")).encode("utf-8")
         if hashlib.sha256(payload).hexdigest() != _ARCHIVED_G2_LAYOUT_SHA256:
             raise ValueError("G2 question layout differs from the archived G4 v3 run. Supply exp_eval for this run.")
