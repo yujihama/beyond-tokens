@@ -37,8 +37,10 @@ from experiments.extensions.g4_harness import (
     RecordedInterventionEnvironment,
     _intervention_dict,
     _utc_now_iso,
+    build_g4_v3_feature,
     freeze_predictions,
     score_locked_predictions,
+    split_token_ids_for_position,
 )
 from experiments.extensions.run_g2_g5_exploratory import (
     EXP_DATA_DIR,
@@ -196,10 +198,20 @@ def main() -> None:
         print(f"  Restored RAW_exploratory exp_eval acc={ev_raw_res['acc']:.6f} NONE={ev_none_res['acc']:.6f}", flush=True)
 
         # ================================================================
-        # STAGE 3: G4 on REAL QWEN_15B interventions (32 envs x 24 eval = 768)
+        # STAGE 3: G4 v3 on REAL QWEN_15B interventions (32 envs x 24 eval = 768)
         # ================================================================
         t3 = time.perf_counter()
-        print("[Stage 3] Building and running G4 on REAL QWEN_15B interventions...", flush=True)
+        g4_v3_dir = G4_OUT / "v3_clean_features_and_position"
+        trace_path = g4_v3_dir / "research_agent.jsonl"
+        pred_path = g4_v3_dir / "predictions_locked.jsonl"
+        lock_path = g4_v3_dir / "prediction_lock.json"
+        gt_path = g4_v3_dir / "ground_truth_eval.jsonl"
+        if pred_path.exists() or lock_path.exists():
+            raise FileExistsError(
+                f"Refusing to overwrite existing locked G4 predictions in {g4_v3_dir}. Use a new versioned directory."
+            )
+        g4_v3_dir.mkdir(parents=True, exist_ok=True)
+        print("[Stage 3] Building and running G4 v3 on REAL QWEN_15B interventions...", flush=True)
         by_bits: dict[str, list[int]] = {}
         for wi, w in enumerate(ev_wids):
             by_bits.setdefault(ev_k_w[w]["bits"], []).append(wi)
@@ -211,26 +223,29 @@ def main() -> None:
         g4_envs: list[RecordedInterventionEnvironment] = []
         iv_features_map: dict[str, np.ndarray] = {}
         rng_g4 = random.Random(20261227)
+        token_cache: dict[str, tuple[list[int], list[str]]] = {}
+
+        def _get_base_tokens(text: str) -> tuple[list[int], list[str]]:
+            if text not in token_cache:
+                base_ids = tok_g3.encode(text, add_special_tokens=False)
+                pieces = [tok_g3.decode([tid]) for tid in base_ids]
+                token_cache[text] = (base_ids, pieces)
+            return token_cache[text]
 
         def eval_single_custom(z_vec_np: np.ndarray, q_dict: dict, pos_mode: int) -> float:
             z_t = torch.tensor(z_vec_np, dtype=torch.float32, device="cuda").unsqueeze(0)
+            base_ids, pieces = _get_base_tokens(q_dict["text"])
+            pre_ids, post_ids = split_token_ids_for_position(base_ids, pieces, pos_mode)
+            assert pre_ids + post_ids == base_ids
             with torch.inference_mode():
                 msg_e = apply_raw_adapter(z_t).to(dtype=model_dtype).unsqueeze(1)
-                if pos_mode == 0:
-                    pre = tok_g3.encode(q_dict["text"], add_special_tokens=False)
-                    qe = emb_g3(torch.tensor([pre], device="cuda")).to(dtype=model_dtype)
-                    emb_seq = torch.cat([msg_e, qe], dim=1)
-                elif pos_mode == 1:
-                    lines = q_dict["text"].lstrip("\n").split("\n")
-                    p1 = "\n" + lines[0] + "\n"
-                    p2 = "\n".join(lines[1:])
-                    e1 = emb_g3(torch.tensor([tok_g3.encode(p1, add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
-                    e2 = emb_g3(torch.tensor([tok_g3.encode(p2, add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
-                    emb_seq = torch.cat([e1, msg_e, e2], dim=1)
-                else:
-                    sep_e = emb_g3(torch.tensor([tok_g3.encode("\n情報:", add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
-                    qe = emb_g3(torch.tensor([tok_g3.encode(q_dict["text"], add_special_tokens=False)], device="cuda")).to(dtype=model_dtype)
-                    emb_seq = torch.cat([sep_e, msg_e, qe], dim=1)
+                parts = []
+                if pre_ids:
+                    parts.append(emb_g3(torch.tensor([pre_ids], device="cuda")).to(dtype=model_dtype))
+                parts.append(msg_e)
+                if post_ids:
+                    parts.append(emb_g3(torch.tensor([post_ids], device="cuda")).to(dtype=model_dtype))
+                emb_seq = torch.cat(parts, dim=1)
                 hid = model_g3.model(inputs_embeds=emb_seq, attention_mask=None, use_cache=False, return_dict=True).last_hidden_state
                 lo = F.linear(hid[:, -1, :].float(), w01_g3)[0]
                 pr1 = float(torch.sigmoid(lo[1] - lo[0]).item())
@@ -247,6 +262,7 @@ def main() -> None:
             z_self = Z_ev_np[wi].copy()
             donors = rng_g4.sample([j for j in range(len(ev_wids)) if j != wi], 12)
             q_base = ev_qs[wi * 6 + 0]
+            q_base_1 = ev_qs[wi * 6 + 1]
             p_base = base_pyes[(wi, 0)]
             spec_list = []
             cid = 0
@@ -258,13 +274,9 @@ def main() -> None:
                     z_mod[comp] = 0.0
                     p_aft = eval_single_custom(z_mod, q_use, 0)
                     iv = Intervention(f"{eid}_IV{cid:03d}", eid, "suppress_component", comp, 0, q_use["q_idx"] == 1, 0, 1.0)
-                    feat = np.zeros(17, dtype=np.float64)
-                    feat[0] = 1.0
-                    feat[4 + comp] = 1.0
-                    feat[7] = 1.0
-                    feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
-                    feat[11 + q_use["area_idx"]] = 1.0
-                    feat[14 + comp] = -z_self[comp]
+                    z_delta = np.zeros(3, dtype=np.float64)
+                    z_delta[comp] = -z_self[comp]
+                    feat = build_g4_v3_feature("suppress_component", comp, 0, z_delta, q_use, q_use)
                     spec_list.append((iv, round(p_aft - base_pyes[(wi, q_local)], 6), feat))
                     cid += 1
             # 16 swap_signal
@@ -274,51 +286,29 @@ def main() -> None:
                     q_use = ev_qs[wi * 6 + q_local]
                     p_aft = eval_single_custom(z_don, q_use, 0)
                     iv = Intervention(f"{eid}_IV{cid:03d}", eid, "swap_signal", 0, 0, False, 1 if z_don[q_use["area_idx"]] >= z_self[q_use["area_idx"]] else -1, 1.0)
-                    feat = np.zeros(17, dtype=np.float64)
-                    feat[1] = 1.0
-                    feat[7] = 1.0
-                    feat[11 + q_use["area_idx"]] = 1.0
-                    feat[14:17] = z_don - z_self
+                    feat = build_g4_v3_feature("swap_signal", 0, 0, z_don - z_self, q_use, q_use)
                     spec_list.append((iv, round(p_aft - base_pyes[(wi, q_local)], 6), feat))
                     cid += 1
-            # 12 change_position
+            # 12 change_position (identical base_token_ids, no extra text added)
             for pos_m in (1, 2):
                 for q_local in range(6):
                     q_use = ev_qs[wi * 6 + q_local]
                     p_aft = eval_single_custom(z_self, q_use, pos_m)
                     iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_position", 0, pos_m, q_use["q_idx"] == 1, 0, 1.0)
-                    feat = np.zeros(17, dtype=np.float64)
-                    feat[2] = 1.0
-                    feat[7 + pos_m] = 1.0
-                    feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
-                    feat[11 + q_use["area_idx"]] = 1.0
+                    feat = build_g4_v3_feature("change_position", 0, pos_m, np.zeros(3, dtype=np.float64), q_use, q_use)
                     spec_list.append((iv, round(p_aft - base_pyes[(wi, q_local)], 6), feat))
                     cid += 1
-            # 12 clean change_question (zero q_local=0 self-comparisons):
-            #   self: q_local in (1..5) vs base 0 + q_local=2 vs base 1
-            #   donor: q_local in (1..5) vs base 0 + q_local=2 vs base 1
+            # 12 clean change_question (zero q_local=0 self-comparisons, encoding BOTH before and after questions)
             for q_local in (1, 2, 3, 4, 5):
                 q_use = ev_qs[wi * 6 + q_local]
                 p_aft = base_pyes[(wi, q_local)]
                 iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_use["area_idx"], 0, q_use["q_idx"] == 1, 0, 1.0)
-                feat = np.zeros(17, dtype=np.float64)
-                feat[3] = 1.0
-                feat[4 + q_use["area_idx"]] = 1.0
-                feat[7] = 1.0
-                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
-                feat[11 + q_use["area_idx"]] = 1.0
-                feat[14:17] = z_self
+                feat = build_g4_v3_feature("change_question", q_use["area_idx"], 0, z_self, q_base, q_use)
                 spec_list.append((iv, round(p_aft - p_base, 6), feat))
                 cid += 1
             q_self_2 = ev_qs[wi * 6 + 2]
             iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_self_2["area_idx"], 0, q_self_2["q_idx"] == 1, 0, 1.0)
-            feat = np.zeros(17, dtype=np.float64)
-            feat[3] = 1.0
-            feat[4 + q_self_2["area_idx"]] = 1.0
-            feat[7] = 1.0
-            feat[10] = 1.0 if q_self_2["q_idx"] == 1 else 0.0
-            feat[11 + q_self_2["area_idx"]] = 1.0
-            feat[14:17] = z_self
+            feat = build_g4_v3_feature("change_question", q_self_2["area_idx"], 0, z_self, q_base_1, q_self_2)
             spec_list.append((iv, round(base_pyes[(wi, 2)] - base_pyes[(wi, 1)], 6), feat))
             cid += 1
 
@@ -328,25 +318,13 @@ def main() -> None:
                 q_use = ev_qs[wi * 6 + q_local]
                 p_aft = eval_single_custom(z_don_cq, q_use, 0)
                 iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_use["area_idx"], 0, q_use["q_idx"] == 1, 1, 1.0)
-                feat = np.zeros(17, dtype=np.float64)
-                feat[3] = 1.0
-                feat[4 + q_use["area_idx"]] = 1.0
-                feat[7] = 1.0
-                feat[10] = 1.0 if q_use["q_idx"] == 1 else 0.0
-                feat[11 + q_use["area_idx"]] = 1.0
-                feat[14:17] = z_don_cq
+                feat = build_g4_v3_feature("change_question", q_use["area_idx"], 0, z_don_cq, q_base, q_use)
                 spec_list.append((iv, round(p_aft - p_base_don, 6), feat))
                 cid += 1
-            p_don_1 = eval_single_custom(z_don_cq, ev_qs[wi * 6 + 1], 0)
+            p_don_1 = eval_single_custom(z_don_cq, q_base_1, 0)
             p_don_2 = eval_single_custom(z_don_cq, q_self_2, 0)
             iv = Intervention(f"{eid}_IV{cid:03d}", eid, "change_question", q_self_2["area_idx"], 0, q_self_2["q_idx"] == 1, 1, 1.0)
-            feat = np.zeros(17, dtype=np.float64)
-            feat[3] = 1.0
-            feat[4 + q_self_2["area_idx"]] = 1.0
-            feat[7] = 1.0
-            feat[10] = 1.0 if q_self_2["q_idx"] == 1 else 0.0
-            feat[11 + q_self_2["area_idx"]] = 1.0
-            feat[14:17] = z_don_cq
+            feat = build_g4_v3_feature("change_question", q_self_2["area_idx"], 0, z_don_cq, q_base_1, q_self_2)
             spec_list.append((iv, round(p_don_2 - p_don_1, 6), feat))
             cid += 1
             # 4 extra swap_signal -> total = 56
@@ -355,11 +333,7 @@ def main() -> None:
                 q_use = ev_qs[wi * 6 + 4]
                 p_aft = eval_single_custom(z_don, q_use, 0)
                 iv = Intervention(f"{eid}_IV{cid:03d}", eid, "swap_signal", 2, 0, False, 1 if z_don[2] >= z_self[2] else -1, 1.0)
-                feat = np.zeros(17, dtype=np.float64)
-                feat[1] = 1.0
-                feat[7] = 1.0
-                feat[13] = 1.0
-                feat[14:17] = z_don - z_self
+                feat = build_g4_v3_feature("swap_signal", 2, 0, z_don - z_self, q_use, q_use)
                 spec_list.append((iv, round(p_aft - base_pyes[(wi, 4)], 6), feat))
                 cid += 1
             assert len(spec_list) == 56
@@ -379,7 +353,7 @@ def main() -> None:
             )
 
         class SharedRealBayesPredictor:
-            def __init__(self, dim: int = 17, lam: float = 1.0, sigma: float = 0.12):
+            def __init__(self, dim: int = 23, lam: float = 1.0, sigma: float = 0.12):
                 self.dim = dim
                 self.lam = lam
                 self.sigma = sigma
@@ -423,9 +397,6 @@ def main() -> None:
                         best_iv = iv
                 return best_iv
 
-        trace_path = G4_OUT / "research_agent.jsonl"
-        pred_path = G4_OUT / "predictions_locked.jsonl"
-        lock_path = G4_OUT / "prediction_lock.json"
         g4_logs: list[dict[str, Any]] = []
         g4_preds: list[dict[str, Any]] = []
         g4_comp: dict[str, int] = {"ai_c": 0, "fixed": 0, "random": 0}
@@ -434,7 +405,7 @@ def main() -> None:
             eval_qs = env.public_eval_queries()
             for ci, cond in enumerate(("ai_c", "fixed", "random")):
                 proxy = ExplorationProxy(env, budget=20)
-                pred = SharedRealBayesPredictor()
+                pred = SharedRealBayesPredictor(dim=23)
                 for iv, dy in env.public_initial_observations():
                     pred.update(iv_features_map[iv.intervention_id], dy)
                 rng_sel = random.Random(20261227 + ci * 1009 + int(env.env_id[3:]) * 13)
@@ -458,7 +429,7 @@ def main() -> None:
                         "condition": cond,
                         "budget_used": proxy.budget_used,
                         "timestamp_before": ts_b,
-                        "hypotheses": ["gaussian_ridge_posterior_v1"],
+                        "hypotheses": ["gaussian_ridge_posterior_v3_23d"],
                         "one_intervention": _intervention_dict(chosen),
                         "invariant_control": "change_position_non_active_area",
                         "predicted_direction": pdir,
@@ -482,7 +453,7 @@ def main() -> None:
                         "condition": cond,
                         "budget_used": proxy.budget_used,
                         "timestamp_before": None,
-                        "hypotheses": ["gaussian_ridge_posterior_v1"],
+                        "hypotheses": ["gaussian_ridge_posterior_v3_23d"],
                         "one_intervention": _intervention_dict(iv),
                         "invariant_control": None,
                         "predicted_direction": pdir,
@@ -498,23 +469,46 @@ def main() -> None:
                     g4_preds.append(row_p)
 
         _write_jsonl(trace_path, g4_logs)
-        g4_manifest = freeze_predictions(g4_preds, pred_path, lock_path, extra_manifest=META_BASE)
-        gt_by_env = {env.env_id: env.export_ground_truth_for_scorer() for env in g4_envs}
-        g4_score = score_locked_predictions(pred_path, lock_path, gt_by_env, draws=10_000, seed=20261227)
+        g4_manifest = freeze_predictions(
+            g4_preds,
+            pred_path,
+            lock_path,
+            extra_manifest=META_BASE,
+            spec_version="g4_v3",
+        )
+        gt_by_env = {env.env_id: env.export_ground_truth_for_scorer(spec_version="g4_v3") for env in g4_envs}
+        gt_rows = []
+        for eid in sorted(gt_by_env):
+            for iid in sorted(gt_by_env[eid]):
+                rec = dict(gt_by_env[eid][iid])
+                rec["record_type"] = "eval_ground_truth_v3"
+                gt_rows.append(rec)
+        _write_jsonl(gt_path, gt_rows)
+        g4_score = score_locked_predictions(
+            pred_path,
+            lock_path,
+            gt_by_env,
+            draws=10_000,
+            seed=20261227,
+            expected_spec_version="g4_v3",
+        )
         g4_summary = {
             **common_stamp,
+            "intervention_spec_version": "g4_v3",
+            "feature_dim": 23,
+            "position_insertion_mode": "same_base_token_ids_no_added_text",
             "elapsed_sec": round(time.perf_counter() - t3, 2),
             "peak_vram_mib": round(torch.cuda.max_memory_allocated() / (1024 * 1024), 2),
-            "data_origin": "REAL_QWEN15B_RAW_EXPLORATORY_INTERVENTIONS",
+            "data_origin": "REAL_QWEN15B_RAW_EXPLORATORY_INTERVENTIONS_V3_CLEAN_FEATS_POS",
             "total_exploration_records": len(g4_logs),
             "total_locked_predictions": len(g4_preds),
             "compute_ops_by_condition": g4_comp,
             "lock_manifest": g4_manifest,
             "scoring": g4_score,
         }
-        write_json(G4_OUT / "g4_real_summary.json", g4_summary)
+        write_json(g4_v3_dir / "g4_real_v3_summary.json", g4_summary)
         print(
-            f"[Stage 3 done] G4 ai_c={g4_score['metrics_by_condition']['ai_c']['accuracy']:.4f} "
+            f"[Stage 3 done] G4 v3 ai_c={g4_score['metrics_by_condition']['ai_c']['accuracy']:.4f} "
             f"fixed={g4_score['metrics_by_condition']['fixed']['accuracy']:.4f} "
             f"rnd={g4_score['metrics_by_condition']['random']['accuracy']:.4f} "
             f"flat_base={g4_score['flat_baseline_accuracy']:.4f} ({g4_summary['elapsed_sec']}s)",

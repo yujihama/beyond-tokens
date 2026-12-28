@@ -38,9 +38,78 @@ from experiments.study5 import l5_text as t5
 DATA_DIR = ROOT / "results" / "H5" / "data"
 OUT_DIR = ROOT / "results" / "H5"
 PROTOCOL_VERSION = "h5_v1"
+SENDER_PROMPT_VERSION = "h5_sender_latent_v1"
 DEFAULT_SEEDS = [101, 202, 303, 404, 505]
 # 16 single-token trailing markers verified at runtime against the tokenizer.
 SLOT_MARKER_CHAR = "｜"
+
+
+def resolve_slot_token_id(tokenizer) -> int:
+    slot_ids = tokenizer.encode(SLOT_MARKER_CHAR, add_special_tokens=False)
+    if len(slot_ids) != 1:
+        slot_ids = tokenizer.encode("|", add_special_tokens=False)
+        if len(slot_ids) != 1:
+            raise ValueError("1トークンの固定末尾記号が見つかりません。")
+    return int(slot_ids[0])
+
+
+def compute_sender_prompts_sha256(sender_rows: Sequence[Mapping[str, Any]]) -> str:
+    h = hashlib.sha256()
+    for row in sender_rows:
+        prompt = t5.build_sender_prompt(row["roads"], "latent") + "\n"
+        h.update(prompt.encode("utf-8"))
+        h.update(b"\x00")
+    return h.hexdigest()
+
+
+def build_sender_cache_meta(
+    sender_rows: Sequence[Mapping[str, Any]],
+    tokenizer,
+    model_revision: str,
+    four_layers: Sequence[int],
+) -> dict[str, Any]:
+    return {
+        "world_ids": [str(r["world_id"]) for r in sender_rows],
+        "prompts_sha256": compute_sender_prompts_sha256(sender_rows),
+        "model_revision": str(model_revision),
+        "four_layers": [int(x) for x in four_layers],
+        "slot_token_id": resolve_slot_token_id(tokenizer),
+        "trailing_slot_count": int(h5c.TRAILING_SLOT_COUNT),
+        "prompt_version": SENDER_PROMPT_VERSION,
+    }
+
+
+def load_or_extract_sender_cache(
+    cache_path: Path,
+    sender_rows: Sequence[Mapping[str, Any]],
+    tokenizer,
+    model_revision: str,
+    four_layers: Sequence[int],
+    extract_fn,
+):
+    """Load sender cache only if wrapped with metadata matching every identity field; otherwise re-extract."""
+    import torch
+
+    cache_path = Path(cache_path)
+    expected_meta = build_sender_cache_meta(sender_rows, tokenizer, model_revision, four_layers)
+    reason = "missing"
+    if cache_path.is_file():
+        loaded = torch.load(cache_path, map_location="cpu", weights_only=False)
+        if (
+            isinstance(loaded, dict)
+            and "features" in loaded
+            and "meta" in loaded
+            and isinstance(loaded["meta"], dict)
+            and loaded["meta"] == expected_meta
+            and hasattr(loaded["features"], "shape")
+            and int(loaded["features"].shape[0]) == len(sender_rows)
+        ):
+            return loaded["features"], {"cache_status": "hit", "meta": expected_meta}
+        reason = "legacy_bare_tensor" if not isinstance(loaded, dict) else "meta_mismatch"
+    features = extract_fn(sender_rows)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    torch.save({"features": features, "meta": expected_meta}, cache_path)
+    return features, {"cache_status": f"reextracted:{reason}", "meta": expected_meta}
 
 
 def sha256_file(path: Path) -> str:
@@ -967,15 +1036,24 @@ def mode_eval(args):
         full_eval_summary = {k: v for k, v in full_eval.items() if k != "predictions"}
         print(f"[h5_eval] FULL extra={full_eval_summary['extra_accuracy']} basic={full_eval_summary['basic_accuracy']}", flush=True)
 
-        # Reuse cached sender features for train/dev_basic/probe_train; extract eval_pairs once.
+        # Reuse cached sender features only when full cache metadata matches; extract eval_pairs fresh.
+        def _extract_fn(rows):
+            return _extract_sender_features(model, tokenizer, rows, four_layers, batch_size=16)
+
         def _load_or_extract(sname: str, rows):
-            cpt = cache_dir / f"{sname}_4l16.pt"
-            if sname != "eval_pairs" and cpt.is_file():
-                ft = torch.load(cpt, map_location="cpu")
-                print(f"[h5_eval] loaded cached {sname} {tuple(ft.shape)}", flush=True)
+            if sname == "eval_pairs":
+                ft = _extract_fn(rows)
+                print(f"[h5_eval] extracted {sname} {tuple(ft.shape)}", flush=True)
                 return ft
-            ft = _extract_sender_features(model, tokenizer, rows, four_layers, batch_size=16)
-            print(f"[h5_eval] extracted {sname} {tuple(ft.shape)}", flush=True)
+            ft, cinfo = load_or_extract_sender_cache(
+                cache_dir / f"{sname}_4l16.pt",
+                rows,
+                tokenizer,
+                model_meta["model_revision"],
+                four_layers,
+                _extract_fn,
+            )
+            print(f"[h5_eval] {sname} {tuple(ft.shape)} ({cinfo['cache_status']})", flush=True)
             return ft
 
         tr_feats = _load_or_extract("train", sp["train"]["sender_A"])

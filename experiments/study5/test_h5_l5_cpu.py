@@ -19,6 +19,9 @@ from experiments.study5 import data_h5_l5 as d5
 from experiments.study5 import h5_config as h5c
 from experiments.study5 import l5_pipeline as l5p
 from experiments.study5 import l5_text as t5
+from experiments.study5 import rescore_l5_cpu as rl5
+from experiments.study5 import run_h5 as rh5
+from experiments.study5 import run_l5 as rl5_gpu
 
 
 class Study5PipelineCpuTests(unittest.TestCase):
@@ -170,11 +173,13 @@ class Study5PipelineCpuTests(unittest.TestCase):
         )
         self.assertEqual(rev_conf["final_values"]["北"], "矛盾")
 
-        # Verify protocol message/trial templates accept the produced fact_review dict.
+        # Verify protocol message/trial templates accept fact_review once extractor_version is stripped.
+        self.assertEqual(rev_count["extractor_version"], l5p.L5_EXTRACTOR_V3)
+        fr_for_msg = {k: v for k, v in rev_count.items() if k != "extractor_version"}
         msg = make_message_record(
             experiment="L5",
             medium="text",
-            fact_review=rev_count,
+            fact_review=fr_for_msg,
         )
         trial = make_trial_record(experiment="L5", condition="long")
         self.assertEqual(msg["record_type"], "message")
@@ -331,6 +336,230 @@ class Study5PipelineCpuTests(unittest.TestCase):
                 parsed = json.loads(proc.stdout)
                 self.assertEqual(parsed["mode"], mode)
                 self.assertEqual(parsed["parents"], 4)
+
+    def test_l5_v3_contradiction_first_and_version_separation(self):
+        # Reviewer 3-line contradiction example: route intersection is 1, enumerated list has 2.
+        text_3line = (
+            "北区画 経路1: B00000001 -> B00000002 -> B00000003\n"
+            "北区画 経路2: B00000001 -> B00000004 -> B00000005\n"
+            "北区画の共通橋はB00000001、B00000002です。"
+        )
+        gold_roads = [
+            {"area": "北", "routes": [["B00000001", "B00000002", "B00000003"], ["B00000001", "B00000004", "B00000005"]]},
+            {"area": "中央", "routes": [["B00000011", "B00000012", "B00000013"], ["B00000014", "B00000015", "B00000016"]]},
+            {"area": "南", "routes": [["B00000021", "B00000022", "B00000023"], ["B00000024", "B00000025", "B00000026"]]},
+        ]
+        rev_v3 = l5p.review_received_text_blind(text_3line, gold_roads=gold_roads)
+        self.assertEqual(rev_v3["extractor_version"], l5p.L5_EXTRACTOR_V3)
+        self.assertEqual(rev_v3["final_values"]["北"], "矛盾")
+        self.assertEqual(rev_v3["correct_after_freeze"], 0)
+
+        # Direct v3 adjudication must still return '矛盾' even if v1/v2 passed '不明' or v1 passed '矛盾'.
+        adj_unk, _ = l5p.adjudicate_facts_v3(
+            text_3line, "北", "不明", "不明", extractor_version=l5p.L5_EXTRACTOR_V3
+        )
+        self.assertEqual(adj_unk, "矛盾")
+        adj_v1_conf, _ = l5p.adjudicate_facts_v3(
+            "北区画 経路1: B00000001 -> B00000002 -> B00000003\n"
+            "北区画 経路2: B00000001 -> B00000002 -> B00000005",
+            "北",
+            "矛盾",
+            2,
+            extractor_version=l5p.L5_EXTRACTOR_V3,
+        )
+        self.assertEqual(adj_v1_conf, "矛盾")
+
+        # Legacy v2 branch remains reproducible only when explicitly requested.
+        adj_v2_legacy, _ = l5p.adjudicate_facts_v3(
+            text_3line, "北", "不明", 1, extractor_version=l5p.L5_EXTRACTOR_V2
+        )
+        self.assertEqual(adj_v2_legacy, 1)
+        rev_v2 = l5p.review_received_text_blind(text_3line, gold_roads=gold_roads, extractor_version=l5p.L5_EXTRACTOR_V2)
+        self.assertEqual(rev_v2["extractor_version"], l5p.L5_EXTRACTOR_V2)
+
+        # v1 is a historical record label without retained regex and must raise RuntimeError.
+        with self.assertRaises(RuntimeError):
+            l5p.adjudicate_facts_v3(text_3line, "北", "不明", "不明", extractor_version=l5p.L5_EXTRACTOR_V1)
+        with self.assertRaises(RuntimeError):
+            l5p.review_received_text_blind(text_3line, extractor_version=l5p.L5_EXTRACTOR_V1)
+
+    def test_l5_eval_and_rescore_version_and_outdir_guards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # v1 forbidden on both run_l5 and rescore_l5_cpu.
+            with self.assertRaises(RuntimeError):
+                rl5_gpu.validate_l5_eval_args(l5p.L5_EXTRACTOR_V1, tmp_path / "new_out")
+            with self.assertRaises(RuntimeError):
+                rl5._guard_rescore_args(l5p.L5_EXTRACTOR_V1, tmp_path / "new_out")
+            # Direct write to results/L5 forbidden.
+            with self.assertRaises(RuntimeError):
+                rl5_gpu.validate_l5_eval_args(l5p.L5_EXTRACTOR_V3, ROOT / "results" / "L5")
+            with self.assertRaises(RuntimeError):
+                rl5._guard_rescore_args(l5p.L5_EXTRACTOR_V3, ROOT / "results" / "L5")
+            # Existing L5.csv or l5_summary.json rejected.
+            out_csv = tmp_path / "has_csv"
+            out_csv.mkdir()
+            (out_csv / "L5.csv").write_text("parent_id\n", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                rl5_gpu.validate_l5_eval_args(l5p.L5_EXTRACTOR_V3, out_csv)
+            out_sum = tmp_path / "has_sum"
+            out_sum.mkdir()
+            (out_sum / "l5_summary.json").write_text("{}", encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                rl5_gpu.validate_l5_eval_args(l5p.L5_EXTRACTOR_V3, out_sum)
+
+            # mode_eval must stop before touching dataset or GPU lock.
+            orig_read = d5.read_dataset
+            d5.read_dataset = lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("read_dataset should not be called"))
+            try:
+                class _Args:
+                    extractor_version = l5p.L5_EXTRACTOR_V1
+                    out_dir = tmp_path / "clean_out"
+                    prereg = ROOT / "results" / "H5" / "prereg_config.json"
+
+                with self.assertRaises(RuntimeError):
+                    rl5_gpu.mode_eval(_Args())
+            finally:
+                d5.read_dataset = orig_read
+
+    def test_h5_sender_cache_identity_verification(self):
+        import torch
+
+        class _DummyTok:
+            def encode(self, text: str, add_special_tokens: bool = False) -> list[int]:
+                if text == rh5.SLOT_MARKER_CHAR:
+                    return [130957]
+                return [1, 2]
+
+        ds = d5.generate_dataset(seed=11, config={
+            "train_per_pattern": 2,
+            "dev_basic_per_pattern": 2,
+            "probe_train_pairs": 12,
+            "dev_pairs": 12,
+            "eval_pairs": 12,
+        })
+        base_rows = ds["splits"]["train"]["sender_A"][:2]
+        row1 = dict(base_rows[0], world_id="W76DA606E")
+        row2 = dict(base_rows[1], world_id="W3D35D7D9")
+        rows = [row1, row2]
+        tok = _DummyTok()
+        calls = {"n": 0}
+
+        def _extract(cur_rows):
+            calls["n"] += 1
+            base = float(calls["n"] * 10)
+            return torch.tensor(
+                [[[[base + i for _ in range(4)] for _ in range(16)] for _ in range(4)] for i in range(len(cur_rows))],
+                dtype=torch.bfloat16,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cpath = Path(tmp) / "train_4l16.pt"
+            # (a) Missing cache -> extract & save wrapped dict with metadata.
+            f1, info1 = rh5.load_or_extract_sender_cache(cpath, rows, tok, "rev_a", [6, 13, 20, 27], _extract)
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(info1["cache_status"], "reextracted:missing")
+            saved = torch.load(cpath, map_location="cpu", weights_only=False)
+            self.assertIsInstance(saved, dict)
+            self.assertEqual(
+                set(saved["meta"].keys()),
+                {
+                    "world_ids",
+                    "prompts_sha256",
+                    "model_revision",
+                    "four_layers",
+                    "slot_token_id",
+                    "trailing_slot_count",
+                    "prompt_version",
+                },
+            )
+            self.assertEqual(saved["meta"]["world_ids"], ["W76DA606E", "W3D35D7D9"])
+            self.assertEqual(saved["meta"]["trailing_slot_count"], 16)
+
+            # (b) Identical request -> cache hit.
+            f2, info2 = rh5.load_or_extract_sender_cache(cpath, rows, tok, "rev_a", [6, 13, 20, 27], _extract)
+            self.assertEqual(calls["n"], 1)
+            self.assertEqual(info2["cache_status"], "hit")
+            self.assertTrue(torch.equal(f1, f2))
+
+            # (c) Legacy bare tensor -> re-extract and upgrade file format.
+            torch.save(f1, cpath)
+            f3, info3 = rh5.load_or_extract_sender_cache(cpath, rows, tok, "rev_a", [6, 13, 20, 27], _extract)
+            self.assertEqual(calls["n"], 2)
+            self.assertEqual(info3["cache_status"], "reextracted:legacy_bare_tensor")
+            self.assertIsInstance(torch.load(cpath, map_location="cpu", weights_only=False), dict)
+            self.assertFalse(torch.equal(f1, f3))
+
+            # (d) Swapped leading rows W76DA606E <-> W3D35D7D9 -> re-extract.
+            _, info4 = rh5.load_or_extract_sender_cache(cpath, [row2, row1], tok, "rev_a", [6, 13, 20, 27], _extract)
+            self.assertEqual(calls["n"], 3)
+            self.assertEqual(info4["cache_status"], "reextracted:meta_mismatch")
+            self.assertEqual(info4["meta"]["world_ids"], ["W3D35D7D9", "W76DA606E"])
+
+            # (e) Different model_revision -> re-extract.
+            _, info5 = rh5.load_or_extract_sender_cache(cpath, [row2, row1], tok, "rev_b", [6, 13, 20, 27], _extract)
+            self.assertEqual(calls["n"], 4)
+            self.assertEqual(info5["cache_status"], "reextracted:meta_mismatch")
+
+            # (f) Different four_layers -> re-extract.
+            _, info6 = rh5.load_or_extract_sender_cache(cpath, [row2, row1], tok, "rev_b", [5, 13, 20, 27], _extract)
+            self.assertEqual(calls["n"], 5)
+            self.assertEqual(info6["cache_status"], "reextracted:meta_mismatch")
+
+    def test_l5_verify_prereg_matches_h5_newline_and_content_checks(self):
+        orig_cfg_path = ROOT / "results" / "H5" / "prereg_config.json"
+        orig_h5_sum_path = ROOT / "results" / "H5" / "h5_summary.json"
+        orig_bytes = orig_cfg_path.read_bytes()
+        h5_summary = json.loads(orig_h5_sum_path.read_text(encoding="utf-8"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            # (a) Exact CRLF match passes (construct CRLF explicitly so test works in both CRLF and LF/git-archive checkouts).
+            exact_copy = tmp_path / "prereg_exact.json"
+            crlf_bytes = orig_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n").replace(b"\n", b"\r\n")
+            exact_copy.write_bytes(crlf_bytes)
+            res_exact = rl5_gpu.verify_prereg_matches_h5(exact_copy, h5_summary)
+            self.assertTrue(res_exact["exact_raw_match"])
+            self.assertFalse(res_exact["newline_diff_only"])
+
+            # (b) Pure LF-normalized copy (94da0bfa... vs 474af5b3...) passes with newline_diff_only=True.
+            lf_copy = tmp_path / "prereg_lf.json"
+            lf_bytes = orig_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+            lf_copy.write_bytes(lf_bytes)
+            res_lf = rl5_gpu.verify_prereg_matches_h5(lf_copy, h5_summary)
+            self.assertFalse(res_lf["exact_raw_match"])
+            self.assertTrue(res_lf["newline_diff_only"])
+            self.assertEqual(res_lf["lf_config_sha256"], "94da0bfaa4bd1bc2356b0c463e06cada73467607f727f3a553bcab2637786cb5")
+            self.assertEqual(res_lf["h5_recorded_config_sha256"], "474af5b3f46117d880d3bfcf52d091a5368bf9b77ed78e1936a8626ec2635d27")
+
+            # (c) Modified l5_long_limit fails (even if absent from h5_summary, and also explicitly when present).
+            cfg_obj = json.loads(orig_bytes.decode("utf-8"))
+            bad_limit_cfg = dict(cfg_obj, l5_long_limit=1024)
+            bad_limit_path = tmp_path / "prereg_bad_limit.json"
+            bad_limit_path.write_text(json.dumps(bad_limit_cfg, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                rl5_gpu.verify_prereg_matches_h5(bad_limit_path, h5_summary)
+            h5_with_limit = dict(h5_summary, l5_long_limit=2048)
+            with self.assertRaisesRegex(ValueError, "l5_long_limit"):
+                rl5_gpu.verify_prereg_matches_h5(bad_limit_path, h5_with_limit)
+
+            # (d) Modified eval_pairs_total fails.
+            bad_pairs_path = tmp_path / "prereg_bad_pairs.json"
+            bad_pairs_path.write_text(json.dumps(dict(cfg_obj, eval_pairs_total=60), indent=2), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "評価対数"):
+                rl5_gpu.verify_prereg_matches_h5(bad_pairs_path, h5_summary)
+
+            # (e) Modified model_revision fails.
+            bad_rev_path = tmp_path / "prereg_bad_rev.json"
+            bad_rev_path.write_text(json.dumps(dict(cfg_obj, model_revision="deadbeef"), indent=2), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "model_revision"):
+                rl5_gpu.verify_prereg_matches_h5(bad_rev_path, h5_summary)
+
+            # (f) Modified prereg_md_sha256 fails.
+            bad_md_path = tmp_path / "prereg_bad_md.json"
+            bad_md_path.write_text(json.dumps(dict(cfg_obj, prereg_md_sha256="0" * 64), indent=2), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "SHA-256"):
+                rl5_gpu.verify_prereg_matches_h5(bad_md_path, h5_summary)
 
 
 if __name__ == "__main__":

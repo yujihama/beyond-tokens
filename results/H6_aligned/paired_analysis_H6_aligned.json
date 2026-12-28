@@ -1,0 +1,47 @@
+{
+  "mode": "H6",
+  "parents": 128,
+  "strata": {
+    "s00": 8,
+    "s01": 8,
+    "s02": 8,
+    "s03": 8,
+    "s04": 8,
+    "s05": 8,
+    "s06": 8,
+    "s07": 8,
+    "s08": 8,
+    "s09": 8,
+    "s10": 8,
+    "s11": 8,
+    "s12": 8,
+    "s13": 8,
+    "s14": 8,
+    "s15": 8
+  },
+  "seed": 20261227,
+  "draws": 10000,
+  "means": {
+    "main": 0.485677083333,
+    "control1": 0.502604166667,
+    "control2": 0.471354166667
+  },
+  "differences": {
+    "main_minus_control1": {
+      "mean": -0.016927083333,
+      "lower95": -0.045572916667,
+      "upper95": 0.01171875
+    },
+    "main_minus_control2": {
+      "mean": 0.014322916667,
+      "lower95": -0.01171875,
+      "upper95": 0.040364583333
+    }
+  },
+  "checks": {
+    "main_minus_control1": false,
+    "main_minus_control2": false
+  },
+  "candidate": "保留",
+  "manual_review_required": true
+}

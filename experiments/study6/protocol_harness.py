@@ -500,24 +500,114 @@ def estimate_power_h6(
 def check_trial_message_integrity(
     trials: Sequence[Mapping[str, Any]],
     messages: Sequence[Mapping[str, Any]],
+    require_full_chain: bool = True,
 ) -> dict[str, Any]:
-    """Verify every trial record's message_id resolves to a saved message record."""
-    msg_ids = {str(m["message_id"]) for m in messages if m.get("message_id") is not None}
+    """Verify full referential, metadata, turn-order, and donor integrity of trials -> messages.
+
+    Checks:
+    (i)   Every trial's message_id exists, and (parent_id, seed, condition) match.
+    (ii)  Every ID in sender_visible_messages / receiver_visible_messages exists with
+          valid turn order (sender: ref.turn < msg.turn; receiver: ref.turn <= msg.turn),
+          and when require_full_chain=True, turn-3 messages transitively reference at least
+          one turn-1 (receiver_visible) and turn-2 (sender_visible) message.
+    (iii) Replacement interventions have an existing donor_message_id whose parent_id
+          matches trial.donor_world_id.
+    """
+    msg_by_id: dict[str, Mapping[str, Any]] = {}
+    for m in messages:
+        mid = m.get("message_id")
+        if mid is not None:
+            msg_by_id[str(mid)] = m
+
     missing_ids: list[str] = []
+    metadata_mismatches: list[str] = []
+    chain_errors: list[str] = []
+    donor_errors: list[str] = []
     matched = 0
+
     for t in trials:
         mid = t.get("message_id")
-        if mid is not None and str(mid) in msg_ids:
-            matched += 1
-        else:
+        if mid is None or str(mid) not in msg_by_id:
             missing_ids.append(str(mid))
+            continue
+        msg = msg_by_id[str(mid)]
+        matched += 1
+
+        t_parent = t.get("parent_world_id") or t.get("world_id")
+        t_seed = t.get("train_seed")
+        t_cond = t.get("condition")
+        if (
+            (t_parent is not None and msg.get("parent_id") != t_parent)
+            or (t_seed is not None and msg.get("seed") != t_seed)
+            or (t_cond is not None and msg.get("condition") != t_cond)
+        ):
+            metadata_mismatches.append(
+                f"{mid}:trial=({t_parent},{t_seed},{t_cond})!=msg=({msg.get('parent_id')},{msg.get('seed')},{msg.get('condition')})"
+            )
+
+        if require_full_chain and msg.get("turn") == 3:
+            r_vis = [str(x) for x in (msg.get("receiver_visible_messages") or [])]
+            s_vis = [str(x) for x in (msg.get("sender_visible_messages") or [])]
+            has_t1 = any(
+                rid in msg_by_id and msg_by_id[rid].get("turn") == 1 for rid in r_vis
+            )
+            has_t2 = any(
+                sid in msg_by_id and msg_by_id[sid].get("turn") == 2 for sid in s_vis
+            )
+            if not (has_t1 and has_t2):
+                chain_errors.append(f"{mid}:turn3_missing_chain(has_t1={has_t1},has_t2={has_t2})")
+
+        t_intv = str(t.get("intervention") or "")
+        if "replaced" in t_intv:
+            donor_mid = msg.get("donor_message_id")
+            t_donor = t.get("donor_world_id")
+            if donor_mid is None or str(donor_mid) not in msg_by_id:
+                donor_errors.append(f"{mid}:missing_donor_message_id={donor_mid}")
+            elif t_donor is not None and msg_by_id[str(donor_mid)].get("parent_id") != t_donor:
+                donor_errors.append(
+                    f"{mid}:donor_parent_mismatch({msg_by_id[str(donor_mid)].get('parent_id')}!={t_donor})"
+                )
+
+    if require_full_chain:
+        for mid, msg in msg_by_id.items():
+            cur_turn = msg.get("turn")
+            for sref in (msg.get("sender_visible_messages") or []):
+                sr = str(sref)
+                if sr not in msg_by_id:
+                    chain_errors.append(f"{mid}:missing_sender_ref={sr}")
+                elif cur_turn is not None and msg_by_id[sr].get("turn") is not None:
+                    if int(msg_by_id[sr]["turn"]) >= int(cur_turn):
+                        chain_errors.append(f"{mid}:bad_sender_turn_order({sr})")
+            for rref in (msg.get("receiver_visible_messages") or []):
+                rr = str(rref)
+                if rr not in msg_by_id:
+                    chain_errors.append(f"{mid}:missing_receiver_ref={rr}")
+                elif cur_turn is not None and msg_by_id[rr].get("turn") is not None:
+                    if int(msg_by_id[rr]["turn"]) > int(cur_turn):
+                        chain_errors.append(f"{mid}:bad_receiver_turn_order({rr})")
+            dref = msg.get("donor_message_id")
+            if dref is not None and str(dref) not in msg_by_id:
+                donor_errors.append(f"{mid}:msg_missing_donor_ref={dref}")
+
+    passed = (
+        len(missing_ids) == 0
+        and len(metadata_mismatches) == 0
+        and len(chain_errors) == 0
+        and len(donor_errors) == 0
+    )
     return {
         "total_trials": len(trials),
         "total_messages": len(messages),
         "matched": matched,
         "missing_count": len(missing_ids),
         "missing_message_ids_sample": missing_ids[:10],
-        "passed": len(missing_ids) == 0,
+        "metadata_mismatch_count": len(metadata_mismatches),
+        "metadata_mismatches_sample": metadata_mismatches[:10],
+        "chain_error_count": len(chain_errors),
+        "chain_errors_sample": chain_errors[:10],
+        "donor_error_count": len(donor_errors),
+        "donor_errors_sample": donor_errors[:10],
+        "passed": passed,
     }
 
 

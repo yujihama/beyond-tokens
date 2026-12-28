@@ -33,6 +33,7 @@ from experiments.study5.run_h5 import (
     eval_adapter_on_questions,
     fit_eval_linear_probe,
     get_receiver_chat_wrappers,
+    load_or_extract_sender_cache,
     run_swap_interventions,
     select_stratified_eval_pairs,
     sha256_file,
@@ -153,9 +154,18 @@ def main() -> None:
         target_embed_rms = float(emb_w.square().mean(dim=-1).sqrt().mean().item())
         pre_ids, _ = get_receiver_chat_wrappers(tokenizer)
 
-        tr_feats = torch.load(cache_dir / "train_4l16.pt", map_location="cpu")
-        dv_feats = torch.load(cache_dir / "dev_basic_4l16.pt", map_location="cpu")
-        pt_feats = torch.load(cache_dir / "probe_train_4l16.pt", map_location="cpu")
+        def _extract_fn(rows):
+            return _extract_sender_features(model, tokenizer, rows, four_layers, batch_size=16)
+
+        tr_feats, _ = load_or_extract_sender_cache(
+            cache_dir / "train_4l16.pt", sp["train"]["sender_A"], tokenizer, model_meta["model_revision"], four_layers, _extract_fn
+        )
+        dv_feats, _ = load_or_extract_sender_cache(
+            cache_dir / "dev_basic_4l16.pt", sp["dev_basic"]["sender_A"], tokenizer, model_meta["model_revision"], four_layers, _extract_fn
+        )
+        pt_feats, _ = load_or_extract_sender_cache(
+            cache_dir / "probe_train_4l16.pt", sp["probe_train"]["sender_A"], tokenizer, model_meta["model_revision"], four_layers, _extract_fn
+        )
         ev_feats = _extract_sender_features(model, tokenizer, ev_senders, four_layers, batch_size=16)
 
         tr_wids_all = [s["world_id"] for s in sp["train"]["sender_A"]]

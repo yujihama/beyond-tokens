@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 import unittest
 
-from experiments.extensions import g4_harness, g6_materials
+from experiments.extensions import build_tracker_state, fix_wave3_g4_g5, g4_harness, g6_materials
 
 ROOT = Path(__file__).resolve().parents[1]
 FORBIDDEN_MD_RE = re.compile(r"第?\d+\s*週|\bW\d{1,2}\b|\b\d{1,2}[wW]\b|20\d\d年\d+月")
@@ -84,6 +84,57 @@ class G6Tests(unittest.TestCase):
         self.assertEqual(null_res["human_gate_verdict"], "未評価")
         self.assertEqual(sum(null_res["missingness_counts"]["ai_classification"].values()), 1)
         self.assertEqual(sum(null_res["missingness_counts"]["control"].values()), 1)
+
+    def test_provenance_guards_reject_missing_or_contradictory_real_claims(self):
+        # Removing is_simulated from simulated data must block real gate verdicts.
+        stripped = g6_materials.simulate_participants("positive_effect_pipeline_test")
+        for r in stripped:
+            r.pop("is_simulated", None)
+        res_stripped = g6_materials.analyze_g6_dataset(stripped, draws=200, seed=7)
+        self.assertEqual(res_stripped["data_origin"], "UNVERIFIED_OR_CONTRADICTORY_PROVENANCE")
+        self.assertFalse(res_stripped["gate_verdict_allowed"])
+        self.assertEqual(res_stripped["human_gate_verdict"], "未評価")
+
+        # Contradictory marker ("SIM") inside a row claiming to be real must be blocked.
+        def real_row(pid: str, arm: str, pre_c: int, post_c: int) -> dict:
+            return {
+                "record_type": "real_participant",
+                "data_origin": "REAL_PARTICIPANTS",
+                "is_simulated": False,
+                "participant_id": pid,
+                "arm": arm,
+                "status": "completed",
+                "pre_correct": pre_c,
+                "pre_total": 12,
+                "post_correct": post_c,
+                "post_total": 12,
+            }
+
+        ok_real = [
+            real_row("P0001", "ai_classification", 4, 8),
+            real_row("P0002", "ai_classification", 5, 9),
+            real_row("P0003", "control", 4, 5),
+            real_row("P0004", "control", 5, 6),
+        ]
+        res_real = g6_materials.analyze_g6_dataset(ok_real, draws=200, seed=7)
+        self.assertFalse(res_real["is_simulated"])
+        self.assertEqual(res_real["data_origin"], "REAL_PARTICIPANTS")
+        self.assertTrue(res_real["gate_verdict_allowed"])
+        self.assertEqual(res_real["human_gate_verdict"], "未判定")
+
+        bad_marker = list(ok_real)
+        bad_marker[0] = dict(bad_marker[0], participant_id="SIM_0001")
+        res_marker = g6_materials.analyze_g6_dataset(bad_marker, draws=200, seed=7)
+        self.assertEqual(res_marker["data_origin"], "UNVERIFIED_OR_CONTRADICTORY_PROVENANCE")
+        self.assertFalse(res_marker["gate_verdict_allowed"])
+        self.assertEqual(res_marker["human_gate_verdict"], "未評価")
+
+        mixed = list(ok_real)
+        mixed.append(dict(real_row("P0005", "control", 4, 5), is_simulated=True, data_origin="SIMULATED_ONLY_NOT_HUMAN_EVALUATION", record_type="simulated_participant"))
+        res_mixed = g6_materials.analyze_g6_dataset(mixed, draws=200, seed=7)
+        self.assertEqual(res_mixed["data_origin"], "UNVERIFIED_OR_CONTRADICTORY_PROVENANCE")
+        self.assertFalse(res_mixed["gate_verdict_allowed"])
+        self.assertEqual(res_mixed["human_gate_verdict"], "未評価")
 
 
 class G4Tests(unittest.TestCase):
@@ -228,19 +279,21 @@ class Wave3ExploratoryTests(unittest.TestCase):
             self.assertEqual(tuple(trace_rows[0].keys()), tkeys)
 
             gt_v1_p = ROOT / "results/G4/exploratory/ground_truth_eval_v1.jsonl"
+            gt_v1_by_env: dict[str, dict[str, dict]] = {}
             if gt_v1_p.is_file():
-                gt_by_env: dict[str, dict[str, dict]] = {}
                 for line in gt_v1_p.read_text(encoding="utf-8").splitlines():
                     r = json.loads(line)
-                    gt_by_env.setdefault(r["environment_id"], {})[r["intervention_id"]] = r
+                    gt_v1_by_env.setdefault(r["environment_id"], {})[r["intervention_id"]] = r
                 repro = g4_harness.score_locked_predictions(
                     ROOT / "results/G4/exploratory/predictions_locked.jsonl",
                     ROOT / "results/G4/exploratory/prediction_lock.json",
-                    gt_by_env,
+                    gt_v1_by_env,
                     draws=10_000,
                     seed=20261227,
+                    expected_spec_version="g4_v1",
                 )
                 self.assertEqual(repro["class_distribution"], g4["scoring"]["class_distribution"])
+                self.assertAlmostEqual(repro["metrics_by_condition"]["ai_c"]["accuracy"], 0.381510, places=6)
                 for cond in ("ai_c", "fixed", "random"):
                     self.assertEqual(
                         repro["metrics_by_condition"][cond]["accuracy"],
@@ -248,6 +301,7 @@ class Wave3ExploratoryTests(unittest.TestCase):
                     )
 
         v2_dir = ROOT / "results/G4/exploratory/v2_clean_question_change"
+        gt_v2_by_env: dict[str, dict[str, dict]] = {}
         if (v2_dir / "g4_real_v2_summary.json").is_file():
             v2 = json.loads((v2_dir / "g4_real_v2_summary.json").read_text(encoding="utf-8"))
             v2_lock = json.loads((v2_dir / "prediction_lock.json").read_text(encoding="utf-8"))
@@ -258,7 +312,6 @@ class Wave3ExploratoryTests(unittest.TestCase):
             raw_v2 = (v2_dir / "predictions_locked.jsonl").read_text(encoding="utf-8")
             self.assertEqual(hashlib.sha256(raw_v2.encode("utf-8")).hexdigest(), v2_lock["sha256"])
             self.assertEqual(v2["self_q0_comparisons_count"], 0)
-            gt_v2_by_env: dict[str, dict[str, dict]] = {}
             for line in (v2_dir / "ground_truth_eval.jsonl").read_text(encoding="utf-8").splitlines():
                 r = json.loads(line)
                 gt_v2_by_env.setdefault(r["environment_id"], {})[r["intervention_id"]] = r
@@ -268,12 +321,110 @@ class Wave3ExploratoryTests(unittest.TestCase):
                 gt_v2_by_env,
                 draws=10_000,
                 seed=20261227,
+                expected_spec_version="g4_v2",
             )
+            self.assertAlmostEqual(repro_v2["metrics_by_condition"]["ai_c"]["accuracy"], 0.404948, places=6)
             for cond in ("ai_c", "fixed", "random"):
                 self.assertEqual(
                     repro_v2["metrics_by_condition"][cond]["accuracy"],
                     v2["scoring"]["metrics_by_condition"][cond]["accuracy"],
                 )
+            # Cross-version scoring (v2 predictions vs v1 ground truth, and vice versa) must be rejected.
+            if gt_v1_by_env:
+                with self.assertRaises(ValueError):
+                    g4_harness.score_locked_predictions(
+                        v2_dir / "predictions_locked.jsonl",
+                        v2_dir / "prediction_lock.json",
+                        gt_v1_by_env,
+                    )
+                with self.assertRaises(ValueError):
+                    g4_harness.score_locked_predictions(
+                        ROOT / "results/G4/exploratory/predictions_locked.jsonl",
+                        ROOT / "results/G4/exploratory/prediction_lock.json",
+                        gt_v2_by_env,
+                    )
+                # Missing one_intervention must be rejected.
+                stripped_gt = {
+                    eid: {iid: {k: v for k, v in rec.items() if k != "one_intervention"} for iid, rec in m.items()}
+                    for eid, m in gt_v2_by_env.items()
+                }
+                with self.assertRaises(ValueError):
+                    g4_harness.score_locked_predictions(
+                        v2_dir / "predictions_locked.jsonl",
+                        v2_dir / "prediction_lock.json",
+                        stripped_gt,
+                    )
+
+        # G4 v3 checks: 23-dim features, 0->2 vs 1->2 distinction, token-level position insertion, overwrite refusal.
+        q_b0 = {"area_idx": 0, "q_idx": 0}
+        q_b1 = {"area_idx": 0, "q_idx": 1}
+        q_a2 = {"area_idx": 1, "q_idx": 0}
+        z_ctx = [0.2, -0.3, 0.5]
+        f_0_to_2 = g4_harness.build_g4_v3_feature("change_question", 1, 0, z_ctx, q_b0, q_a2)
+        f_1_to_2 = g4_harness.build_g4_v3_feature("change_question", 1, 0, z_ctx, q_b1, q_a2)
+        self.assertEqual(f_0_to_2.shape, (23,))
+        self.assertEqual(f_1_to_2.shape, (23,))
+        self.assertFalse((f_0_to_2 == f_1_to_2).all())
+
+        # Token-level position insertion preserves base_token_ids identically across pos_mode 0/1/2.
+        sample_pieces = ["\n", "区", "画", ":", "北", "\n", "質", "問", ":", "橋", "\n", "0", ":", "いいえ", "\n", "1", ":", "はい", "\n", "答え", ":"]
+        sample_ids = list(range(100, 100 + len(sample_pieces)))
+        splits = [g4_harness.split_token_ids_for_position(sample_ids, sample_pieces, pm) for pm in (0, 1, 2)]
+        self.assertEqual([len(pre) for pre, _ in splits], [0, 6, 11])
+        for pre, post in splits:
+            self.assertEqual(pre + post, sample_ids)
+
+        v3_dir = ROOT / "results/G4/exploratory/v3_clean_features_and_position"
+        if (v3_dir / "g4_real_v3_summary.json").is_file():
+            v3 = json.loads((v3_dir / "g4_real_v3_summary.json").read_text(encoding="utf-8"))
+            v3_lock = json.loads((v3_dir / "prediction_lock.json").read_text(encoding="utf-8"))
+            for obj in (v3, v3_lock, v3["lock_manifest"]):
+                self.assertEqual(obj["official_gate_status"], "未評価")
+                self.assertFalse(obj["gate_verdict_allowed"])
+                self.assertTrue(obj["exploratory_pipeline_verification"])
+                self.assertEqual(obj["intervention_spec_version"], "g4_v3")
+            self.assertEqual(v3["feature_dim"], 23)
+            self.assertEqual(v3["position_insertion_mode"], "same_base_token_ids_no_added_text")
+            dist = v3["env11_iv041_vs_iv045_distinction"]
+            self.assertGreater(dist["feature_l2_diff"], 0.0)
+            for cond in ("ai_c", "fixed", "random"):
+                p41 = dist["predicted_probs_by_condition"][cond]["ENV11_IV041"]
+                p45 = dist["predicted_probs_by_condition"][cond]["ENV11_IV045"]
+                self.assertNotEqual(p41, p45, cond)
+            gt_v3_by_env: dict[str, dict[str, dict]] = {}
+            for line in (v3_dir / "ground_truth_eval.jsonl").read_text(encoding="utf-8").splitlines():
+                r = json.loads(line)
+                gt_v3_by_env.setdefault(r["environment_id"], {})[r["intervention_id"]] = r
+            repro_v3 = g4_harness.score_locked_predictions(
+                v3_dir / "predictions_locked.jsonl",
+                v3_dir / "prediction_lock.json",
+                gt_v3_by_env,
+                draws=10_000,
+                seed=20261227,
+                expected_spec_version="g4_v3",
+            )
+            for cond in ("ai_c", "fixed", "random"):
+                self.assertEqual(
+                    repro_v3["metrics_by_condition"][cond]["accuracy"],
+                    v3["scoring"]["metrics_by_condition"][cond]["accuracy"],
+                )
+            # v3 lock vs v2 ground truth AND v2 lock vs v3 ground truth must both be rejected.
+            if gt_v2_by_env:
+                with self.assertRaises(ValueError):
+                    g4_harness.score_locked_predictions(
+                        v3_dir / "predictions_locked.jsonl",
+                        v3_dir / "prediction_lock.json",
+                        gt_v2_by_env,
+                    )
+                with self.assertRaises(ValueError):
+                    g4_harness.score_locked_predictions(
+                        v2_dir / "predictions_locked.jsonl",
+                        v2_dir / "prediction_lock.json",
+                        gt_v3_by_env,
+                    )
+            # Overwriting an existing locked v3 dir must raise FileExistsError.
+            with self.assertRaises(FileExistsError):
+                fix_wave3_g4_g5.run_g4_v3_clean(v3_dir)
 
         # Verify freeze_predictions extra_manifest support on synthetic payload.
         with tempfile.TemporaryDirectory() as tmp:
@@ -362,6 +513,37 @@ class Wave3ExploratoryTests(unittest.TestCase):
         )
         proc = subprocess.run(["node", "-e", script], cwd=str(ROOT), capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_tracker_strict_verify_empty_dir_and_run_id_mismatch(self):
+        # Empty directory: strict=True raises; strict=False marks all tasks unverified and gates 未評価 with empty who.
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp)
+            with self.assertRaises((FileNotFoundError, ValueError)):
+                build_tracker_state.build_state(empty, strict_campaign_verify=True)
+            unverified = build_tracker_state.build_state(empty, strict_campaign_verify=False)
+            self.assertTrue(all(not t["done"] for t in unverified["tasks"]))
+            self.assertTrue(all(g["status"] == "未評価" and g["who"] == "" for g in unverified["gates"]))
+
+        # run_id mismatch on H6 summary must fail strict=True and downgrade H6 in strict=False.
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp)
+            (troot / "Signal_Tracker.html").write_text((ROOT / "Signal_Tracker.html").read_text(encoding="utf-8"), encoding="utf-8")
+            (troot / "protocol").mkdir()
+            (troot / "protocol" / "roadmap.json").write_text((ROOT / "protocol" / "roadmap.json").read_text(encoding="utf-8"), encoding="utf-8")
+            (troot / "results" / "H6" / "data").mkdir(parents=True)
+            (troot / "records").mkdir()
+            (troot / "results" / "H6" / "data" / "manifest.json").write_text("{}", encoding="utf-8")
+            (troot / "results" / "H6" / "paired_analysis_H6.json").write_text("{}", encoding="utf-8")
+            (troot / "results" / "H6" / "h6_summary.json").write_text(json.dumps({"run_id": "WRONG_RUN_ID"}), encoding="utf-8")
+            (troot / "records" / "gate_H6.md").write_text("# H6\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                build_tracker_state.build_state(troot, strict_campaign_verify=True)
+            partial = build_tracker_state.build_state(troot, strict_campaign_verify=False)
+            h6_gate = [g for g in partial["gates"] if g["id"] == "H6"][0]
+            self.assertEqual(h6_gate["status"], "未評価")
+            self.assertEqual(h6_gate["who"], "")
+            h6_tasks = [t for t in partial["tasks"] if 29 <= int(t["id"][1:]) <= 36]
+            self.assertTrue(all(not t["done"] for t in h6_tasks))
 
 
 class ArtifactFormatTests(unittest.TestCase):

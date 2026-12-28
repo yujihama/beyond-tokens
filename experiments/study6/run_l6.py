@@ -683,16 +683,39 @@ def cmd_probe_dev(args: argparse.Namespace) -> int:
     return 0
 
 
+def iter_parent_subbatches(items: Sequence[Any], batch_size: int) -> list[tuple[int, list[Any]]]:
+    """Compute sub_bs ONCE and slice identically so no parent is ever skipped."""
+    sub_bs = max(1, int(batch_size) // 2)
+    out: list[tuple[int, list[Any]]] = []
+    for st in range(0, len(items), sub_bs):
+        out.append((st, list(items[st : st + sub_bs])))
+    return out
+
+
 def cmd_eval(args: argparse.Namespace) -> int:
     """Run full L6 evaluation on the exact same eval parents as H6."""
     set_offline_env()
+    extractor_version = str(args.extractor_version)
+    if extractor_version == fe.EXTRACTOR_VERSION_V1:
+        raise RuntimeError(
+            "l6_auto_blind_v1 による再実行は禁止されています。既存主集計 results/L6/L6.csv を参照してください。"
+        )
+    if extractor_version != fe.EXTRACTOR_VERSION_V2:
+        raise ValueError(f"Unsupported extractor_version: {extractor_version!r}")
+    out_dir = Path(args.out_dir)
+    if out_dir.resolve() == (ROOT / "results" / "L6").resolve() or (out_dir / "L6.csv").exists() or (out_dir / "l6_summary.json").exists():
+        raise RuntimeError(
+            f"既存の L6 出力先 {out_dir} への上書きは禁止されています。--out-dir に新規ディレクトリを指定してください。"
+        )
+    h6_dir = Path(args.h6_dir)
+
     prereg_json_path = Path(args.prereg_config)
     prereg_md_path = Path(args.prereg_md)
     cfg_data = json.loads(prereg_json_path.read_text(encoding="utf-8"))
     prereg_json_sha = sha256_file(prereg_json_path)
     prereg_md_sha = sha256_file(prereg_md_path)
 
-    h6_scores_path = H6_DIR / "h6_parent_scores.json"
+    h6_scores_path = h6_dir / "h6_parent_scores.json"
     h6_scores = json.loads(h6_scores_path.read_text(encoding="utf-8"))
     eval_pids: list[str] = list(h6_scores["eval_parent_ids"])
 
@@ -710,10 +733,10 @@ def cmd_eval(args: argparse.Namespace) -> int:
     model_key = cfg_data["model_key"]
     use_chat = bool(cfg_data["use_chat"])
     batch_size = int(args.batch_size_override if args.batch_size_override is not None else cfg_data.get("l6_batch_size", 16))
-    run_id = cfg_data["run_id_l6"]
+    run_id = f"{cfg_data['run_id_l6']}_{extractor_version}"
     t_all = time.perf_counter()
 
-    with gpu_lock(label="study6_l6_eval"):
+    with gpu_lock(label="study6_l6_eval", timeout_seconds=2400.0):
         torch.cuda.reset_peak_memory_stats()
         tok = load_tokenizer(model_key)
         model, cfg, meta = load_causal_lm(model_key, device="cuda", dtype="bfloat16", freeze_params=True)
@@ -854,154 +877,21 @@ def cmd_eval(args: argparse.Namespace) -> int:
             }
 
         # 5. Mixed-media conditions (T40) using frozen H6 seed 0 adapters (zero-shot transfer noted explicitly!).
-        mixed_ckpt = H6_DIR / "checkpoints" / "main_seed0.pt"
+        mixed_ckpt = h6_dir / "checkpoints" / "main_seed0.pt"
         mixed_summaries: dict[str, Any] = {}
         if mixed_ckpt.is_file():
-            (a1, a2, a3), ck = _load_h6_seed0_adapters(mixed_ckpt, device)
-            layers = list(ck["layers_0based"])
-            main_pos = list(ck["main_pos_0based"])
-            slot_id = int(ck["slot_token_id"])
-            tail16 = [slot_id] * ph.TAIL_SLOTS
-            embed_layer = get_embed_layer(model)
-            model_dtype = embed_layer.weight.dtype
-            pad_embed = embed_layer.weight[pad_id].detach()
-            lm_head_ab = torch.stack(
-                [get_lm_head_weight(model)[btn_ids["A"]], get_lm_head_weight(model)[btn_ids["B"]]], dim=0
+            mixed_summaries = _run_mixed_media_with_aligned_role(
+                model=model,
+                tok=tok,
+                eval_parents=eval_parents,
+                q_by_p=q_by_p,
+                answer_keys=eval_bundle.answer_keys,
+                btn_ids=btn_ids,
+                use_chat=use_chat,
+                m1_long_list=res_by_limit[2048]["m1_list"],
+                ckpt_path=mixed_ckpt,
+                batch_size=batch_size,
             )
-
-            # 5a. mixed_reply_text: m1(latent) -> m2(text, lim=682) -> m3(latent) -> B(g, e1, e3, q)
-            with torch.no_grad():
-                m1_seqs = [
-                    embed_layer(
-                        torch.tensor(
-                            _encode_no_special(tok, _apply_chat_prefix(tok, d6.build_turn1_prompt_a(p.agent_a_input(), "latent"), use_chat)) + tail16,
-                            dtype=torch.long, device=device,
-                        )
-                    )
-                    for p in eval_parents
-                ]
-                m1_list_t = []
-                for st in range(0, len(eval_parents), batch_size):
-                    sub = m1_seqs[st : st + batch_size]
-                    lens = [int(s.shape[0]) for s in sub]
-                    x, mk = _pad_and_mask_embeds(sub, pad_embed)
-                    hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
-                    m1_list_t.append(_extract_unpadded_tail_states(hs, lens, layers, main_pos))
-                e1_all = a1(torch.cat(m1_list_t, dim=0), model_dtype)
-
-                b2_prefixes = [d6.build_turn2_prompt_b(p.agent_b_input(), "latent", None, precommitted=False) for p in eval_parents]
-                m2_txt_res = generate_batch_text_with_latent_prefix(
-                    model, tok, b2_prefixes, e1_all, turn_limit=682, use_chat=use_chat, batch_size=batch_size
-                )
-                m3_list_t = []
-                for st in range(0, len(eval_parents), batch_size):
-                    sub_p = eval_parents[st : st + batch_size]
-                    sub_m2 = m2_txt_res[st : st + batch_size]
-                    seqs = [
-                        embed_layer(
-                            torch.tensor(
-                                _encode_no_special(
-                                    tok,
-                                    _apply_chat_prefix(tok, d6.build_turn3_prompt_a(p.agent_a_input(), "text", m2r["received_text"]), use_chat),
-                                ) + tail16,
-                                dtype=torch.long, device=device,
-                            )
-                        )
-                        for p, m2r in zip(sub_p, sub_m2)
-                    ]
-                    lens = [int(s.shape[0]) for s in seqs]
-                    x, mk = _pad_and_mask_embeds(seqs, pad_embed)
-                    hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
-                    m3_list_t.append(_extract_unpadded_tail_states(hs, lens, layers, main_pos))
-                e3_all = a3(torch.cat(m3_list_t, dim=0), model_dtype)
-
-                mrt_correct: dict[str, int] = {p.parent_id: 0 for p in eval_parents}
-                for st in range(0, len(eval_parents), max(4, batch_size // 2)):
-                    sub_p = eval_parents[st : st + batch_size // 2]
-                    seqs = []
-                    meta_q = []
-                    for ii, p in enumerate(sub_p):
-                        idx = st + ii
-                        bp = embed_layer(torch.tensor(_encode_no_special(tok, _apply_chat_prefix(tok, d6.format_b_private(p.agent_b_input()) + "\n\n", use_chat)), dtype=torch.long, device=device))
-                        for q in q_by_p[p.parent_id]:
-                            subset_str = ", ".join(str(x) for x in q.subset)
-                            suf_txt = (
-                                f"質問: 対象の部品番号は集合 {{{subset_str}}} に含まれますか。\n"
-                                f"はいなら {q.yes_button}、いいえなら {q.no_button} の1文字だけで答えてください。\n回答:"
-                            )
-                            sf = embed_layer(torch.tensor(_encode_no_special(tok, suf_txt), dtype=torch.long, device=device))
-                            seqs.append(torch.cat([bp, e1_all[idx], e3_all[idx], sf], dim=0))
-                            truth = bool(eval_bundle.answer_keys[p.parent_id].question_answers[q.question_id])
-                            meta_q.append((p.parent_id, q.yes_button if truth else q.no_button))
-                    lens = [int(s.shape[0]) for s in seqs]
-                    x, mk = _pad_and_mask_embeds(seqs, pad_embed)
-                    hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
-                    last_h = torch.stack([hs[-1][i, ln - 1, :] for i, ln in enumerate(lens)], dim=0)
-                    logits = F.linear(last_h.float(), lm_head_ab.float()).cpu().numpy()
-                    for i, (pid, cbtn) in enumerate(meta_q):
-                        pred = "A" if logits[i, 0] >= logits[i, 1] else "B"
-                        mrt_correct[pid] += int(pred == cbtn)
-                mrt_scores = {pid: c / 2.0 for pid, c in mrt_correct.items()}
-                mrt_t2_rec = sum(
-                    int(fe.extract2_turn2_bridge(m2r["received_text"], p.s, p.f).value == eval_bundle.answer_keys[p.parent_id].target_bridge)
-                    for p, m2r in zip(eval_parents, m2_txt_res)
-                )
-                mixed_summaries["mixed_reply_text"] = {
-                    "accuracy": round(sum(mrt_scores.values()) / len(eval_parents), 6),
-                    "reply_text_mean_tokens": round(sum(m["sent_tokens"] for m in m2_txt_res) / len(eval_parents), 4),
-                    "reply_text_mean_utf8_bytes": round(sum(m["utf8_bytes"] for m in m2_txt_res) / len(eval_parents), 2),
-                    "reply_turn2_bridge_recovery_rate": round(mrt_t2_rec / len(eval_parents), 6),
-                    "adapter_mode": "frozen_h6_seed0_zero_shot_transfer",
-                    "parent_scores": mrt_scores,
-                }
-
-            # 5b. mixed_reply_latent: m1(text, lim=682) -> m2(latent, 16) -> m3(text, lim=684) -> B(g, m1, m3, q)
-            with torch.no_grad():
-                m1_l = res_by_limit[2048]["m1_list"]
-                m2_lat_list = []
-                for st in range(0, len(eval_parents), batch_size):
-                    sub_p = eval_parents[st : st + batch_size]
-                    sub_m1 = m1_l[st : st + batch_size]
-                    seqs = [
-                        embed_layer(
-                            torch.tensor(
-                                _encode_no_special(
-                                    tok,
-                                    _apply_chat_prefix(tok, d6.build_turn2_prompt_b(p.agent_b_input(), "text", m1r["received_text"]), use_chat),
-                                ) + tail16,
-                                dtype=torch.long, device=device,
-                            )
-                        )
-                        for p, m1r in zip(sub_p, sub_m1)
-                    ]
-                    lens = [int(s.shape[0]) for s in seqs]
-                    x, mk = _pad_and_mask_embeds(seqs, pad_embed)
-                    hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
-                    m2_lat_list.append(_extract_unpadded_tail_states(hs, lens, layers, main_pos))
-                e2_all = a2(torch.cat(m2_lat_list, dim=0), model_dtype)
-
-                a3_prefixes = [d6.build_turn3_prompt_a(p.agent_a_input(), "latent", None) for p in eval_parents]
-                m3_txt_res = generate_batch_text_with_latent_prefix(
-                    model, tok, a3_prefixes, e2_all, turn_limit=684, use_chat=use_chat, batch_size=batch_size
-                )
-                sc_mrl = score_b_queries_text(
-                    model, tok, eval_parents, q_by_p, eval_bundle.answer_keys, btn_ids, use_chat,
-                    m1_texts=[m["received_text"] for m in m1_l],
-                    m3_texts=[m["received_text"] for m in m3_txt_res],
-                    batch_size=batch_size,
-                )
-                mrl_t3_rec = sum(
-                    int(fe.extract2_turn3_part(m1r["received_text"], m3r["received_text"], p.g).value == eval_bundle.answer_keys[p.parent_id].target_part)
-                    for p, m1r, m3r in zip(eval_parents, m1_l, m3_txt_res)
-                )
-                mixed_summaries["mixed_reply_latent"] = {
-                    "accuracy": round(sc_mrl["accuracy"], 6),
-                    "m3_text_mean_tokens": round(sum(m["sent_tokens"] for m in m3_txt_res) / len(eval_parents), 4),
-                    "m3_text_mean_utf8_bytes": round(sum(m["utf8_bytes"] for m in m3_txt_res) / len(eval_parents), 2),
-                    "turn3_part_recovery_rate": round(mrl_t3_rec / len(eval_parents), 6),
-                    "adapter_mode": "frozen_h6_seed0_zero_shot_transfer_discrete_m3_blocks_backprop",
-                    "parent_scores": sc_mrl["parent_scores"],
-                }
 
         peak_vram_mib = float(torch.cuda.max_memory_allocated() / (1024**2))
 
@@ -1017,9 +907,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
         "one_latent": h6_scores["one_latent_ow48"],
         "one_long": one_way_results["one_long"]["parent_scores"],
     }
-    ph.write_l6_csv(OUT_DIR / "L6.csv", eval_parents, l6_values)
-    ph.write_and_validate_records(OUT_DIR / "messages.jsonl", all_messages)
-    ph.write_and_validate_records(OUT_DIR / "trials.jsonl", all_trials)
+    ph.write_l6_csv(out_dir / "L6.csv", eval_parents, l6_values)
+    ph.write_and_validate_records(out_dir / "messages.jsonl", all_messages)
+    ph.write_and_validate_records(out_dir / "trials.jsonl", all_trials)
 
     # Extra paired bootstrap CIs (including mixed and oracle deltas).
     extra_diffs = {
@@ -1059,8 +949,9 @@ def cmd_eval(args: argparse.Namespace) -> int:
         "env": get_env_metadata(),
         "eval_parents_count": len(eval_parents),
         "effective_l6_batch_size": batch_size,
+        "out_dir": str(out_dir),
         "reviewer_kind": fe.REVIEWER_KIND,
-        "extractor_version": fe.EXTRACTOR_VERSION,
+        "extractor_version": extractor_version,
         "prefix_truncation_consistency_m1_10_vs_682": {
             "exact_matches": prefix_exact_matches,
             "total": prefix_checked,
@@ -1072,7 +963,7 @@ def cmd_eval(args: argparse.Namespace) -> int:
         "total_elapsed_s": round(time.perf_counter() - t_all, 2),
         "peak_vram_mib": round(peak_vram_mib, 2),
     }
-    write_json(OUT_DIR / "l6_summary.json", summary)
+    write_json(out_dir / "l6_summary.json", summary)
     print(
         json.dumps(
             {
@@ -1092,6 +983,305 @@ def cmd_eval(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_mixed_media_with_aligned_role(
+    model: nn.Module,
+    tok: Any,
+    eval_parents: Sequence[d6.ParentCase],
+    q_by_p: Mapping[str, Sequence[d6.PostCommQuestion]],
+    answer_keys: Mapping[str, d6.AnswerKey],
+    btn_ids: Mapping[str, int],
+    use_chat: bool,
+    m1_long_list: Sequence[Mapping[str, Any]],
+    ckpt_path: Path,
+    batch_size: int,
+) -> dict[str, Any]:
+    """Run T40 mixed-media conditions with unified user-role query affixes and safe sub_bs."""
+    device = next(model.parameters()).device
+    pad_id = int(tok.pad_token_id if tok.pad_token_id is not None else tok.eos_token_id)
+    (a1, a2, a3), ck = _load_h6_seed0_adapters(ckpt_path, device)
+    layers = list(ck["layers_0based"])
+    main_pos = list(ck["main_pos_0based"])
+    slot_id = int(ck["slot_token_id"])
+    tail16 = [slot_id] * ph.TAIL_SLOTS
+    embed_layer = get_embed_layer(model)
+    model_dtype = embed_layer.weight.dtype
+    pad_embed = embed_layer.weight[pad_id].detach()
+    lm_head_ab = torch.stack(
+        [get_lm_head_weight(model)[btn_ids["A"]], get_lm_head_weight(model)[btn_ids["B"]]], dim=0
+    )
+    mixed_summaries: dict[str, Any] = {}
+
+    # 5a. mixed_reply_text: m1(latent) -> m2(text, lim=682) -> m3(latent) -> B(g, e1, e3, q)
+    with torch.no_grad():
+        m1_seqs = [
+            embed_layer(
+                torch.tensor(
+                    _encode_no_special(
+                        tok,
+                        _apply_chat_prefix(tok, d6.build_turn1_prompt_a(p.agent_a_input(), "latent"), use_chat),
+                    )
+                    + tail16,
+                    dtype=torch.long,
+                    device=device,
+                )
+            )
+            for p in eval_parents
+        ]
+        m1_list_t = []
+        for st in range(0, len(eval_parents), batch_size):
+            sub = m1_seqs[st : st + batch_size]
+            lens = [int(s.shape[0]) for s in sub]
+            x, mk = _pad_and_mask_embeds(sub, pad_embed)
+            hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
+            m1_list_t.append(_extract_unpadded_tail_states(hs, lens, layers, main_pos))
+        e1_all = a1(torch.cat(m1_list_t, dim=0), model_dtype)
+
+        b2_prefixes = [
+            d6.build_turn2_prompt_b(p.agent_b_input(), "latent", None, precommitted=False)
+            for p in eval_parents
+        ]
+        m2_txt_res = generate_batch_text_with_latent_prefix(
+            model, tok, b2_prefixes, e1_all, turn_limit=682, use_chat=use_chat, batch_size=batch_size
+        )
+        m3_list_t = []
+        for st in range(0, len(eval_parents), batch_size):
+            sub_p = eval_parents[st : st + batch_size]
+            sub_m2 = m2_txt_res[st : st + batch_size]
+            seqs = [
+                embed_layer(
+                    torch.tensor(
+                        _encode_no_special(
+                            tok,
+                            _apply_chat_prefix(
+                                tok, d6.build_turn3_prompt_a(p.agent_a_input(), "text", m2r["received_text"]), use_chat
+                            ),
+                        )
+                        + tail16,
+                        dtype=torch.long,
+                        device=device,
+                    )
+                )
+                for p, m2r in zip(sub_p, sub_m2)
+            ]
+            lens = [int(s.shape[0]) for s in seqs]
+            x, mk = _pad_and_mask_embeds(seqs, pad_embed)
+            hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
+            m3_list_t.append(_extract_unpadded_tail_states(hs, lens, layers, main_pos))
+        e3_all = a3(torch.cat(m3_list_t, dim=0), model_dtype)
+
+        mrt_correct: dict[str, int] = {p.parent_id: 0 for p in eval_parents}
+        mrt_q_count: dict[str, int] = {p.parent_id: 0 for p in eval_parents}
+        for st, sub_p in iter_parent_subbatches(eval_parents, batch_size):
+            seqs = []
+            meta_q = []
+            for ii, p in enumerate(sub_p):
+                idx = st + ii
+                for q in q_by_p[p.parent_id]:
+                    pre_ids, post_ids = d6.build_b_query_token_affixes(tok, p.agent_b_input(), q, use_chat)
+                    bp = embed_layer(torch.tensor(pre_ids, dtype=torch.long, device=device))
+                    sf = embed_layer(torch.tensor(post_ids, dtype=torch.long, device=device))
+                    seqs.append(torch.cat([bp, e1_all[idx], e3_all[idx], sf], dim=0))
+                    truth = bool(answer_keys[p.parent_id].question_answers[q.question_id])
+                    meta_q.append((p.parent_id, q.yes_button if truth else q.no_button))
+            lens = [int(s.shape[0]) for s in seqs]
+            x, mk = _pad_and_mask_embeds(seqs, pad_embed)
+            hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
+            last_h = torch.stack([hs[-1][i, ln - 1, :] for i, ln in enumerate(lens)], dim=0)
+            logits = F.linear(last_h.float(), lm_head_ab.float()).cpu().numpy()
+            for i, (pid, cbtn) in enumerate(meta_q):
+                pred = "A" if logits[i, 0] >= logits[i, 1] else "B"
+                mrt_correct[pid] += int(pred == cbtn)
+                mrt_q_count[pid] += 1
+        assert all(v == 2 for v in mrt_q_count.values()), f"mixed_reply_text missed questions: {mrt_q_count}"
+        mrt_scores = {pid: c / 2.0 for pid, c in mrt_correct.items()}
+        mrt_t2_rec = sum(
+            int(fe.extract2_turn2_bridge(m2r["received_text"], p.s, p.f).value == answer_keys[p.parent_id].target_bridge)
+            for p, m2r in zip(eval_parents, m2_txt_res)
+        )
+        mixed_summaries["mixed_reply_text"] = {
+            "accuracy": round(sum(mrt_scores.values()) / len(eval_parents), 6),
+            "reply_text_mean_tokens": round(sum(m["sent_tokens"] for m in m2_txt_res) / len(eval_parents), 4),
+            "reply_text_mean_utf8_bytes": round(sum(m["utf8_bytes"] for m in m2_txt_res) / len(eval_parents), 2),
+            "reply_turn2_bridge_recovery_rate": round(mrt_t2_rec / len(eval_parents), 6),
+            "query_role_mode": "aligned",
+            "adapter_mode": "frozen_h6_seed0_zero_shot_transfer",
+            "parent_scores": mrt_scores,
+        }
+
+    # 5b. mixed_reply_latent: m1(text, lim=682) -> m2(latent, 16) -> m3(text, lim=684) -> B(g, m1, m3, q)
+    with torch.no_grad():
+        m2_lat_list = []
+        for st in range(0, len(eval_parents), batch_size):
+            sub_p = eval_parents[st : st + batch_size]
+            sub_m1 = m1_long_list[st : st + batch_size]
+            seqs = [
+                embed_layer(
+                    torch.tensor(
+                        _encode_no_special(
+                            tok,
+                            _apply_chat_prefix(
+                                tok, d6.build_turn2_prompt_b(p.agent_b_input(), "text", m1r["received_text"]), use_chat
+                            ),
+                        )
+                        + tail16,
+                        dtype=torch.long,
+                        device=device,
+                    )
+                )
+                for p, m1r in zip(sub_p, sub_m1)
+            ]
+            lens = [int(s.shape[0]) for s in seqs]
+            x, mk = _pad_and_mask_embeds(seqs, pad_embed)
+            hs = _forward_decoder_hidden(model, x, mk, use_grad=False)
+            m2_lat_list.append(_extract_unpadded_tail_states(hs, lens, layers, main_pos))
+        e2_all = a2(torch.cat(m2_lat_list, dim=0), model_dtype)
+
+        a3_prefixes = [d6.build_turn3_prompt_a(p.agent_a_input(), "latent", None) for p in eval_parents]
+        m3_txt_res = generate_batch_text_with_latent_prefix(
+            model, tok, a3_prefixes, e2_all, turn_limit=684, use_chat=use_chat, batch_size=batch_size
+        )
+        sc_mrl = score_b_queries_text(
+            model, tok, eval_parents, q_by_p, answer_keys, btn_ids, use_chat,
+            m1_texts=[m["received_text"] for m in m1_long_list],
+            m3_texts=[m["received_text"] for m in m3_txt_res],
+            batch_size=max(4, batch_size // 2),
+        )
+        mrl_t3_rec = sum(
+            int(fe.extract2_turn3_part(m1r["received_text"], m3r["received_text"], p.g).value == answer_keys[p.parent_id].target_part)
+            for p, m1r, m3r in zip(eval_parents, m1_long_list, m3_txt_res)
+        )
+        mixed_summaries["mixed_reply_latent"] = {
+            "accuracy": round(sc_mrl["accuracy"], 6),
+            "m3_text_mean_tokens": round(sum(m["sent_tokens"] for m in m3_txt_res) / len(eval_parents), 4),
+            "m3_text_mean_utf8_bytes": round(sum(m["utf8_bytes"] for m in m3_txt_res) / len(eval_parents), 2),
+            "turn3_part_recovery_rate": round(mrl_t3_rec / len(eval_parents), 6),
+            "query_role_mode": "aligned",
+            "adapter_mode": "frozen_h6_seed0_zero_shot_transfer_discrete_m3_blocks_backprop",
+            "parent_scores": sc_mrl["parent_scores"],
+        }
+    return mixed_summaries
+
+
+def cmd_aligned_from_text(args: argparse.Namespace) -> int:
+    """Build L6_aligned by pairing H6_aligned latent scores with saved L6 text results + aligned mixed runs."""
+    import csv as _csv
+    from scripts import paired_analysis as _pa
+
+    set_offline_env()
+    h6_dir = Path(args.h6_dir)
+    text_dir = Path(args.reuse_text_dir)
+    out_dir = Path(args.out_dir)
+    if out_dir.resolve() == (ROOT / "results" / "L6").resolve() or (out_dir / "L6_aligned.csv").exists():
+        raise RuntimeError(f"既存の出力先 {out_dir} への上書きは禁止されています。")
+
+    prereg_json_path = Path(args.prereg_config)
+    prereg_md_path = Path(args.prereg_md)
+    cfg_data = json.loads(prereg_json_path.read_text(encoding="utf-8"))
+    prereg_json_sha = sha256_file(prereg_json_path)
+    prereg_md_sha = sha256_file(prereg_md_path)
+
+    h6_scores = json.loads((h6_dir / "h6_parent_scores.json").read_text(encoding="utf-8"))
+    eval_pids: list[str] = list(h6_scores["eval_parent_ids"])
+    eval_strata: list[str] = list(h6_scores["eval_strata"])
+    eval_bundle = d6.load_bundle_from_dir(DATA_DIR, "eval_h6", d6.DEFAULT_SEEDS["eval_h6"])
+    parent_map = {p.parent_id: p for p in eval_bundle.parents}
+    eval_parents = [parent_map[pid] for pid in eval_pids]
+    q_by_p: dict[str, list[d6.PostCommQuestion]] = {}
+    for q in eval_bundle.questions:
+        if q.kind in ("subset", "complement"):
+            q_by_p.setdefault(q.parent_id, []).append(q)
+
+    # Load v2-rescored text columns from results/L6/v2_rescored/L6_rescored_v2.csv.
+    rescored_csv = text_dir / "v2_rescored" / "L6_rescored_v2.csv"
+    with rescored_csv.open(encoding="utf-8-sig", newline="") as f:
+        text_rows = {r["parent_id"]: r for r in _csv.DictReader(f)}
+    if set(text_rows) != set(eval_pids):
+        raise ValueError("H6_aligned と L6 再採点CSVの parent_id 集合が一致しません。")
+
+    # Load saved long m1 received texts for mixed_reply_latent reuse.
+    msgs = [json.loads(line) for line in (text_dir / "messages.jsonl").read_text(encoding="utf-8").splitlines()]
+    m1_long_by_pid = {
+        m["parent_id"]: {"received_text": m["received_text"]}
+        for m in msgs
+        if m["condition"] == "long" and int(m["turn"]) == 1
+    }
+    m1_long_list = [m1_long_by_pid[pid] for pid in eval_pids]
+
+    model_key = cfg_data["model_key"]
+    use_chat = bool(cfg_data["use_chat"])
+    batch_size = int(args.batch_size)
+    t_all = time.perf_counter()
+
+    with gpu_lock(label="study6_aligned", timeout_seconds=2400.0):
+        torch.cuda.reset_peak_memory_stats()
+        tok = load_tokenizer(model_key)
+        model, _, meta = load_causal_lm(model_key, device="cuda", dtype="bfloat16", freeze_params=True)
+        model.eval()
+        btn_ids = resolve_button_token_ids(tok, ("A", "B"))
+        mixed = _run_mixed_media_with_aligned_role(
+            model=model,
+            tok=tok,
+            eval_parents=eval_parents,
+            q_by_p=q_by_p,
+            answer_keys=eval_bundle.answer_keys,
+            btn_ids=btn_ids,
+            use_chat=use_chat,
+            m1_long_list=m1_long_list,
+            ckpt_path=h6_dir / "checkpoints" / "main_seed0.pt",
+            batch_size=batch_size,
+        )
+        peak_vram_mib = float(torch.cuda.max_memory_allocated() / (1024**2))
+
+    l6_values = {
+        "latent": h6_scores["latent_main"],
+        "short": {pid: float(text_rows[pid]["short"]) for pid in eval_pids},
+        "long": {pid: float(text_rows[pid]["long"]) for pid in eval_pids},
+        "short_tokens": {pid: float(text_rows[pid]["short_tokens"]) for pid in eval_pids},
+        "long_tokens": {pid: float(text_rows[pid]["long_tokens"]) for pid in eval_pids},
+        "short_facts": {pid: float(text_rows[pid]["short_facts"]) for pid in eval_pids},
+        "long_facts": {pid: float(text_rows[pid]["long_facts"]) for pid in eval_pids},
+        "one_latent": h6_scores["one_latent_ow48"],
+        "one_long": {pid: float(text_rows[pid]["one_long"]) for pid in eval_pids},
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    csv_path = out_dir / "L6_aligned.csv"
+    ph.write_l6_csv(csv_path, eval_parents, l6_values)
+    with csv_path.open(encoding="utf-8-sig", newline="") as f:
+        pa_report = _pa.analyse(f, "L6")
+    write_json(out_dir / "paired_analysis_L6_aligned.json", pa_report)
+
+    extra_diffs = {
+        "mixed_reply_text_minus_long": [
+            mixed["mixed_reply_text"]["parent_scores"][pid] - l6_values["long"][pid] for pid in eval_pids
+        ],
+        "mixed_reply_latent_minus_long": [
+            mixed["mixed_reply_latent"]["parent_scores"][pid] - l6_values["long"][pid] for pid in eval_pids
+        ],
+    }
+    extra_ci = paired_bootstrap_ci(extra_diffs, eval_strata)
+    mixed_clean = {k: {mk: mv for mk, mv in v.items() if mk != "parent_scores"} for k, v in mixed.items()}
+    summary = {
+        "run_id": f"{cfg_data['run_id_l6']}_aligned",
+        "query_role_mode": "aligned",
+        "extractor_version": fe.EXTRACTOR_VERSION_V2,
+        "reused_text_source": str(rescored_csv),
+        "h6_aligned_source": str(h6_dir),
+        "prereg_config_sha256": prereg_json_sha,
+        "prereg_md_sha256": prereg_md_sha,
+        "model_meta": meta,
+        "eval_parents_count": len(eval_parents),
+        "paired_analysis_candidate": pa_report["candidate"],
+        "paired_analysis": pa_report,
+        "mixed_media": mixed_clean,
+        "extra_paired_bootstrap": extra_ci,
+        "total_elapsed_s": round(time.perf_counter() - t_all, 2),
+        "peak_vram_mib": round(peak_vram_mib, 2),
+    }
+    write_json(out_dir / "l6_aligned_summary.json", summary)
+    print(json.dumps({"candidate": pa_report["candidate"], "means": pa_report["means"], "mixed_media": mixed_clean, "elapsed_s": summary["total_elapsed_s"], "peak_vram_mib": summary["peak_vram_mib"]}, ensure_ascii=False, indent=2))
+    return 0
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="L6 natural-text, mixed-media, and oracle experiment runner.")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1103,11 +1293,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_eval = sub.add_parser("eval")
     p_eval.add_argument("--prereg-config", required=True)
     p_eval.add_argument("--prereg-md", default=str(ROOT / "records" / "preregistration_H6_L6.md"))
+    p_eval.add_argument("--h6-dir", default=str(ROOT / "results" / "H6"))
+    p_eval.add_argument("--out-dir", default=str(ROOT / "results" / "L6_v2"))
+    p_eval.add_argument("--extractor-version", default=fe.EXTRACTOR_VERSION_V2)
     p_eval.add_argument("--batch-size-override", type=int, default=None)
+
+    p_al = sub.add_parser("aligned-from-text")
+    p_al.add_argument("--prereg-config", required=True)
+    p_al.add_argument("--prereg-md", default=str(ROOT / "records" / "preregistration_H6_L6.md"))
+    p_al.add_argument("--h6-dir", default=str(ROOT / "results" / "H6_aligned"))
+    p_al.add_argument("--reuse-text-dir", default=str(ROOT / "results" / "L6"))
+    p_al.add_argument("--out-dir", default=str(ROOT / "results" / "L6_aligned"))
+    p_al.add_argument("--batch-size", type=int, default=8)
 
     args = parser.parse_args(argv)
     if args.cmd == "probe-dev":
         return cmd_probe_dev(args)
+    if args.cmd == "aligned-from-text":
+        return cmd_aligned_from_text(args)
     return cmd_eval(args)
 
 

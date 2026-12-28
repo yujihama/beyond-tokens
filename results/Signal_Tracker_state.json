@@ -509,21 +509,21 @@
       "id": "L5",
       "status": "保留",
       "who": "study5",
-      "note": "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・修正再採点（L5_rescored.csv）とも保留。",
+      "note": "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・v2再採点（L5_rescored.csv）・v3矛盾優先再採点（results/L5/v3_contradiction_first/L5_rescored_v3.csv）とも保留。",
       "evidence": "records/gate_L5.md"
     },
     {
       "id": "H6",
       "status": "保留",
       "who": "study6",
-      "note": "eval_h6 128親事例でmain-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。勾配非切断・m3固定漏洩0.0確認済み。",
+      "note": "eval_h6 128親事例でv1 main-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。ロール整合・全送信連鎖記録のH6_aligned（main=0.485677, control1=0.502604, control2=0.471354）も保留。",
       "evidence": "records/gate_H6.md"
     },
     {
       "id": "L6",
       "status": "保留",
       "who": "study6",
-      "note": "short_deficit・long_improves未充足（interaction=+0.009115[-0.026042,+0.044271]）。主集計・修正再採点（L6_rescored.csv）とも保留。",
+      "note": "short_deficit・long_improves未充足（v1 interaction=+0.009115[-0.026042,+0.044271]）。v2再採点（results/L6/v2_rescored/L6_rescored_v2.csv）・ロール整合L6_aligned（interaction=-0.009115[-0.049479,+0.031250]）とも保留。",
       "evidence": "records/gate_L6.md"
     },
     {
@@ -544,7 +544,7 @@
       "id": "G4",
       "status": "未評価",
       "who": "extensions",
-      "note": "公式判定: 未評価（G1未達のため）。実モデル介入32環境の探索検証のみ実施: ai_c=0.381510416667, fixed=0.3984375, random=0.38671875。",
+      "note": "公式判定: 未評価（G1未達のため）。実モデル介入32環境の探索検証のみ実施: v1 ai_c=0.381510, fixed=0.398438, random=0.386719; v3 ai_c=0.423177, fixed=0.430990, random=0.403646。",
       "evidence": "records/gate_G4.md"
     },
     {

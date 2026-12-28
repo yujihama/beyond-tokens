@@ -7,7 +7,7 @@
 - 実行ID・結果場所: `l5_eval`、主集計（事前登録抽出器・監査証跡保持）`results/L5/L5.csv`・`results/L5/paired_analysis_L5.json`・`results/L5/l5_summary.json`、再採点（修正後抽出器・CPU探索再集計）`results/L5/L5_rescored.csv`・`results/L5/paired_analysis_L5_rescored.json`・`results/L5/l5_rescored_summary.json`、生ログ `results/L5/messages.jsonl`（3,120行）・`results/L5/trials.jsonl`（10,320行）
 - 事実抽出モード（逸脱明記）: **`reviewer_mode = "automated_extractors_not_human"`**（再採点時は `"automated_extractors_not_human_revised"`。[communication.md](../protocol/communication.md) が規定する人手独立採点者2名＋第三裁定者ではなく、2系統の独立ブラインド自動抽出器＋第三自動抽出器を使用した）
 - 集計手順: `scripts/paired_analysis.py L5 results/L5/L5.csv` および `scripts/paired_analysis.py L5 results/L5/L5_rescored.csv`（層別対応パーセンタイルブートストラップ `10,000` 回、乱数シード `20261227`、`120` 親対＝H5 と同一集合）
-- 再現コマンド: `C:\Users\nyham\evidence_gpu\venv\Scripts\python.exe experiments/study5/run_l5.py --mode eval --prereg results/H5/prereg_config.json`（および CPU 再採点 `experiments/study5/rescore_l5_cpu.py`）
+- 再現コマンド: 事前登録主集計（版 `l5_auto_blind_v1`・新規再実行禁止）は記録として保持。`l5_auto_blind_v2` 再採点再現は `C:\Users\nyham\evidence_gpu\venv\Scripts\python.exe experiments/study5/rescore_l5_cpu.py --extractor-version l5_auto_blind_v2 --out-dir <別ディレクトリ>`、`l5_auto_blind_v3`（矛盾優先修正版・既定）再採点は `C:\Users\nyham\evidence_gpu\venv\Scripts\python.exe experiments/study5/rescore_l5_cpu.py`、新規GPU評価は `C:\Users\nyham\evidence_gpu\venv\Scripts\python.exe experiments/study5/run_l5.py --mode eval --prereg results/H5/prereg_config.json --extractor-version l5_auto_blind_v3 --out-dir results/L5_v3`
 
 ## 主比較と5条件の判定を確認する
 
@@ -61,10 +61,23 @@
 - 実測から支持される事項と未検証の範囲: 本課題は完全規則文（`rule_full`）から `100%` 復元可能であり、さらに欠落事実である本数を明記して追記すると受信モデルBの正答率が `0.50→0.77`（`rule_presence`）および `0.49→0.73`（`free_32`）へ上昇した。したがって、受信モデルBは明記された本数文を読解できる一方、全経路リストから共通橋を数える推論（T26）および送信側Aの自由記述生成に課題があることが実測された。人手独立採点による `specified_512` 記述の精査、同一バッチ形状での T24 再検証、実トークン数を厳密一致させた T25 追試、`specified_2048` は未実施である。
 - 次に進む段階: L5 での差の原因は「上限不足」とは判定できない。追試を行う場合は、送信側の解析拒否を抑える指示文設計と受信モデルBが `FULL` で正答できる条件を新規に事前登録し、新しい評価対で検証する必要がある（未実施）。
 
+## 自動抽出器の版分離と矛盾優先修正版（`l5_auto_blind_v3`）を記録する
+
+PR #1 レビュー指摘に対応し、主集計記録版と再採点版の識別子・出力先を分離しました。`run_l5.py` は `l5_auto_blind_v1` 指定時および `results/L5`（または `L5.csv` / `l5_summary.json` が存在するディレクトリ）への出力時に、GPU ロック取得および評価データ読込の前段で `RuntimeError` を出して停止します。`run_l5.py` の `mode_eval` 冒頭では `verify_prereg_matches_h5` を呼び出し、`results/H5/prereg_config.json` の生バイト SHA-256（`474af5b3f46117d880d3bfcf52d091a5368bf9b77ed78e1936a8626ec2635d27`）と改行正規化 LF SHA-256（`94da0bfaa4bd1bc2356b0c463e06cada73467607f727f3a553bcab2637786cb5`）および評価対数・層別評価対数・`model_revision`・`prereg_md_sha256`・トークン上限を H5 集計と事前照合します。
+
+| 抽出器版 | 役割・状態 | 保存先 | 再現・実行コマンド | 備考 |
+| --- | --- | --- | --- | --- |
+| `l5_auto_blind_v1` | 主集計記録版（旧正規表現非保持・新規実行不可） | `results/L5/L5.csv`, `results/L5/paired_analysis_L5.json`, `results/L5/l5_summary.json` | 新規再実行禁止（監査証跡として保存済みファイルを保持） | `specified_512=0.000000`、`free_2048=0.002778`、判定 `保留` |
+| `l5_auto_blind_v2` | Wave 2 再採点版（明示指定時のみ旧分岐を再現） | `results/L5/L5_rescored.csv`, `results/L5/paired_analysis_L5_rescored.json`, `results/L5/l5_rescored_summary.json` | `rescore_l5_cpu.py --extractor-version l5_auto_blind_v2 --out-dir <別ディレクトリ>` | `specified_512=0.531944`、`free_2048=0.015278`、判定 `保留` |
+| `l5_auto_blind_v3` | 矛盾優先修正版（現在の既定値） | `results/L5/v3_contradiction_first/L5_rescored_v3.csv`, `results/L5/v3_contradiction_first/paired_analysis_L5_rescored_v3.json`, `results/L5/v3_contradiction_first/l5_rescored_v3_summary.json` | `rescore_l5_cpu.py`（新規GPU評価時は `run_l5.py --mode eval --prereg results/H5/prereg_config.json --extractor-version l5_auto_blind_v3 --out-dir results/L5_v3`） | `v1`/`v2` の矛盾判定および明示本数・共有橋ID列挙値と完全2経路交差の不一致を交差値より先に `矛盾` 判定 |
+
+`results/L5/messages.jsonl`（評価済み120対のみ、未使用392対未参照）を `l5_auto_blind_v3` で CPU 再採点した結果、全9対象条件（`free_32`, `free_128`, `free_512`, `free_2048`, `specified_32`, `specified_512`, `rule_full`, `rule_presence`, `rule_count`）の `contradiction_districts` は `0` 件でした。全条件の平均事実再現率・正解区画数・経路組復元数・対応ブートストラップ集計値（`latent=0.506667`, `short=0.500000`, `long=0.504167`, `long_facts=0.015278`, `specified_512=0.531944`）は `l5_auto_blind_v2` の再採点値と一致し、判定は `保留` のまま変わりません。また `l5_auto_blind_v2` を明示指定して別一時ディレクトリへ再実行した結果、Wave 2 保存済み `results/L5/l5_rescored_summary.json` との差分は `0` 件でした。新規GPU評価先 `results/L5_v3` の実行は未実施です。
+
 ## 評価用データ参照履歴（事前登録票から移設）
 
 | 参照順 | 担当者 | データ群と版 | 目的 | 出力の保存先 | 変更内容と理由 |
 | --- | --- | --- | --- | --- | --- |
 | 0 | study5 | `train`/`dev_basic`/`probe_train`/`dev_pairs` (`h5_l5_v1`) | 事前登録前の開始検査・`dev_samples.json` 目視確認 | `results/H5/dev_summary.json`, `results/L5/dev_samples.json` | `eval_pairs` 未参照。この時点で `records/preregistration_H5_L5.md` の SHA-256 `cdee50068ca797a78dd135bca0fa31b9646758484b7da024286173ea428e5f87` を固定。 |
 | 1 | study5 | `eval_pairs` 同一120対（`h5_l5_v1`、残392対未参照） | L5 事前登録評価（T21〜T27） | `results/L5/L5.csv`, `results/L5/messages.jsonl`, `results/L5/trials.jsonl`, `results/L5/l5_summary.json` | 条件・設定変更なし（主集計証跡として保持）。 |
-| 2 | study5 | 保存済み `results/L5/messages.jsonl`（同一120対のみ、残392対未参照） | Wave 2 レビュ後の抽出器修正・CPU再採点（探索・監査再集計） | `results/L5/L5_rescored.csv`, `results/L5/paired_analysis_L5_rescored.json`, `results/L5/l5_rescored_summary.json` | GPU再実行なし。主集計ファイルは未変更で `保留` 判定不変。 |
+| 2 | study5 | 保存済み `results/L5/messages.jsonl`（同一120対のみ、残392対未参照） | Wave 2 レビュ後の抽出器修正・CPU再採点（`l5_auto_blind_v2`、探索・監査再集計） | `results/L5/L5_rescored.csv`, `results/L5/paired_analysis_L5_rescored.json`, `results/L5/l5_rescored_summary.json` | GPU再実行なし。主集計ファイルは未変更で `保留` 判定不変。 |
+| 3 | study5 | 保存済み `results/L5/messages.jsonl`（同一120対のみ、残392対未参照） | PR #1 レビュー後の矛盾優先修正・CPU再採点（`l5_auto_blind_v3`、版分離再集計） | `results/L5/v3_contradiction_first/L5_rescored_v3.csv`, `results/L5/v3_contradiction_first/paired_analysis_L5_rescored_v3.json`, `results/L5/v3_contradiction_first/l5_rescored_v3_summary.json` | GPU再実行なし。`v1`/`v2` の既存出力は無改変。全9条件で `contradiction_districts=0`、`保留` 判定不変。 |

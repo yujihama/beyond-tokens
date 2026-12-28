@@ -458,12 +458,28 @@ def simulate_participants(scenario: str, seed: int = SEED) -> list[dict[str, Any
     return records
 
 
+def _contains_sim_marker(obj: Any) -> bool:
+    """Detect explicit 'SIM' or case-insensitive 'simulated' markers anywhere in record values or non-schema keys."""
+    if isinstance(obj, str):
+        return ("SIM" in obj) or ("simulated" in obj.lower())
+    if isinstance(obj, dict):
+        return any(
+            (k != "is_simulated" and _contains_sim_marker(k)) or _contains_sim_marker(v)
+            for k, v in obj.items()
+        )
+    if isinstance(obj, (list, tuple)):
+        return any(_contains_sim_marker(v) for v in obj)
+    return False
+
+
 def analyze_g6_dataset(rows: list[dict[str, Any]], draws: int = BOOTSTRAP_DRAWS, seed: int = SEED) -> dict[str, Any]:
     """Aggregate participant-level pre-to-post gain, missingness, and bootstrap 95% CI."""
     if not rows:
         raise ValueError("Empty G6 dataset.")
     seen_ids: set[str] = set()
-    is_simulated = False
+    all_explicit_real = True
+    all_explicit_sim = True
+    any_sim_indicator = False
     by_arm_gains: dict[str, list[float]] = {"ai_classification": [], "control": []}
     by_arm_rows: dict[str, list[dict[str, Any]]] = {"ai_classification": [], "control": []}
     missingness: dict[str, dict[str, int]] = {"ai_classification": {}, "control": {}}
@@ -479,8 +495,27 @@ def analyze_g6_dataset(rows: list[dict[str, Any]], draws: int = BOOTSTRAP_DRAWS,
         status = r["status"]
         if status not in MISSINGNESS_CODES:
             raise ValueError(f"Invalid missingness status: {status}")
-        if r.get("is_simulated", False):
-            is_simulated = True
+
+        has_sim_marker = _contains_sim_marker(r)
+        is_sim_flag = r.get("is_simulated")
+        if is_sim_flag is True or has_sim_marker:
+            any_sim_indicator = True
+        row_is_explicit_real = (
+            (is_sim_flag is False)
+            and (r.get("data_origin") == "REAL_PARTICIPANTS")
+            and (r.get("record_type") == "real_participant")
+            and (not has_sim_marker)
+        )
+        row_is_explicit_sim = (
+            (is_sim_flag is True)
+            and (r.get("data_origin") in (None, "SIMULATED_ONLY_NOT_HUMAN_EVALUATION"))
+            and (r.get("record_type") in (None, "simulated_participant"))
+        )
+        if not row_is_explicit_real:
+            all_explicit_real = False
+        if not row_is_explicit_sim:
+            all_explicit_sim = False
+
         by_arm_rows[arm].append(r)
         if status != "completed":
             missingness[arm][status] = missingness[arm].get(status, 0) + 1
@@ -492,6 +527,25 @@ def analyze_g6_dataset(rows: list[dict[str, Any]], draws: int = BOOTSTRAP_DRAWS,
         pre_acc = float(r["pre_correct"]) / float(r["pre_total"])
         post_acc = float(r["post_correct"]) / float(r["post_total"])
         by_arm_gains[arm].append(post_acc - pre_acc)
+
+    if all_explicit_real and not any_sim_indicator:
+        is_simulated_out: bool | None = False
+        data_origin = "REAL_PARTICIPANTS"
+        gate_verdict_allowed = True
+        pipeline_status = "READY_FOR_MANUAL_GATE_REVIEW"
+        human_gate_verdict = "未判定"
+    elif all_explicit_sim:
+        is_simulated_out = True
+        data_origin = "SIMULATED_ONLY_NOT_HUMAN_EVALUATION"
+        gate_verdict_allowed = False
+        pipeline_status = "PIPELINE_CHECK_ONLY"
+        human_gate_verdict = "未評価"
+    else:
+        is_simulated_out = True if any_sim_indicator else None
+        data_origin = "UNVERIFIED_OR_CONTRADICTORY_PROVENANCE"
+        gate_verdict_allowed = False
+        pipeline_status = "BLOCKED_UNVERIFIED_PROVENANCE"
+        human_gate_verdict = "未評価"
 
     ai_arr = np.asarray(by_arm_gains["ai_classification"], dtype=np.float64)
     ctrl_arr = np.asarray(by_arm_gains["control"], dtype=np.float64)
@@ -525,10 +579,10 @@ def analyze_g6_dataset(rows: list[dict[str, Any]], draws: int = BOOTSTRAP_DRAWS,
     }
 
     return {
-        "is_simulated": is_simulated,
-        "data_origin": "SIMULATED_ONLY_NOT_HUMAN_EVALUATION" if is_simulated else "REAL_PARTICIPANTS",
-        "gate_verdict_allowed": not is_simulated,
-        "pipeline_status": "PIPELINE_CHECK_ONLY" if is_simulated else "READY_FOR_MANUAL_GATE_REVIEW",
+        "is_simulated": is_simulated_out,
+        "data_origin": data_origin,
+        "gate_verdict_allowed": gate_verdict_allowed,
+        "pipeline_status": pipeline_status,
         "enrolled_total": len(rows),
         "enrolled_per_arm": {k: len(v) for k, v in by_arm_rows.items()},
         "completed_per_arm": {k: len(v) for k, v in by_arm_gains.items()},
@@ -538,7 +592,7 @@ def analyze_g6_dataset(rows: list[dict[str, Any]], draws: int = BOOTSTRAP_DRAWS,
         "bootstrap": {"draws": draws, "seed": seed, "method": "arm_stratified_percentile_linear"},
         "numeric_threshold_10pt_and_ci_gt_0": numeric_pass,
         "counterexamples": counterexamples,
-        "human_gate_verdict": "未評価" if is_simulated else "未判定",
+        "human_gate_verdict": human_gate_verdict,
     }
 
 

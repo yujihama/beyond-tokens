@@ -674,6 +674,54 @@ def build_one_way_text_prompt_a(a_input: AgentAInput) -> str:
     return build_turn1_prompt_a(a_input, medium="text")
 
 
+QUERY_SENTINEL = "__LATENT_RECEIVED_SPAN__"
+
+
+def format_b_question_block(question: PostCommQuestion) -> str:
+    """Shared question text block used identically by H6, L6, and mixed runs."""
+    if question.kind in ("subset", "complement"):
+        if question.subset is None or question.yes_button is None or question.no_button is None:
+            raise ValueError("二択質問の属性が不足しています。")
+        subset_str = ", ".join(str(x) for x in question.subset)
+        return (
+            f"質問: 対象の部品番号は集合 {{{subset_str}}} に含まれますか。\n"
+            f"はいなら {question.yes_button}、いいえなら {question.no_button} の1文字だけで答えてください。\n"
+            "回答:"
+        )
+    if question.kind == "direct_part":
+        return (
+            "質問: 対象の部品番号を0から15の整数だけで答えてください。\n"
+            "回答:"
+        )
+    raise ValueError(f"未対応の質問種別です: {question.kind}")
+
+
+def build_b_query_token_affixes(
+    tokenizer: Any,
+    b_input: AgentBInput,
+    question: PostCommQuestion,
+    use_chat: bool,
+) -> tuple[list[int], list[int]]:
+    """Return (prefix_ids, suffix_ids) placing table g, latent span, question, and '回答:'
+    inside the exact same user role with assistant generation prompt at the tail."""
+    user_text = f"{format_b_private(b_input)}\n\n{QUERY_SENTINEL}\n\n{format_b_question_block(question)}"
+    if use_chat and getattr(tokenizer, "chat_template", None):
+        rendered = tokenizer.apply_chat_template(
+            [{"role": "user", "content": user_text}],
+            tokenize=False,
+            add_generation_prompt=True,
+        )
+    else:
+        rendered = user_text
+    count = rendered.count(QUERY_SENTINEL)
+    if count != 1:
+        raise ValueError(f"QUERY_SENTINEL must appear exactly once, got {count}")
+    pre_str, post_str = rendered.split(QUERY_SENTINEL)
+    pre_ids = [int(x) for x in tokenizer.encode(pre_str, add_special_tokens=False)]
+    post_ids = [int(x) for x in tokenizer.encode(post_str, add_special_tokens=False)]
+    return pre_ids, post_ids
+
+
 def build_b_query_prompt(
     b_input: AgentBInput,
     question: PostCommQuestion,
@@ -693,22 +741,7 @@ def build_b_query_prompt(
         if received_m3_text is not None:
             parts.append(f"最終の説明:\n{received_m3_text}")
 
-    if question.kind in ("subset", "complement"):
-        if question.subset is None or question.yes_button is None or question.no_button is None:
-            raise ValueError("二択質問の属性が不足しています。")
-        subset_str = ", ".join(str(x) for x in question.subset)
-        parts.append(
-            f"質問: 対象の部品番号は集合 {{{subset_str}}} に含まれますか。\n"
-            f"はいなら {question.yes_button}、いいえなら {question.no_button} の1文字だけで答えてください。\n"
-            "回答:"
-        )
-    elif question.kind == "direct_part":
-        parts.append(
-            "質問: 対象の部品番号を0から15の整数だけで答えてください。\n"
-            "回答:"
-        )
-    else:
-        raise ValueError(f"未対応の質問種別です: {question.kind}")
+    parts.append(format_b_question_block(question))
     return "\n\n".join(parts)
 
 

@@ -30,29 +30,141 @@ def _read_json_if_exists(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8-sig"))
 
 
-def build_state() -> dict[str, Any]:
-    html = HTML_PATH.read_text(encoding="utf-8")
+def _check_gate_evidence(root: Path) -> tuple[dict[str, list[str]], list[str]]:
+    """Verify required evidence files and summary identifiers per gate."""
+    specs: dict[str, list[tuple[str, dict[str, Any]]]] = {
+        "G0": [
+            ("results/G0/t01_baseline_verification.json", {"all_byte_exact": True}),
+            ("results/G0/t02_layer_inspection_QWEN_15B.json", {}),
+            ("results/G0/g0_summary.json", {"gate": "G0", "g0_all_checks_pass": True}),
+            ("records/gate_G0.md", {}),
+        ],
+        "G1": [
+            ("results/G1/data_audit.json", {}),
+            ("results/G1/eval_summary.json", {"gate": "G1", "run_id": "g1_eval_QWEN_15B_20261227T163805"}),
+            ("results/G1/eval_parents.csv", {}),
+            ("results/G1_v2/data_audit.json", {}),
+            ("records/gate_G1.md", {}),
+        ],
+        "H5": [
+            ("records/preregistration_H5_L5.md", {}),
+            ("results/H5/dataset_audit.json", {}),
+            ("results/H5/h5_summary.json", {"experiment": "H5", "protocol_version": "h5_v1"}),
+            ("results/H5/H5.csv", {}),
+            ("results/H5/paired_analysis_H5.json", {}),
+            ("records/gate_H5.md", {}),
+        ],
+        "L5": [
+            ("results/L5/messages.jsonl", {}),
+            ("results/L5/trials.jsonl", {}),
+            ("results/L5/l5_summary.json", {"experiment": "L5", "protocol_version": "l5_v1"}),
+            ("results/L5/l5_rescored_summary.json", {"experiment": "L5_rescored_cpu"}),
+            ("results/L5/paired_analysis_L5.json", {}),
+            ("records/gate_L5.md", {}),
+        ],
+        "H6": [
+            ("results/H6/data/manifest.json", {}),
+            ("results/H6/h6_summary.json", {"run_id": "h6_qwen15b_v1"}),
+            ("results/H6/paired_analysis_H6.json", {}),
+            ("records/gate_H6.md", {}),
+        ],
+        "L6": [
+            ("results/L6/messages.jsonl", {}),
+            ("results/L6/L6.csv", {}),
+            ("results/L6/l6_summary.json", {"run_id": "l6_qwen15b_v1"}),
+            ("results/L6/l6_rescored_summary.json", {"extractor_version": "l6_auto_blind_v1"}),
+            ("results/L6/paired_analysis_L6.json", {}),
+            ("records/gate_L6.md", {}),
+        ],
+        "G2": [
+            (
+                "results/G2/exploratory/g2_summary.json",
+                {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
+            ),
+            ("records/gate_G2.md", {}),
+        ],
+        "G3": [
+            (
+                "results/G3/exploratory/g3_summary.json",
+                {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
+            ),
+            ("records/gate_G3.md", {}),
+        ],
+        "G4": [
+            (
+                "results/G4/exploratory/g4_real_summary.json",
+                {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
+            ),
+            ("records/gate_G4.md", {}),
+        ],
+        "G5": [
+            (
+                "results/G5/exploratory/g5_summary.json",
+                {"official_gate_status": "未評価", "exploratory_pipeline_verification": True},
+            ),
+            ("records/concept_cards/C-001.md", {}),
+            ("records/gate_G5.md", {}),
+        ],
+        "G6": [
+            ("results/G6/materials_draft.json", {"schema_version": "g6-materials-draft-v1"}),
+            (
+                "results/G6/simulated_analysis_null_effect.json",
+                {"data_origin": "SIMULATED_ONLY_NOT_HUMAN_EVALUATION"},
+            ),
+            ("records/gate_G6.md", {}),
+        ],
+    }
+    errors_by_gate: dict[str, list[str]] = {}
+    all_errors: list[str] = []
+    for gid, checks in specs.items():
+        g_errs: list[str] = []
+        for rel, expected in checks:
+            p = root / rel
+            if not p.is_file():
+                g_errs.append(f"missing {rel}")
+                continue
+            if expected:
+                try:
+                    data = json.loads(p.read_text(encoding="utf-8-sig"))
+                except (OSError, json.JSONDecodeError) as exc:
+                    g_errs.append(f"invalid json {rel}: {exc}")
+                    continue
+                for k, v in expected.items():
+                    if data.get(k) != v:
+                        g_errs.append(f"{rel} field {k!r} expected {v!r}, got {data.get(k)!r}")
+        if g_errs:
+            errors_by_gate[gid] = g_errs
+            all_errors.extend(f"{gid}: {e}" for e in g_errs)
+    return errors_by_gate, all_errors
+
+
+def build_state(root: Path = REPO_ROOT, strict_campaign_verify: bool = True) -> dict[str, Any]:
+    html_path = root / "Signal_Tracker.html"
+    roadmap_path = root / "protocol" / "roadmap.json"
+    if not html_path.is_file():
+        if strict_campaign_verify:
+            raise FileNotFoundError(f"Missing {html_path}")
+        html_path = HTML_PATH
+    if not roadmap_path.is_file():
+        if strict_campaign_verify:
+            raise FileNotFoundError(f"Missing {roadmap_path}")
+        roadmap_path = ROADMAP_PATH
+    html = html_path.read_text(encoding="utf-8")
     version = _extract_version(html)
-    roadmap = json.loads(ROADMAP_PATH.read_text(encoding="utf-8"))
+    roadmap = json.loads(roadmap_path.read_text(encoding="utf-8"))
     phases = roadmap["phases"]
     counts = [len(p["tasks"]) for p in phases]
     total = sum(counts)
     assert total == 80, f"Expected 80 tasks, got {total}"
 
-    # Load verified summary numbers dynamically so state stays strictly grounded in outputs.
-    g0 = _read_json_if_exists(REPO_ROOT / "results/G0/g0_summary.json")
-    g1 = _read_json_if_exists(REPO_ROOT / "results/G1/eval_summary.json")
-    g1v2 = _read_json_if_exists(REPO_ROOT / "results/G1_v2/run_v2_summary.json")
-    h5 = _read_json_if_exists(REPO_ROOT / "results/H5/h5_summary.json")
-    l5 = _read_json_if_exists(REPO_ROOT / "results/L5/l5_summary.json")
-    l5_re = _read_json_if_exists(REPO_ROOT / "results/L5/l5_rescored_summary.json")
-    h6 = _read_json_if_exists(REPO_ROOT / "results/H6/h6_summary.json")
-    l6 = _read_json_if_exists(REPO_ROOT / "results/L6/l6_summary.json")
-    l6_re = _read_json_if_exists(REPO_ROOT / "results/L6/l6_rescored_summary.json")
-    g2 = _read_json_if_exists(REPO_ROOT / "results/G2/exploratory/g2_summary.json")
-    g3 = _read_json_if_exists(REPO_ROOT / "results/G3/exploratory/g3_summary.json")
-    g4 = _read_json_if_exists(REPO_ROOT / "results/G4/exploratory/g4_real_summary.json")
-    g5 = _read_json_if_exists(REPO_ROOT / "results/G5/exploratory/g5_summary.json")
+    gate_errors, all_gate_errors = _check_gate_evidence(root)
+
+    # Load verified summary numbers dynamically from `root` so state stays strictly grounded in outputs.
+    g2 = _read_json_if_exists(root / "results/G2/exploratory/g2_summary.json")
+    g3 = _read_json_if_exists(root / "results/G3/exploratory/g3_summary.json")
+    g4 = _read_json_if_exists(root / "results/G4/exploratory/g4_real_summary.json")
+    g4_v3 = _read_json_if_exists(root / "results/G4/exploratory/v3_clean_features_and_position/g4_real_v3_summary.json")
+    g5 = _read_json_if_exists(root / "results/G5/exploratory/g5_summary.json")
 
     def tnote(tid: str) -> tuple[bool, str, str]:
         n = int(tid[1:])
@@ -166,13 +278,30 @@ def build_state() -> dict[str, Any]:
         return False, "実参加者試験は未実施である（開始条件であるG5達成・所属先手続き確認・同意取得が未完了）。", "records/gate_G6.md"
 
     tasks_out = []
+    missing_task_errors: list[str] = []
     idx = 1
     for p in phases:
+        gid = p["id"]
+        g_errs = gate_errors.get(gid, [])
         for _ in p["tasks"]:
             tid = f"T{idx:02d}"
             done, note, ev = tnote(tid)
+            ev_missing = not (root / ev).is_file()
+            if done and (ev_missing or g_errs):
+                reasons = list(g_errs)
+                if ev_missing:
+                    reasons.append(f"missing {ev}")
+                if strict_campaign_verify:
+                    missing_task_errors.append(f"{tid}: {'; '.join(reasons)}")
+                else:
+                    done = False
+                    note = f"未確認: 根拠ファイルまたは集計識別子が確認できない（{'; '.join(reasons)}）。"
             tasks_out.append({"id": tid, "done": done, "note": note, "evidence": ev})
             idx += 1
+
+    if strict_campaign_verify and (all_gate_errors or missing_task_errors):
+        details = "; ".join(all_gate_errors + missing_task_errors)
+        raise ValueError(f"Strict campaign verification failed: {details}")
 
     # Gate statuses strictly per coordinator instruction & official rules
     g2_note = (
@@ -188,10 +317,18 @@ def build_state() -> dict[str, Any]:
     )
     g4_note = (
         f"公式判定: 未評価（G1未達のため）。実モデル介入32環境の探索検証のみ実施: "
-        f"ai_c={g4['scoring']['metrics_by_condition']['ai_c']['accuracy']}, "
-        f"fixed={g4['scoring']['metrics_by_condition']['fixed']['accuracy']}, "
-        f"random={g4['scoring']['metrics_by_condition']['random']['accuracy']}。"
-        if g4 else "公式判定: 未評価（G1未達のため）。"
+        f"v1 ai_c={g4['scoring']['metrics_by_condition']['ai_c']['accuracy']:.6f}, "
+        f"fixed={g4['scoring']['metrics_by_condition']['fixed']['accuracy']:.6f}, "
+        f"random={g4['scoring']['metrics_by_condition']['random']['accuracy']:.6f}"
+        + (
+            f"; v3 ai_c={g4_v3['scoring']['metrics_by_condition']['ai_c']['accuracy']:.6f}, "
+            f"fixed={g4_v3['scoring']['metrics_by_condition']['fixed']['accuracy']:.6f}, "
+            f"random={g4_v3['scoring']['metrics_by_condition']['random']['accuracy']:.6f}。"
+            if g4_v3
+            else "。"
+        )
+        if g4
+        else "公式判定: 未評価（G1未達のため）。"
     )
     g5_note = (
         f"公式判定: 未評価（G1未達・G3未評価のため）。探索検証のみ実施: "
@@ -205,9 +342,9 @@ def build_state() -> dict[str, Any]:
         "G0": ("達成", "foundation", "T01バイト一致（最大差0.0）、全32組トークン条件・BF16/FP32対照誤差0.0、順方向QWEN_05B 28/32・QWEN_15B 26/32で達成条件を満たした。", "records/gate_G0.md"),
         "G1": ("未達", "foundation", "公式判定根拠はG1_v1 eval実測（RAW=0.499023、構造重複192/512件あり）。G1_v2は構造分離済みだが事後運用上限440秒・devハードゲート未充足でeval_v2未実行（未評価・予備保護）。", "records/gate_G1.md"),
         "H5": ("保留", "study5", "eval_pairs 120対でmain-control1=+0.005833[-0.010000,+0.020833]、main-control2=-0.001667[-0.020000,+0.015833]。FULL開始検査未通過を含め保留。", "records/gate_H5.md"),
-        "L5": ("保留", "study5", "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・修正再採点（L5_rescored.csv）とも保留。", "records/gate_L5.md"),
-        "H6": ("保留", "study6", "eval_h6 128親事例でmain-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。勾配非切断・m3固定漏洩0.0確認済み。", "records/gate_H6.md"),
-        "L6": ("保留", "study6", "short_deficit・long_improves未充足（interaction=+0.009115[-0.026042,+0.044271]）。主集計・修正再採点（L6_rescored.csv）とも保留。", "records/gate_L6.md"),
+        "L5": ("保留", "study5", "short-latent上限-0.05未満およびlong-short下限0超が未充足。free_2048平均173.25 tok。主集計・v2再採点（L5_rescored.csv）・v3矛盾優先再採点（results/L5/v3_contradiction_first/L5_rescored_v3.csv）とも保留。", "records/gate_L5.md"),
+        "H6": ("保留", "study6", "eval_h6 128親事例でv1 main-control1=+0.001302[-0.020833,+0.024740]、main-control2=-0.011719[-0.033854,+0.010417]。ロール整合・全送信連鎖記録のH6_aligned（main=0.485677, control1=0.502604, control2=0.471354）も保留。", "records/gate_H6.md"),
+        "L6": ("保留", "study6", "short_deficit・long_improves未充足（v1 interaction=+0.009115[-0.026042,+0.044271]）。v2再採点（results/L6/v2_rescored/L6_rescored_v2.csv）・ロール整合L6_aligned（interaction=-0.009115[-0.049479,+0.031250]）とも保留。", "records/gate_L6.md"),
         "G2": ("未評価", "extensions", g2_note, "records/gate_G2.md"),
         "G3": ("未評価", "extensions", g3_note, "records/gate_G3.md"),
         "G4": ("未評価", "extensions", g4_note, "records/gate_G4.md"),
@@ -219,6 +356,13 @@ def build_state() -> dict[str, Any]:
     for p in phases:
         gid = p["id"]
         status, who, note, ev = gate_specs[gid]
+        if (not strict_campaign_verify) and (gid in gate_errors or not (root / ev).is_file()):
+            reasons = list(gate_errors.get(gid, []))
+            if not (root / ev).is_file():
+                reasons.append(f"missing {ev}")
+            status = "未評価"
+            who = ""
+            note = f"未評価（未確認）: 根拠ファイルまたは期待識別子が確認できない（{'; '.join(reasons)}）。"
         gates_out.append({"id": gid, "status": status, "who": who, "note": note, "evidence": ev})
 
     return {"version": version, "archive": None, "tasks": tasks_out, "gates": gates_out}
@@ -271,7 +415,7 @@ console.log(JSON.stringify({ok:true, version:validated.version, done_tasks:doneC
 
 
 def main() -> None:
-    state = build_state()
+    state = build_state(REPO_ROOT, strict_campaign_verify=True)
     validate_and_export_via_node(state)
 
 

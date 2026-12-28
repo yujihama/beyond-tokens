@@ -263,6 +263,136 @@ class ProtocolHarnessTests(unittest.TestCase):
         self.assertEqual(rep_bad["missing_count"], 1)
         self.assertEqual(rep_bad["missing_message_ids_sample"], ["m_missing"])
 
+    def test_hardened_trial_message_integrity(self) -> None:
+        def _mk_msg(
+            mid: str,
+            pid: str,
+            seed: int,
+            cond: str,
+            turn: int,
+            s_vis: list[str],
+            r_vis: list[str],
+            donor_mid: str | None = None,
+        ) -> dict[str, object]:
+            return {
+                "message_id": mid,
+                "parent_id": pid,
+                "seed": seed,
+                "condition": cond,
+                "turn": turn,
+                "sender_visible_messages": s_vis,
+                "receiver_visible_messages": r_vis,
+                "donor_message_id": donor_mid,
+            }
+
+        def _mk_trial(
+            mid: str,
+            pid: str,
+            seed: int,
+            cond: str,
+            intervention: str | None = None,
+            donor_world_id: str | None = None,
+        ) -> dict[str, object]:
+            return {
+                "message_id": mid,
+                "parent_world_id": pid,
+                "train_seed": seed,
+                "condition": cond,
+                "intervention": intervention,
+                "donor_world_id": donor_world_id,
+            }
+
+        # Valid full 3-turn main + donor + control2 (m2 s_vis=[]) + reply_replaced_recompute + one_way.
+        valid_msgs = [
+            _mk_msg("p1_main_m1", "P1", 0, "main", 1, [], ["p1_main_m1"]),
+            _mk_msg("p1_main_m2", "P1", 0, "main", 2, ["p1_main_m1"], ["p1_main_m2"]),
+            _mk_msg("p1_main_m3", "P1", 0, "main", 3, ["p1_main_m2"], ["p1_main_m1", "p1_main_m3"]),
+            _mk_msg("p2_main_m1", "P2", 0, "main", 1, [], ["p2_main_m1"]),
+            _mk_msg("p2_main_m2", "P2", 0, "main", 2, ["p2_main_m1"], ["p2_main_m2"]),
+            _mk_msg("p2_main_m3", "P2", 0, "main", 3, ["p2_main_m2"], ["p2_main_m1", "p2_main_m3"]),
+            _mk_msg("p1_c2_m1", "P1", 0, "control2", 1, [], ["p1_c2_m1"]),
+            _mk_msg("p1_c2_m2", "P1", 0, "control2", 2, [], ["p1_c2_m2"]),
+            _mk_msg("p1_c2_m3", "P1", 0, "control2", 3, ["p1_c2_m2"], ["p1_c2_m1", "p1_c2_m3"]),
+            _mk_msg("p1_rep_m1", "P1", 0, "reply_replaced_recompute", 1, [], ["p1_rep_m1"]),
+            _mk_msg("p1_rep_m2", "P1", 0, "reply_replaced_recompute", 2, ["p1_rep_m1"], ["p1_rep_m2"], donor_mid="p2_main_m2"),
+            _mk_msg("p1_rep_m3", "P1", 0, "reply_replaced_recompute", 3, ["p1_rep_m2"], ["p1_rep_m1", "p1_rep_m3"], donor_mid="p2_main_m2"),
+            _mk_msg("p1_ow_m1", "P1", 0, "one_way_compute_matched", 1, [], ["p1_ow_m1"]),
+        ]
+        valid_trials = [
+            _mk_trial("p1_main_m3", "P1", 0, "main"),
+            _mk_trial("p2_main_m3", "P2", 0, "main"),
+            _mk_trial("p1_c2_m3", "P1", 0, "control2", intervention="precommitted_reply"),
+            _mk_trial("p1_rep_m3", "P1", 0, "reply_replaced_recompute", intervention="reply_replaced_recompute", donor_world_id="P2"),
+            _mk_trial("p1_ow_m1", "P1", 0, "one_way_compute_matched"),
+        ]
+        ok = ph.check_trial_message_integrity(valid_trials, valid_msgs, require_full_chain=True)
+        self.assertTrue(ok["passed"], msg=str(ok))
+
+        # (i) (parent_id, seed, condition) mismatches must fail.
+        for bad_trial in (
+            _mk_trial("p1_main_m3", "P2", 0, "main"),
+            _mk_trial("p1_main_m3", "P1", 1, "main"),
+            _mk_trial("p1_main_m3", "P1", 0, "reply_zero"),
+        ):
+            rep = ph.check_trial_message_integrity([bad_trial], valid_msgs, require_full_chain=True)
+            self.assertFalse(rep["passed"])
+            self.assertGreater(rep["metadata_mismatch_count"], 0)
+
+        # (ii) m3-only without m1/m2 chain must fail; bad turn order must fail.
+        m3_only = [_mk_msg("p1_main_m3", "P1", 0, "main", 3, [], ["p1_main_m3"])]
+        rep_chain = ph.check_trial_message_integrity(
+            [_mk_trial("p1_main_m3", "P1", 0, "main")], m3_only, require_full_chain=True
+        )
+        self.assertFalse(rep_chain["passed"])
+        self.assertGreater(rep_chain["chain_error_count"], 0)
+
+        bad_order_msgs = [
+            _mk_msg("x_m1", "P1", 0, "main", 1, ["x_m2"], ["x_m1"]),
+            _mk_msg("x_m2", "P1", 0, "main", 2, ["x_m1"], ["x_m2"]),
+            _mk_msg("x_m3", "P1", 0, "main", 3, ["x_m2"], ["x_m1", "x_m3"]),
+        ]
+        rep_ord = ph.check_trial_message_integrity(
+            [_mk_trial("x_m3", "P1", 0, "main")], bad_order_msgs, require_full_chain=True
+        )
+        self.assertFalse(rep_ord["passed"])
+        self.assertGreater(rep_ord["chain_error_count"], 0)
+
+        # (iii) Missing donor_message_id or wrong donor_world_id must fail.
+        rep_d_miss = ph.check_trial_message_integrity(
+            [_mk_trial("p1_main_m3", "P1", 0, "main", intervention="reply_replaced_recompute", donor_world_id="P2")],
+            valid_msgs,
+            require_full_chain=True,
+        )
+        self.assertFalse(rep_d_miss["passed"])
+        self.assertGreater(rep_d_miss["donor_error_count"], 0)
+
+        rep_d_wrong = ph.check_trial_message_integrity(
+            [_mk_trial("p1_rep_m3", "P1", 0, "reply_replaced_recompute", intervention="reply_replaced_recompute", donor_world_id="P999")],
+            valid_msgs,
+            require_full_chain=True,
+        )
+        self.assertFalse(rep_d_wrong["passed"])
+        self.assertGreater(rep_d_wrong["donor_error_count"], 0)
+
+    def test_iter_parent_subbatches_all_batch_sizes(self) -> None:
+        from experiments.study6.run_l6 import iter_parent_subbatches
+
+        for bs in (1, 2, 4, 8):
+            expected_sub_bs = max(1, bs // 2)
+            for n_parents in (1, 3, 5, 8, 128):
+                parents = [f"P{i:03d}" for i in range(n_parents)]
+                seen_q: dict[str, int] = {p: 0 for p in parents}
+                for st, sub in iter_parent_subbatches(parents, bs):
+                    self.assertLessEqual(len(sub), expected_sub_bs)
+                    self.assertEqual(sub, parents[st : st + len(sub)])
+                    for p in sub:
+                        # Simulate scoring both subset & complement questions per parent.
+                        seen_q[p] += 2
+                self.assertTrue(
+                    all(v == 2 for v in seen_q.values()),
+                    msg=f"bs={bs} n={n_parents} seen={seen_q}",
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -61,6 +61,90 @@ RESEARCH_AGENT_KEYS = (
 )
 
 
+def compute_interventions_sha256(items: list[tuple[str, dict[str, Any]]]) -> str:
+    """Compute a canonical SHA-256 digest over unique (environment_id, one_intervention) specs."""
+    by_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for eid, iv_dict in items:
+        if not isinstance(iv_dict, dict) or "intervention_id" not in iv_dict:
+            raise ValueError(f"Invalid one_intervention payload for {eid}: {iv_dict!r}")
+        key = (eid, str(iv_dict["intervention_id"]))
+        if key in by_key:
+            if by_key[key] != iv_dict:
+                raise ValueError(f"Conflicting one_intervention definition for {key}.")
+        else:
+            by_key[key] = iv_dict
+    canonical = [
+        {"environment_id": eid, "one_intervention": by_key[(eid, iid)]}
+        for (eid, iid) in sorted(by_key)
+    ]
+    raw = json.dumps(canonical, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def build_g4_v3_feature(
+    kind: str,
+    comp: int,
+    pos_mode: int,
+    z_vec: np.ndarray,
+    q_before: dict[str, Any],
+    q_after: dict[str, Any],
+) -> np.ndarray:
+    """Build the 23-dim G4 v3 feature vector encoding both before and after questions."""
+    feat = np.zeros(23, dtype=np.float64)
+    kind_idx = INTERVENTION_TYPES.index(kind)
+    feat[kind_idx] = 1.0
+    if kind in ("suppress_component", "change_question"):
+        feat[4 + int(comp)] = 1.0
+    feat[7 + int(pos_mode)] = 1.0
+    after_area = int(q_after["area_idx"])
+    after_pol = 1.0 if int(q_after["q_idx"]) == 1 else 0.0
+    before_area = int(q_before["area_idx"])
+    before_pol = 1.0 if int(q_before["q_idx"]) == 1 else 0.0
+    feat[10] = after_pol
+    feat[11 + after_area] = 1.0
+    feat[14:17] = np.asarray(z_vec, dtype=np.float64)
+    feat[17 + before_area] = 1.0
+    feat[20] = before_pol
+    feat[21] = 1.0 if before_area != after_area else 0.0
+    feat[22] = 1.0 if int(q_before["q_idx"]) != int(q_after["q_idx"]) else 0.0
+    return feat
+
+
+def find_token_insertion_index(token_pieces: list[str], pos_mode: int) -> int:
+    """Locate insertion boundary within a fixed base token sequence (zero text added)."""
+    if pos_mode == 0:
+        return 0
+    nl_ends = [i + 1 for i, piece in enumerate(token_pieces) if "\n" in piece]
+    if len(nl_ends) < 3:
+        raise ValueError(f"Expected >= 3 newline boundaries in question tokens, got {len(nl_ends)}.")
+    if pos_mode == 1:
+        # Immediately after the area line (\n区画:<area>\n), before 質問:.
+        return nl_ends[1]
+    if pos_mode == 2:
+        # Immediately after the question line (質問:...\n), before choices 0:/1: and 答え:.
+        return nl_ends[2]
+    raise ValueError(f"Unsupported pos_mode: {pos_mode}")
+
+
+def split_token_ids_for_position(
+    base_token_ids: list[int], token_pieces: list[str], pos_mode: int
+) -> tuple[list[int], list[int]]:
+    """Split base_token_ids into (pre_ids, post_ids) without adding/removing any tokens."""
+    if len(base_token_ids) != len(token_pieces):
+        raise ValueError("base_token_ids and token_pieces must have equal length.")
+    idx = find_token_insertion_index(token_pieces, pos_mode)
+    return list(base_token_ids[:idx]), list(base_token_ids[idx:])
+
+
+def _extract_version_tag(value: str | None) -> str | None:
+    if not value:
+        return None
+    for marker in ("_v1", "_v2", "_v3", "_v4", "_v5"):
+        if value.endswith(marker):
+            return marker[1:]
+    return None
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
@@ -240,11 +324,13 @@ class SyntheticCausalEnvironment:
             raise KeyError(f"Unknown intervention_id: {intervention_id}")
         return self._obs_cache[intervention_id]
 
-    def export_ground_truth_for_scorer(self) -> dict[str, dict[str, Any]]:
+    def export_ground_truth_for_scorer(self, spec_version: str = "g4_synthetic_v1") -> dict[str, dict[str, Any]]:
         return {
             iv.intervention_id: {
                 "environment_id": self.env_id,
                 "intervention_id": iv.intervention_id,
+                "intervention_spec_version": spec_version,
+                "one_intervention": _intervention_dict(iv),
                 "observed_delta_yes": self._obs_cache[iv.intervention_id],
                 "true_class": classify_delta(self._obs_cache[iv.intervention_id]),
             }
@@ -287,15 +373,17 @@ class RecordedInterventionEnvironment:
             raise PermissionError(f"Access denied: {intervention_id} belongs to held-out evaluation set.")
         return self._explore[intervention_id][1]
 
-    def export_ground_truth_for_scorer(self) -> dict[str, dict[str, Any]]:
+    def export_ground_truth_for_scorer(self, spec_version: str = "g4_recorded_v1") -> dict[str, dict[str, Any]]:
         return {
             iid: {
                 "environment_id": self.env_id,
                 "intervention_id": iid,
+                "intervention_spec_version": spec_version,
+                "one_intervention": _intervention_dict(iv),
                 "observed_delta_yes": delta,
                 "true_class": classify_delta(delta),
             }
-            for iid, (_, delta) in self._eval.items()
+            for iid, (iv, delta) in self._eval.items()
         }
 
 
@@ -534,11 +622,15 @@ def freeze_predictions(
     pred_path: Path,
     lock_path: Path,
     extra_manifest: dict[str, Any] | None = None,
+    spec_version: str | None = None,
 ) -> dict[str, Any]:
     """Write predictions to JSONL and lock them with a SHA-256 digest prior to scoring."""
     frozen_at = _utc_now_iso()
     pred_path.parent.mkdir(parents=True, exist_ok=True)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    eval_iv_sha = compute_interventions_sha256(
+        [(r["environment_id"], r["one_intervention"]) for r in predictions]
+    )
     lines = []
     for row in predictions:
         locked_row = dict(row)
@@ -550,16 +642,20 @@ def freeze_predictions(
     manifest: dict[str, Any] = {}
     if extra_manifest:
         manifest.update(extra_manifest)
+    resolved_spec = spec_version if spec_version is not None else manifest.get("intervention_spec_version")
     manifest.update(
         {
             "locked_predictions_file": str(pred_path.as_posix()),
             "sha256": digest,
+            "eval_interventions_sha256": eval_iv_sha,
             "record_count": len(predictions),
             "predictions_frozen_at": frozen_at,
             "conditions": sorted({r["condition"] for r in predictions}),
             "environments": sorted({r["environment_id"] for r in predictions}),
         }
     )
+    if resolved_spec is not None:
+        manifest["intervention_spec_version"] = resolved_spec
     lock_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
     return manifest
 
@@ -570,8 +666,9 @@ def score_locked_predictions(
     ground_truth_by_env: dict[str, dict[str, dict[str, Any]]],
     draws: int = BOOTSTRAP_DRAWS,
     seed: int = SEED,
+    expected_spec_version: str | None = None,
 ) -> dict[str, Any]:
-    """Verify prediction lock integrity, then score against held-out ground truth."""
+    """Verify prediction lock integrity and intervention identity, then score against held-out ground truth."""
     if not lock_path.is_file() or not pred_path.is_file():
         raise FileNotFoundError("Prediction lock manifest and frozen predictions must exist before scoring.")
     manifest = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -589,7 +686,54 @@ def score_locked_predictions(
     if scored_at < frozen_at:
         raise ValueError("Invalid timestamp order: scoring precedes prediction freeze.")
 
-    # Verify identical scoring key sets across all conditions.
+    # Verify version tags across manifest and ground truth BEFORE scoring.
+    gt_items_flat = [
+        (eid, iid, gt)
+        for eid, by_iid in ground_truth_by_env.items()
+        for iid, gt in by_iid.items()
+    ]
+    if not gt_items_flat:
+        raise ValueError("Ground truth dictionary is empty.")
+    gt_specs = {gt.get("intervention_spec_version") for _, _, gt in gt_items_flat}
+    if len(gt_specs) > 1:
+        raise ValueError(f"Mixed intervention_spec_version values in ground truth: {sorted(map(str, gt_specs))}")
+    gt_spec = next(iter(gt_specs))
+    gt_rtypes = {gt.get("record_type") for _, _, gt in gt_items_flat if gt.get("record_type") is not None}
+    if len(gt_rtypes) > 1:
+        raise ValueError(f"Mixed record_type values in ground truth: {sorted(map(str, gt_rtypes))}")
+    gt_rtype = next(iter(gt_rtypes)) if gt_rtypes else None
+
+    if gt_spec is not None and gt_rtype is not None:
+        sv_tag = _extract_version_tag(str(gt_spec))
+        rt_tag = _extract_version_tag(str(gt_rtype))
+        if sv_tag and rt_tag and sv_tag != rt_tag:
+            raise ValueError(
+                f"Ground truth version tag conflict: intervention_spec_version={gt_spec!r} vs record_type={gt_rtype!r}"
+            )
+
+    manifest_spec = manifest.get("intervention_spec_version")
+    if expected_spec_version is not None:
+        if manifest_spec is not None and manifest_spec != expected_spec_version:
+            raise ValueError(
+                f"Lock manifest spec mismatch: expected {expected_spec_version!r}, got {manifest_spec!r}"
+            )
+        if gt_spec != expected_spec_version:
+            raise ValueError(
+                f"Ground truth spec mismatch: expected {expected_spec_version!r}, got {gt_spec!r}"
+            )
+    if manifest_spec is not None:
+        if gt_spec != manifest_spec:
+            raise ValueError(
+                f"Spec version mismatch between lock ({manifest_spec!r}) and ground truth ({gt_spec!r})."
+            )
+    else:
+        legacy_allowed = {None, "g4_v1", "g4_v2", "g4_synthetic_v1", "g4_recorded_v1"}
+        if gt_spec not in legacy_allowed:
+            raise ValueError(
+                f"Legacy lock without intervention_spec_version cannot be scored against spec {gt_spec!r}."
+            )
+
+    # Verify identical scoring key sets across all conditions AND exact one_intervention identity.
     by_cond_env: dict[str, dict[str, list[tuple[str, str, list[float]]]]] = {}
     keys_per_cond: dict[str, set[tuple[str, str]]] = {}
     for row in rows:
@@ -597,8 +741,19 @@ def score_locked_predictions(
             raise ValueError("Inconsistent predictions_frozen_at inside frozen predictions.")
         cond = row["condition"]
         eid = row["environment_id"]
-        iid = row["one_intervention"]["intervention_id"]
+        pred_iv = row["one_intervention"]
+        iid = pred_iv["intervention_id"]
+        if eid not in ground_truth_by_env or iid not in ground_truth_by_env[eid]:
+            raise ValueError(f"Missing ground truth entry for ({eid}, {iid}).")
         gt = ground_truth_by_env[eid][iid]
+        if "one_intervention" not in gt:
+            raise ValueError(
+                f"Ground truth entry ({eid}, {iid}) lacks 'one_intervention' required for pre-scoring verification."
+            )
+        if gt["one_intervention"] != pred_iv:
+            raise ValueError(
+                f"Intervention mismatch for ({eid}, {iid}): prediction={pred_iv!r} vs ground_truth={gt['one_intervention']!r}"
+            )
         true_cls = gt["true_class"]
         pred_cls = row["predicted_direction"]
         probs = row["probabilities_up_flat_down"]
@@ -610,6 +765,19 @@ def score_locked_predictions(
     for c in conditions[1:]:
         if keys_per_cond[c] != ref_keys:
             raise ValueError(f"Condition {c} evaluated on a different scoring set than {conditions[0]}.")
+    gt_keys = {(eid, iid) for eid, iid, _ in gt_items_flat}
+    if gt_keys != ref_keys:
+        raise ValueError(
+            f"Ground truth key set ({len(gt_keys)}) differs from locked prediction key set ({len(ref_keys)})."
+        )
+    if "eval_interventions_sha256" in manifest:
+        gt_iv_sha = compute_interventions_sha256(
+            [(eid, gt["one_intervention"]) for eid, _, gt in gt_items_flat]
+        )
+        if gt_iv_sha != manifest["eval_interventions_sha256"]:
+            raise ValueError(
+                f"eval_interventions_sha256 mismatch: lock={manifest['eval_interventions_sha256']} vs gt={gt_iv_sha}"
+            )
 
     metrics: dict[str, Any] = {}
     env_ids = sorted(ground_truth_by_env)
@@ -740,11 +908,18 @@ def run_synthetic_harness(out_dir: Path, seed: int = SEED, n_envs: int = N_ENVS,
         encoding="utf-8",
         newline="\n",
     )
-    manifest = freeze_predictions(all_predictions, pred_path, lock_path)
+    manifest = freeze_predictions(all_predictions, pred_path, lock_path, spec_version="g4_synthetic_v1")
 
     # Only AFTER lock creation, export ground truth to scorer.
-    gt_by_env = {env.env_id: env.export_ground_truth_for_scorer() for env in envs}
-    score_report = score_locked_predictions(pred_path, lock_path, gt_by_env, draws=BOOTSTRAP_DRAWS, seed=seed)
+    gt_by_env = {env.env_id: env.export_ground_truth_for_scorer(spec_version="g4_synthetic_v1") for env in envs}
+    score_report = score_locked_predictions(
+        pred_path,
+        lock_path,
+        gt_by_env,
+        draws=BOOTSTRAP_DRAWS,
+        seed=seed,
+        expected_spec_version="g4_synthetic_v1",
+    )
 
     compute_summary: dict[str, Any] = {}
     for cond in ("ai_c", "fixed", "random"):

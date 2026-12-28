@@ -42,8 +42,97 @@ from experiments.study5.run_h5 import (
 )
 
 OUT_DIR = ROOT / "results" / "L5"
+DEFAULT_EVAL_OUT_DIR = ROOT / "results" / "L5_v3"
 H5_OUT_DIR = ROOT / "results" / "H5"
 PROTOCOL_VERSION = "l5_v1"
+
+
+def sha256_lf_normalized(path: Path) -> str:
+    raw = path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def validate_l5_eval_args(extractor_version: str, out_dir: Path) -> None:
+    """Reject legacy v1 extractor or overwriting existing results/L5 primary outputs."""
+    if extractor_version == l5p.L5_EXTRACTOR_V1:
+        raise RuntimeError(
+            "l5_auto_blind_v1 は主集計記録版のため新規実行できません。"
+            "l5_auto_blind_v3（既定）または l5_auto_blind_v2 を指定してください。"
+        )
+    if extractor_version not in (l5p.L5_EXTRACTOR_V2, l5p.L5_EXTRACTOR_V3):
+        raise ValueError(f"未知の extractor_version です: {extractor_version!r}")
+    resolved = Path(out_dir).resolve()
+    if resolved == OUT_DIR.resolve():
+        raise RuntimeError(
+            "既存主集計ディレクトリ results/L5 への出力は禁止されています。別の --out-dir を指定してください。"
+        )
+    if (resolved / "L5.csv").exists() or (resolved / "l5_summary.json").exists():
+        raise RuntimeError(
+            f"出力先 {resolved} には既に L5.csv または l5_summary.json が存在します。上書きを拒否しました。"
+        )
+
+
+def verify_prereg_matches_h5(prereg_json: Path, h5_summary: Mapping[str, Any]) -> dict[str, Any]:
+    """Verify prereg_config.json against h5_summary BEFORE loading eval_pairs or GPU.
+
+    Tolerates pure LF/CRLF line-ending differences (recording both raw and LF hashes),
+    while rejecting any content mismatch (token limits, eval pair counts, model revision,
+    prereg_md_sha256, or non-newline SHA difference).
+    """
+    prereg_json = Path(prereg_json)
+    raw_bytes = prereg_json.read_bytes()
+    raw_cfg_sha = hashlib.sha256(raw_bytes).hexdigest()
+    lf_bytes = raw_bytes.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    lf_cfg_sha = hashlib.sha256(lf_bytes).hexdigest()
+    crlf_cfg_sha = hashlib.sha256(lf_bytes.replace(b"\n", b"\r\n")).hexdigest()
+
+    prereg_cfg = json.loads(raw_bytes.decode("utf-8"))
+    prereg_md = ROOT / prereg_cfg["prereg_md_path"]
+    raw_md_sha = sha256_file(prereg_md)
+    lf_md_sha = sha256_lf_normalized(prereg_md)
+
+    if prereg_cfg.get("prereg_md_sha256"):
+        if raw_md_sha != prereg_cfg["prereg_md_sha256"] and lf_md_sha != prereg_cfg["prereg_md_sha256"]:
+            raise ValueError("records/preregistration_H5_L5.md の SHA-256 が一致しません。")
+    if h5_summary.get("prereg_md_sha256") and prereg_cfg.get("prereg_md_sha256"):
+        if h5_summary["prereg_md_sha256"] != prereg_cfg["prereg_md_sha256"]:
+            raise ValueError("prereg_md_sha256 が H5 集計と不一致です。")
+
+    # Content-level verification against h5_summary.
+    if int(prereg_cfg["eval_pairs_total"]) != int(h5_summary["eval_pairs_count"]):
+        raise ValueError(
+            f"評価対数が H5 集計と不一致です: {prereg_cfg['eval_pairs_total']} != {h5_summary['eval_pairs_count']}"
+        )
+    if int(prereg_cfg["eval_pairs_per_stratum"]) != int(h5_summary["eval_pairs_per_stratum"]):
+        raise ValueError(
+            f"層別評価対数が H5 集計と不一致です: {prereg_cfg['eval_pairs_per_stratum']} != {h5_summary['eval_pairs_per_stratum']}"
+        )
+    if str(prereg_cfg["model_revision"]) != str(h5_summary["model"]["model_revision"]):
+        raise ValueError(
+            f"model_revision が H5 集計と不一致です: {prereg_cfg['model_revision']} != {h5_summary['model']['model_revision']}"
+        )
+    for limit_key in ("l5_long_limit", "l5_specified_long_limit"):
+        if limit_key in h5_summary and int(prereg_cfg[limit_key]) != int(h5_summary[limit_key]):
+            raise ValueError(f"{limit_key} が H5 集計と不一致です。")
+
+    h5_cfg_sha = str(h5_summary.get("prereg_config_sha256", ""))
+    exact_raw_match = raw_cfg_sha == h5_cfg_sha
+    newline_diff_only = (not exact_raw_match) and (h5_cfg_sha in (lf_cfg_sha, crlf_cfg_sha))
+    if not exact_raw_match and not newline_diff_only:
+        raise ValueError(
+            f"prereg_config.json の SHA-256 が改行差を超えて H5 集計と不一致です: "
+            f"raw={raw_cfg_sha}, lf={lf_cfg_sha}, crlf={crlf_cfg_sha}, h5={h5_cfg_sha}"
+        )
+    return {
+        "raw_config_sha256": raw_cfg_sha,
+        "lf_config_sha256": lf_cfg_sha,
+        "h5_recorded_config_sha256": h5_cfg_sha,
+        "exact_raw_match": exact_raw_match,
+        "newline_diff_only": newline_diff_only,
+        "raw_md_sha256": raw_md_sha,
+        "lf_md_sha256": lf_md_sha,
+        "prereg_cfg": prereg_cfg,
+    }
 
 
 def generate_batched_greedy(
@@ -269,19 +358,21 @@ def mode_dev():
 
 
 def mode_eval(args):
-    """Run preregistered L5 evaluation using the EXACT same eval_pairs subset as H5."""
-    import torch
+    """Run versioned L5 evaluation using the EXACT same eval_pairs subset as H5."""
+    extractor_version = str(args.extractor_version)
+    out_dir = Path(args.out_dir)
+    validate_l5_eval_args(extractor_version, out_dir)
 
     prereg_json = Path(args.prereg)
-    prereg_cfg = json.loads(prereg_json.read_text(encoding="utf-8"))
-    prereg_md = ROOT / prereg_cfg["prereg_md_path"]
-    actual_md_sha = sha256_file(prereg_md)
-    actual_cfg_sha = sha256_file(prereg_json)
-    if prereg_cfg.get("prereg_md_sha256") and actual_md_sha != prereg_cfg["prereg_md_sha256"]:
-        raise ValueError("records/preregistration_H5_L5.md の SHA-256 が一致しません。")
+    h5_summary = json.loads((H5_OUT_DIR / "h5_summary.json").read_text(encoding="utf-8"))
+    prereg_check = verify_prereg_matches_h5(prereg_json, h5_summary)
+    prereg_cfg = prereg_check["prereg_cfg"]
+    actual_md_sha = prereg_check["raw_md_sha256"]
+    actual_cfg_sha = prereg_check["raw_config_sha256"]
+
+    import torch
 
     # Load H5 parent scores (`latent` = H5 main) so L5 pairs map 1-to-1 with H5!
-    h5_summary = json.loads((H5_OUT_DIR / "h5_summary.json").read_text(encoding="utf-8"))
     import csv
     h5_latent_by_parent: dict[str, tuple[str, float]] = {}
     with (H5_OUT_DIR / "H5.csv").open(encoding="utf-8") as f:
@@ -385,8 +476,8 @@ def mode_eval(args):
         cond_texts["append_free32_irr"] = f32_plus_irr
 
         # Score receiver B across all conditions + record JSONL messages/trials.
-        msg_writer = JsonlWriter(OUT_DIR / "messages.jsonl", mode="w").open()
-        trial_writer = JsonlWriter(OUT_DIR / "trials.jsonl", mode="w").open()
+        msg_writer = JsonlWriter(out_dir / "messages.jsonl", mode="w").open()
+        trial_writer = JsonlWriter(out_dir / "trials.jsonl", mode="w").open()
         cond_metrics: dict[str, Any] = {}
         fact_recall_by_cond_wid: dict[str, dict[str, float]] = defaultdict(dict)
         extra_corr_by_cond_wid: dict[str, dict[str, float]] = defaultdict(dict)
@@ -427,7 +518,12 @@ def mode_eval(args):
                     reached_cnt += int(reached)
                     fr = None
                     if run_review:
-                        fr = l5p.review_received_text_blind(txt, gold_roads=ev_s_by_w[wid]["roads"])
+                        fr_full = l5p.review_received_text_blind(
+                            txt,
+                            gold_roads=ev_s_by_w[wid]["roads"],
+                            extractor_version=extractor_version,
+                        )
+                        fr = {k: v for k, v in fr_full.items() if k != "extractor_version"}
                         init_match_sum += int(fr["initial_matches"])
                         disagree_n += (3 - int(fr["initial_matches"]))
                         f_rec = float(fr["correct_after_freeze"]) / float(fr["n_facts"])
@@ -590,23 +686,26 @@ def mode_eval(args):
             "short_facts": short_facts,
             "long_facts": long_facts,
         })
-    l5_csv = l5p.write_l5_paired_csv(l5_rows, OUT_DIR / "L5.csv")
+    l5_csv = l5p.write_l5_paired_csv(l5_rows, out_dir / "L5.csv")
     proc = subprocess.run(
         [sys.executable, str(ROOT / "scripts" / "paired_analysis.py"), "L5", str(l5_csv)],
         capture_output=True, text=True, encoding="utf-8", check=True,
     )
     paired_res = json.loads(proc.stdout)
-    write_json(OUT_DIR / "paired_analysis_L5.json", paired_res)
+    write_json(out_dir / "paired_analysis_L5.json", paired_res)
 
     summary = {
         "experiment": "L5",
         "protocol_version": PROTOCOL_VERSION,
-        "reviewer_mode": "automated_extractors_not_human",
+        "extractor_version": extractor_version,
+        "reviewer_mode": "automated_extractors_not_human_revised",
         "prereg_md_path": prereg_cfg["prereg_md_path"],
         "prereg_md_sha256": actual_md_sha,
         "prereg_config_path": str(prereg_json.resolve().relative_to(ROOT)).replace("\\", "/"),
         "prereg_config_sha256": actual_cfg_sha,
-        "h5_prereg_config_sha256_match": h5_summary["prereg_config_sha256"] == actual_cfg_sha,
+        "prereg_config_lf_sha256": prereg_check["lf_config_sha256"],
+        "prereg_newline_diff_only": prereg_check["newline_diff_only"],
+        "h5_prereg_config_sha256_match": prereg_check["exact_raw_match"],
         "env": env_meta,
         "model": model_meta,
         "eval_pairs_count": len(selected_pairs),
@@ -624,7 +723,7 @@ def mode_eval(args):
         "peak_vram_mib": peak_mib,
         "total_elapsed_s": round(time.perf_counter() - t_all, 2),
     }
-    write_json(OUT_DIR / "l5_summary.json", summary)
+    write_json(out_dir / "l5_summary.json", summary)
     print(json.dumps({
         "eval_pairs": len(selected_pairs),
         "peak_vram_mib": peak_mib,
@@ -639,6 +738,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="Study 5 L5 GPU runner")
     ap.add_argument("--mode", choices=("dev", "eval"), required=True)
     ap.add_argument("--prereg", type=Path, default=H5_OUT_DIR / "prereg_config.json")
+    ap.add_argument("--extractor-version", default=l5p.L5_EXTRACTOR_V3)
+    ap.add_argument("--out-dir", type=Path, default=DEFAULT_EVAL_OUT_DIR)
     args = ap.parse_args()
     if args.mode == "dev":
         mode_dev()

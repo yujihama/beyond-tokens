@@ -33,6 +33,7 @@ from experiments.study5.run_h5 import (
     build_sender_ids_with_16_slots,
     fit_eval_linear_probe,
     get_receiver_chat_wrappers,
+    load_or_extract_sender_cache,
     score_full_text_split,
     slice_condition_features,
     standardize_by_train,
@@ -99,20 +100,26 @@ def main() -> None:
         # 2. Extract and cache frozen sender features for train, dev_basic, probe_train, dev_pairs.
         feats = {}
         ext_times = {}
+        def _extract_fn(rows):
+            return _extract_sender_features(model, tokenizer, rows, four_layers, batch_size=16)
+
         for split_name in ("train", "dev_basic", "probe_train", "dev_pairs"):
             cache_pt = CACHE_DIR / f"{split_name}_4l16.pt"
             t_s = time.perf_counter()
-            if cache_pt.is_file():
-                f_t = torch.load(cache_pt, map_location="cpu")
-                ext_times[split_name] = 0.0
-                print(f"[dev] loaded cached {split_name} {tuple(f_t.shape)}", flush=True)
-            else:
-                f_t = _extract_sender_features(
-                    model, tokenizer, sp[split_name]["sender_A"], four_layers, batch_size=16
-                )
-                torch.save(f_t, cache_pt)
-                ext_times[split_name] = round(time.perf_counter() - t_s, 2)
-                print(f"[dev] extracted {split_name} {tuple(f_t.shape)} in {ext_times[split_name]}s", flush=True)
+            f_t, cinfo = load_or_extract_sender_cache(
+                cache_pt,
+                sp[split_name]["sender_A"],
+                tokenizer,
+                model_meta["model_revision"],
+                four_layers,
+                _extract_fn,
+            )
+            elapsed = 0.0 if cinfo["cache_status"] == "hit" else round(time.perf_counter() - t_s, 2)
+            ext_times[split_name] = elapsed
+            print(
+                f"[dev] {split_name} {tuple(f_t.shape)} ({cinfo['cache_status']}, {elapsed}s)",
+                flush=True,
+            )
             feats[split_name] = f_t
 
         # 3. Diagnostic linear probe (probe_train -> dev_pairs, extra count 1 vs 2; NEVER used for layer selection!).

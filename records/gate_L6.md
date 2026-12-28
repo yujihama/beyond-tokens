@@ -84,3 +84,36 @@
   - 完全な定型規則文（`one_way_structured_full`, 復元率 `1.0`）および全3事実オラクル注入（`oracle_m1_m2_m3`, 復元率 `1.0`）を与えても、受信モデル `QWEN_15B` の二択正答率はともに `0.500000` であった。
 - 競合する説明と適用範囲: 事実再現率の不足（自由文 `0.3385`）と受信側Bの集合照合推論の失敗（復元率 `1.0` でも正答率 `0.5000`）が併存している。また、自動抽出器（`automated_blind_extractors_not_human`）は表現のゆれや例示文の誤計数を含み得るため、人手2名＋第三裁定者の独立採点は未実施である。`eval_h6` の残余 `384` 件および `eval_l6` の全 `512` 件は未使用予備である。本結果から自然言語一般の表現限界や双方向通信一般の無効性は判断できない。
 - 次に進む段階: `study6` の全検証項目（H6/L6）の実装・記録・集計を完了した。より強い受信モデルまたは直接部品選択等の評価形式を用いた追試が、H6・L6の優劣判定を確定するために必要である。
+
+## 採点器版分離（`l6_auto_blind_v2`）およびロール整合再実験（`l6_qwen15b_v1_aligned`）
+
+抽出器の版と再採点出力先を主集計から分離し、`H6_aligned`（[gate_H6.md](gate_H6.md)）と同一のロール・採点位置を用いた `L6_aligned` を別途保存した。既存 `results/L6/` の主集計・Wave 2 再採点・事前登録票原本は変更せずに保持した。
+
+- 採点器版分離:
+  - `experiments/study6/fact_extractor_l6.py` に `EXTRACTOR_VERSION_V1 = "l6_auto_blind_v1"` と `EXTRACTOR_VERSION_V2 = "l6_auto_blind_v2"`（既定）を定義した。旧版 `v1` の抽出ロジックは保持されず、`review_l6_exchange(..., extractor_version="l6_auto_blind_v1")` および `run_l6.py eval --extractor-version l6_auto_blind_v1`（ならびに既存 `results/L6` への上書き指定）は評価開始前に `RuntimeError` で停止される。
+  - `experiments/study6/rescore_wave2_cpu.py` の通常再採点から H6 `messages.jsonl` の書換処理を切り離し、`results/L6/v2_rescored/` へ `L6_rescored_v2.csv`、`paired_analysis_L6_rescored_v2.json`、`l6_rescored_v2_summary.json` を出力した。旧 `h6_qwen15b_v1` 専用の移行処理は明示サブコマンド `migrate-legacy-h6-v1 --src ... --dst ...` に限定され、同一ファイル指定・別 `run_id`・`tensor_match=False` 行は `ValueError` で拒否される。
+  - `results/L6/v2_rescored/` の再採点結果（`l6_auto_blind_v2`）は `short=0.000000`、`long=0.330729`（送信別 `0.757812 / 0.062500 / 0.171875`、不一致 `52` 件うち `r1=不明` 時の `r2` 採用 `31` 件、`矛盾` `[0, 16, 7]`、変更親事例 `16` 件、`396`・`492`・`657` 行の最終値はすべて `矛盾`）であり、判定は `保留` のままであった。
+  - 強化版 `check_trial_message_integrity(..., require_full_chain=True)` を旧版 `results/L6/` に適用すると `passed=false`（`total_trials=1,024`、`matched=512`、`missing_count=512`、`metadata_mismatch_count=512`、`chain_error_count=0`、`donor_error_count=0`）が検出された。
+- `L6_aligned`（試験ID: `l6_qwen15b_v1_aligned`、`--batch-size 8`）:
+  - 入力: `results/H6_aligned/h6_parent_scores.json` の内部表現スコア、`results/L6/v2_rescored/L6_rescored_v2.csv` の自然文列（再採点済み128親事例）、および `results/H6_aligned/checkpoints/main_seed0.pt` と `results/L6/messages.jsonl` の `long` 送信1受信文を用いて再実行した混合条件（`build_b_query_token_affixes` による user ロール整合・`iter_parent_subbatches` による全親事例2問採点アサート適用）。
+  - 新保存先: `results/L6_aligned/L6_aligned.csv`、`results/L6_aligned/paired_analysis_L6_aligned.json`、`results/L6_aligned/l6_aligned_summary.json`（`results/L6_v2/` による新規自然文生成再実行は未実施）。
+  - 再現手順: リポジトリルートで `C:\Users\nyham\evidence_gpu\venv\Scripts\python.exe scripts/paired_analysis.py L6 results/L6_aligned/L6_aligned.csv` を実行する。
+
+| 指標 | 比較方向・閾値 | 推定値 | 95%信頼区間 | 有効数／予定数 | 判定 |
+|---|---|---|---|---|---|
+| 内部表現3送信 `latent`（`H6_aligned`） | 正答率 | `0.485677` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| 一方向内部表現 `one_latent`（`H6_aligned`） | 正答率 | `0.502604` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| 短文3送信 `short`（`v2_rescored`） | 正答率 / 実送信 / 事実再現率 | `0.488281` / `32.0` / `0.000000` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| 長文3送信 `long`（`v2_rescored`） | 正答率 / 実送信 / 事実再現率 | `0.488281` / `734.445313` / `0.330729` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| 一方向長文 `one_long`（`v2_rescored`） | 正答率 | `0.496094` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| `short - latent`（`short_deficit`） | 上限 `< -0.05` | `+0.002604` | `[-0.037760, +0.041667]` | 128 / 128 | 未達 |
+| `long - short`（`long_improves`） | 下限 `> 0` | `0.000000` | `[-0.039063, +0.042969]` | 128 / 128 | 未達 |
+| `long - latent`（`long_noninferior`） | 下限 `> -0.05` | `+0.002604` | `[-0.028646, +0.035156]` | 128 / 128 | 合格 |
+| 実送信トークン数（`more_tokens`） | `long_tokens > short_tokens` | `734.445313 > 32.0` | 区間対象外（平均比較） | 128 / 128 | 合格 |
+| 事実再現率（`more_facts`） | `long_facts > short_facts` | `0.330729 > 0.000000` | 区間対象外（平均比較） | 128 / 128 | 合格 |
+| 交互作用 `interaction`（参考） | `(latent - one_latent) - (long - one_long)` | `-0.009115` | `[-0.049479, +0.031250]` | 128 / 128 | 参考 |
+| 混合条件 `mixed_reply_text`（ロール整合） | 正答率（`long` との差） | `0.488281`（`0.000000`） | `[-0.039063, +0.039063]` | 128 / 128 | 参考 |
+| 混合条件 `mixed_reply_latent`（ロール整合） | 正答率（`long` との差） | `0.511719`（`+0.023438`） | `[-0.003906, +0.054688]` | 128 / 128 | 参考 |
+
+- `mixed_reply_text`（ロール整合）では返信自然文平均 `208.5781` トークン / `451.89` バイト、送信2の橋復元率 `0.359375` が観測された。`mixed_reply_latent`（ロール整合）では送信3自然文平均 `154.125` トークン / `396.66` バイト、送信3の部品復元率 `0.250000` が観測された。ピークVRAMは `4711.25 MiB`、実行時間は `661.2` 秒であった。
+- `L6_aligned` の判定も **保留**（`scripts/paired_analysis.py L6` 出力 `candidate="保留"`、`manual_review_required=true`）であり、旧版 `l6_qwen15b_v1` から判定は変化しなかった。なお `L6_aligned` の自然文列は既存 `v2_rescored` の再利用であり、`eval_h6` 残余 `384` 件および `eval_l6` 全 `512` 件は未使用のまま保持した。人手採点およびより強い受信モデルでの再検証は未実施である。

@@ -280,6 +280,136 @@ class FactExtractorL6Tests(unittest.TestCase):
         self.assertEqual(r_trunc.final_values, [fe.UNKNOWN, fe.UNKNOWN, fe.UNKNOWN])
         self.assertEqual(r_trunc.correct_after_freeze, [False, False, False])
 
+    def test_extractor_version_separation_and_cli_refusals(self) -> None:
+        from pathlib import Path
+        import tempfile
+
+        from experiments.study6 import run_h6, run_l6
+
+        self.assertEqual(fe.EXTRACTOR_VERSION_V1, "l6_auto_blind_v1")
+        self.assertEqual(fe.EXTRACTOR_VERSION_V2, "l6_auto_blind_v2")
+        self.assertEqual(fe.EXTRACTOR_VERSION, fe.EXTRACTOR_VERSION_V2)
+
+        with self.assertRaises(RuntimeError):
+            fe.review_l6_exchange(
+                "出発区画は0です。", "対象の橋は1です。", "対象の部品は2です。",
+                self.s, self.f, self.g, extractor_version=fe.EXTRACTOR_VERSION_V1,
+            )
+        with self.assertRaises(ValueError):
+            fe.review_l6_exchange(
+                "", "", "", self.s, self.f, self.g, extractor_version="unknown_v999",
+            )
+
+        root = Path(__file__).resolve().parents[2]
+        prereg_cfg = str(root / "results" / "H6" / "prereg_config.json")
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(RuntimeError):
+                run_l6.main([
+                    "eval",
+                    "--prereg-config", prereg_cfg,
+                    "--extractor-version", fe.EXTRACTOR_VERSION_V1,
+                    "--out-dir", str(Path(tmp) / "fresh_l6"),
+                ])
+        with self.assertRaises(RuntimeError):
+            run_l6.main([
+                "eval",
+                "--prereg-config", prereg_cfg,
+                "--out-dir", str(root / "results" / "L6"),
+            ])
+        with self.assertRaises(RuntimeError):
+            run_h6.main([
+                "train-eval",
+                "--prereg-config", prereg_cfg,
+                "--out-dir", str(root / "results" / "H6"),
+            ])
+
+    def test_rescore_separation_and_legacy_h6_migration(self) -> None:
+        import json
+        from pathlib import Path
+        import tempfile
+
+        from experiments.study6 import protocol_harness as ph
+        from experiments.study6 import rescore_wave2_cpu as rc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            p = self.parent
+            base_msg = ph.make_study6_message_record(
+                run_id="h6_qwen15b_v1",
+                experiment="H6",
+                parent=p,
+                condition="main",
+                exchange_id=f"ex_{p.parent_id}",
+                message_id=f"msg_{p.parent_id}_1",
+                turn=1,
+                sender="A",
+                receiver="B",
+                medium="latent",
+                model_revision="test_rev",
+                tokenizer_revision="test_rev",
+                decoding_settings={},
+                sender_private_inputs=["s", "f"],
+                sender_visible_messages=[],
+                receiver_private_inputs=["g"],
+                receiver_visible_messages=[f"msg_{p.parent_id}_1"],
+                seed=0,
+                tensor_match=True,
+            )
+            src = td / "h6_messages.jsonl"
+            dst = td / "h6_messages_migrated.jsonl"
+            src.write_text(json.dumps(base_msg, ensure_ascii=False) + "\n", encoding="utf-8")
+            orig_bytes = src.read_bytes()
+
+            # Reject src == dst.
+            with self.assertRaises(ValueError):
+                rc.migrate_legacy_h6_v1_self_clone_messages(src, src)
+
+            # Reject 2-row file with wrong run_id and true/false tensor_match.
+            bad_run = td / "bad_run.jsonl"
+            r_true = dict(base_msg, run_id="other_run", tensor_match=True)
+            r_false = dict(base_msg, run_id="other_run", tensor_match=False)
+            bad_run.write_text(
+                json.dumps(r_true, ensure_ascii=False) + "\n" + json.dumps(r_false, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                rc.migrate_legacy_h6_v1_self_clone_messages(bad_run, td / "out_bad1.jsonl")
+            self.assertFalse((td / "out_bad1.jsonl").exists())
+
+            # Reject matching run_id with tensor_match=False.
+            bad_tm = td / "bad_tm.jsonl"
+            bad_tm.write_text(
+                json.dumps(dict(base_msg, tensor_match=False), ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                rc.migrate_legacy_h6_v1_self_clone_messages(bad_tm, td / "out_bad2.jsonl")
+            self.assertFalse((td / "out_bad2.jsonl").exists())
+
+            # Succeed on valid h6_qwen15b_v1 rows and leave src byte-identical.
+            res = rc.migrate_legacy_h6_v1_self_clone_messages(src, dst)
+            self.assertEqual(res["total_rows"], 1)
+            self.assertEqual(res["changed_to_null"], 1)
+            self.assertEqual(res["null_count"], 1)
+            self.assertEqual(src.read_bytes(), orig_bytes)
+            migrated_row = json.loads(dst.read_text(encoding="utf-8").splitlines()[0])
+            self.assertIsNone(migrated_row["tensor_match"])
+
+            # Failing rescore calls must leave H6 fixture byte-identical.
+            with self.assertRaises(RuntimeError):
+                rc.rescore_l6_messages(
+                    l6_dir=td,
+                    out_dir=td / "v2_out",
+                    extractor_version=fe.EXTRACTOR_VERSION_V1,
+                )
+            with self.assertRaises(RuntimeError):
+                rc.rescore_l6_messages(
+                    l6_dir=td,
+                    out_dir=td,
+                    extractor_version=fe.EXTRACTOR_VERSION_V2,
+                )
+            self.assertEqual(src.read_bytes(), orig_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -51,3 +51,35 @@
 - 実行失敗数・無効出力数・除外数: 本実行（`h6_qwen15b_v1`）で失敗 `0` 件、無効出力 `0` 件、除外 `0` 件。
 - 競合する説明と適用範囲: 事前登録時の `dev` オラクル検査で `QWEN_15B` は `s` と `f(g(s))` を自然文で明示しても二択正答率 `0.5000`（`A` 予測率 `0.65625`）であった。したがって本結果から双方向内部表現通信一般の無効性は判断できない。また、学習事例数 `n_train=128`・エポック数 `2`・初期値 `3` の条件での結果であるため、より大規模なモデル・学習量・長期学習・直接読解可能な受信器での挙動は未検証である。
 - 次に進む段階: 仕様固定と主要実装検査（勾配非切断・`m3` 固定漏洩 `0.0`）を完了したため、L6の結果を [gate_L6.md](gate_L6.md) に記録する。H6の達成判定には、より強い受信器または学習規模での再検証および未使用予備群（`eval_h6` 残余 `384` 件・`eval_l6` 全 `512` 件）による新規評価が必要である。
+
+## ロール整合・完全記録再実験（`h6_qwen15b_v1_aligned`）
+
+旧版 `h6_qwen15b_v1` では、`format_b_private(b_in) + "\n\n"` へ先に `apply_chat_template` を適用していたため、受信潜在ベクトルおよび質問本文の前に `<|im_end|>\n<|im_start|>assistant\n` が閉じられるロール境界差が存在した。再実験 `h6_qwen15b_v1_aligned` では、`experiments/study6/data_h6_l6.py` の `build_b_query_token_affixes` を用いて表 `g`・受信潜在ベクトル・質問本文・`回答:` を同一の `user` ロール内へ収め、末尾に `<|im_end|>\n<|im_start|>assistant\n` を配置した。既存 `results/H6/` の主集計・記録・事前登録票原本は変更せずに保持し、再実験結果は `results/H6_aligned/` へ分離保存した。
+
+- 試験ID: `h6_qwen15b_v1_aligned`（`--query-role-mode aligned`）
+- 事前登録設定JSON・事前登録票: `h6_qwen15b_v1` と同一（`prereg_config.json` SHA-256 `81e582c3c92f5365180ff2f05bd895d485eb1fe2c7eb2b3a435605af5cc4dc36`、`preregistration_H6_L6.md` SHA-256 `22c00d20a81a48662e723ea34628e17c3cc5ec5c77b52ce42f248907a948d804`）
+- 学習・開発・評価親事例: 同一の `n_train=128`、`n_dev=64`、`eval_h6` 128親事例（`s00..s15` 各8件）、3初期値 `[0, 1, 2]`（`eval_h6` 残余 `384` 件および `eval_l6` 全 `512` 件は未使用のまま保持）
+- 新保存先: `results/H6_aligned/H6.csv`、`results/H6_aligned/paired_analysis_H6_aligned.json`、`results/H6_aligned/h6_summary.json`、`results/H6_aligned/h6_parent_scores.json`、`results/H6_aligned/messages.jsonl`（6,912行）、`results/H6_aligned/trials.jsonl`（6,144行）、`results/H6_aligned/checkpoints/main_seed0.pt`、`results/H6_aligned/checkpoints/control1_ow48_seed0.pt`
+- 再現手順: リポジトリルートで `C:\Users\nyham\evidence_gpu\venv\Scripts\python.exe scripts/paired_analysis.py H6 results/H6_aligned/H6.csv` を実行する。
+
+| 指標 | 比較方向・閾値 | 推定値 | 95%信頼区間 | 有効数／予定数 | 判定 |
+|---|---|---|---|---|---|
+| 主要指標 `main`（3送信48ベクトル） | 正答率 | `0.485677` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| 対照1 `control1`（一方向48ベクトル） | 正答率 | `0.502604` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| 対照2 `control2`（`m1` 遮断事前返信） | 正答率 | `0.471354` | 区間未算出（単群平均） | 128 / 128 | 観測値 |
+| `main - control1` | 平均 `>= +0.05` かつ下限 `> 0` | `-0.016927` | `[-0.045573, +0.011719]` | 128 / 128 | 未達 |
+| `main - control2` | 平均 `>= +0.05` かつ下限 `> 0` | `+0.014323` | `[-0.011719, +0.040365]` | 128 / 128 | 未達 |
+| 計算回数揃え一方向 `one_way_compute_matched` | 正答率（`main` との差） | `0.502604`（`-0.016927`） | `[-0.045573, +0.011719]` | 128 / 128 | 未評価（構成上 `control1` と同値） |
+| 補助一方向16ベクトル `aux_one_way_16` | 正答率（`main` との差） | `0.472656`（`+0.013021`） | `[-0.010417, +0.036458]` | 128 / 128 | 参考 |
+| ゼロ返信 `reply_zero` | 正答率（`main` との差） | `0.476562`（`+0.009115`） | `[-0.011719, +0.029948]` | 128 / 128 | 参考 |
+| 別事例返信交換 `reply_replaced_recompute` | 正答率（`main` との差） | `0.475260`（`+0.010417`） | `[-0.013021, +0.033854]` | 128 / 128 | 参考 |
+| 最終信号固定 `reply_replaced_fixed_m3` | `main` との `p_yes` 最大絶対誤差 `0.0` | `0.0`（不一致 `0` 件） | 区間対象外（決定的検査） | 3 / 3 初期値 | 合格 |
+| 独立送受信テンソル実照合 | 固定期待形状・型・両質問注入スライス | `6,144 / 6,144` 一致 | 区間対象外（決定的検査） | 6,144 / 6,144 | 合格 |
+| 強化版参照・連鎖・ドナー整合検査 | `parent_id`/`seed`/`condition`/全3送信連鎖/`donor_message_id` | 全件一致（全誤り `0` 件） | 区間対象外（決定的検査） | 6,144 / 6,144 試行 | 合格 |
+| 再現性（3初期値 `main`） | 各初期値の `eval_acc` | `0.507812`, `0.496094`, `0.453125` | 区間対象外（初期値別値） | 3 / 3 初期値 | 観測値 |
+
+- 強化版 `check_trial_message_integrity(..., require_full_chain=True)` を旧版 `h6_qwen15b_v1` に適用すると `passed=false`（`matched=1,536`、`missing_count=4,608`、`metadata_mismatch_count=1,280`、`donor_error_count=512`、`chain_error_count=0`）が検出された。一方 `h6_qwen15b_v1_aligned` では全条件・全3送信（`control2` の `m2` は `sender_visible_messages=[]`）が条件固有IDおよび `donor_message_id` 付きで記録され、`total_trials=6,144`、`total_messages=6,912`、`matched=6,144`、`missing_count=0`、`metadata_mismatch_count=0`、`chain_error_count=0`、`donor_error_count=0`、`passed=true` が確認された。
+- 初回ステップ勾配ノルムは `main` seed 0 で `adapter1=62.986835`、`adapter2=21.985543`、`adapter3=5.118239`、seed 1 で `76.353819`、`21.576090`、`2.666771`、seed 2 で `42.142598`、`8.346819`、`2.126282` であり、凍結LLM勾配テンソル数は全初期値で `0` であった。
+- `reply_replaced_recompute` のドナー橋番号不一致 `118` 件の正答率は seed 0 で `0.478814`、seed 1 で `0.491525`、seed 2 で `0.449153` であった。
+- ピークVRAMは `8498.59 MiB`、実行時間は `913.54` 秒であった。
+- 再実験の判定も **保留**（`scripts/paired_analysis.py H6` 出力 `candidate="保留"`、`manual_review_required=true`）であり、旧版 `h6_qwen15b_v1` から判定は変化しなかった。ロール整合・独立テンソル実照合・強化版参照整合を揃えても正答率は機会水準（`0.471〜0.503`）に留まった。大規模モデル・学習量・直接読解可能な受信器での挙動は本結果から判断できない。

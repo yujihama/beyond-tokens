@@ -17,7 +17,9 @@ from experiments.study6.data_h6_l6 import (
     invert_permutation,
 )
 
-EXTRACTOR_VERSION = "l6_auto_blind_v1"
+EXTRACTOR_VERSION_V1 = "l6_auto_blind_v1"
+EXTRACTOR_VERSION_V2 = "l6_auto_blind_v2"
+EXTRACTOR_VERSION = EXTRACTOR_VERSION_V2
 REVIEWER_KIND = "automated_blind_extractors_not_human"
 
 UNKNOWN = "不明"
@@ -374,8 +376,16 @@ def review_l6_exchange(
     s_truth: int,
     f_truth: Sequence[int],
     g_truth: Sequence[int],
+    extractor_version: str = EXTRACTOR_VERSION_V2,
 ) -> L6FactReview:
     """Blindly score all 3 L6 messages independently, then verify against truth after freeze."""
+    if extractor_version == EXTRACTOR_VERSION_V1:
+        raise RuntimeError(
+            "l6_auto_blind_v1 の旧抽出器ロジックは保持されていません。"
+            "既存主集計ファイル（results/L6/L6.csv 等）を参照してください。"
+        )
+    if extractor_version != EXTRACTOR_VERSION_V2:
+        raise ValueError(f"未対応の extractor_version です: {extractor_version!r}")
     # Blind stage: pass ONLY receiver-allowed inputs to each turn's extractors.
     r1_t1 = extract1_turn1_s(received_m1_text, g_truth)
     r2_t1 = extract2_turn1_s(received_m1_text, g_truth)
@@ -429,7 +439,7 @@ def review_l6_exchange(
 
     return L6FactReview(
         reviewer_kind=REVIEWER_KIND,
-        extractor_version=EXTRACTOR_VERSION,
+        extractor_version=extractor_version,
         targets=targets,
         reviewer_1_values=[r.value for r in r1_all],
         reviewer_1_evidence=[r.evidence for r in r1_all],

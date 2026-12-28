@@ -139,8 +139,11 @@ def prepare_token_cache(
     slot_token_id: int,
     use_chat: bool,
     device: torch.device,
+    query_role_mode: str = "aligned",
 ) -> dict[str, Any]:
     """Pre-tokenize all prompts (no questions inside any communication prompt!)."""
+    if query_role_mode not in ("aligned", "legacy_v1"):
+        raise ValueError(f"Unsupported query_role_mode: {query_role_mode!r}")
     q_by_p: dict[str, dict[str, d6.PostCommQuestion]] = {}
     for q in questions:
         if q.kind in ("subset", "complement"):
@@ -173,24 +176,19 @@ def prepare_token_cache(
         b2_pre_ids = _encode_no_special(tokenizer, _apply_chat_prefix(tokenizer, p_b2_pre, use_chat))
         a3_ids = _encode_no_special(tokenizer, _apply_chat_prefix(tokenizer, p_a3, use_chat))
 
-        # Split B query prompt into prefix (private g table) and suffix (question)
-        # so injected e1/e3 embeddings sit between g and the post-comm question.
-        b_table_text = d6.format_b_private(b_in)
-        b_q_prefix_ids = _encode_no_special(
-            tokenizer, _apply_chat_prefix(tokenizer, b_table_text + "\n\n", use_chat)
+        legacy_prefix_ids = _encode_no_special(
+            tokenizer, _apply_chat_prefix(tokenizer, d6.format_b_private(b_in) + "\n\n", use_chat)
         )
-        # Wait: ensure question suffix ends cleanly with "回答:" so next token is A/B.
         q_items = []
         key = answer_keys[p.parent_id]
         for q_kind in ("subset", "complement"):
             q = q_by_p[p.parent_id][q_kind]
             assert q.subset is not None and q.yes_button is not None and q.no_button is not None
-            subset_str = ", ".join(str(x) for x in q.subset)
-            q_suffix_text = (
-                f"質問: 対象の部品番号は集合 {{{subset_str}}} に含まれますか。\n"
-                f"はいなら {q.yes_button}、いいえなら {q.no_button} の1文字だけで答えてください。\n"
-                "回答:"
-            )
+            if query_role_mode == "aligned":
+                pre_ids, post_ids = d6.build_b_query_token_affixes(tokenizer, b_in, q, use_chat)
+            else:
+                pre_ids = list(legacy_prefix_ids)
+                post_ids = _encode_no_special(tokenizer, d6.format_b_question_block(q))
             truth = bool(key.question_answers[q.question_id])
             correct_btn = q.yes_button if truth else q.no_button
             q_items.append(
@@ -202,7 +200,8 @@ def prepare_token_cache(
                     "truth": truth,
                     "correct_button": correct_btn,
                     "label_is_a": int(correct_btn == "A"),
-                    "suffix_ids": torch.tensor(_encode_no_special(tokenizer, q_suffix_text), dtype=torch.long, device=device),
+                    "prefix_ids": torch.tensor(pre_ids, dtype=torch.long, device=device),
+                    "suffix_ids": torch.tensor(post_ids, dtype=torch.long, device=device),
                 }
             )
 
@@ -212,7 +211,7 @@ def prepare_token_cache(
             "b2_pre_ids": torch.tensor(b2_pre_ids, dtype=torch.long, device=device),
             "a3_ids": torch.tensor(a3_ids, dtype=torch.long, device=device),
             "tail16_ids": torch.tensor(tail16, dtype=torch.long, device=device),
-            "b_q_prefix_ids": torch.tensor(b_q_prefix_ids, dtype=torch.long, device=device),
+            "b_q_prefix_ids": q_items[0]["prefix_ids"],
             "questions": q_items,
             "s": p.s,
             "target_bridge": key.target_bridge,
@@ -416,7 +415,7 @@ def _build_bq_input(
     e1: torch.Tensor,
     e3: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    prefix = embed_layer(entry["b_q_prefix_ids"])
+    prefix = embed_layer(q_item.get("prefix_ids", entry["b_q_prefix_ids"]))
     suffix = embed_layer(q_item["suffix_ids"])
     if e3 is None:
         return torch.cat([prefix, e1, suffix], dim=0)
@@ -534,11 +533,12 @@ def forward_duplex_batch(
             if fixed_m3_override is None:
                 a3_plen = int(entry["a3_ids"].shape[0])
                 e2_recv_a3.append(a3_x[i, a3_plen : a3_plen + 16, :].detach().cpu())
-            q_plen = int(entry["b_q_prefix_ids"].shape[0])
-            e1_recv_q0.append(q_x[2 * i, q_plen : q_plen + 16, :].detach().cpu())
-            e3_recv_q0.append(q_x[2 * i, q_plen + 16 : q_plen + 32, :].detach().cpu())
-            e1_recv_q1.append(q_x[2 * i + 1, q_plen : q_plen + 16, :].detach().cpu())
-            e3_recv_q1.append(q_x[2 * i + 1, q_plen + 16 : q_plen + 32, :].detach().cpu())
+            q0_plen = int(entry["questions"][0].get("prefix_ids", entry["b_q_prefix_ids"]).shape[0])
+            q1_plen = int(entry["questions"][1].get("prefix_ids", entry["b_q_prefix_ids"]).shape[0])
+            e1_recv_q0.append(q_x[2 * i, q0_plen : q0_plen + 16, :].detach().cpu())
+            e3_recv_q0.append(q_x[2 * i, q0_plen + 16 : q0_plen + 32, :].detach().cpu())
+            e1_recv_q1.append(q_x[2 * i + 1, q1_plen : q1_plen + 16, :].detach().cpu())
+            e3_recv_q1.append(q_x[2 * i + 1, q1_plen + 16 : q1_plen + 32, :].detach().cpu())
         out["m1_copy"] = m1_batch.detach().cpu()
         out["m2_copy"] = m2_used.detach().cpu()
         out["m3_copy"] = m3_batch.detach().cpu()
@@ -615,9 +615,11 @@ def forward_oneway_batch(
         e_recv_q0 = []
         e_recv_q1 = []
         for i, p in enumerate(batch_parents):
-            q_plen = int(cache[p.parent_id]["b_q_prefix_ids"].shape[0])
-            e_recv_q0.append(q_x[2 * i, q_plen : q_plen + k_vec, :].detach().cpu())
-            e_recv_q1.append(q_x[2 * i + 1, q_plen : q_plen + k_vec, :].detach().cpu())
+            entry = cache[p.parent_id]
+            q0_plen = int(entry["questions"][0].get("prefix_ids", entry["b_q_prefix_ids"]).shape[0])
+            q1_plen = int(entry["questions"][1].get("prefix_ids", entry["b_q_prefix_ids"]).shape[0])
+            e_recv_q0.append(q_x[2 * i, q0_plen : q0_plen + k_vec, :].detach().cpu())
+            e_recv_q1.append(q_x[2 * i + 1, q1_plen : q1_plen + k_vec, :].detach().cpu())
         out["m_recv"] = m_batch.detach().cpu()
         out["e_sent"] = e_batch.detach().cpu()
         out["e_recv_in_q0"] = e_recv_q0
@@ -1448,6 +1450,14 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
     n_dev = int(cfg_data["n_dev"])
     eval_per_stratum = int(cfg_data["eval_per_stratum"])
     run_id = cfg_data["run_id_h6"]
+    query_role_mode = str(args.query_role_mode)
+    out_dir = Path(args.out_dir)
+    if out_dir.resolve() == (ROOT / "results" / "H6").resolve() or (out_dir / "H6.csv").exists() or (out_dir / "h6_summary.json").exists():
+        raise RuntimeError(
+            f"既存の H6 出力先 {out_dir} への上書きは禁止されています。--out-dir に新規ディレクトリを指定してください。"
+        )
+    if query_role_mode == "aligned":
+        run_id = f"{run_id}_aligned"
 
     train_bundle = d6.load_bundle_from_dir(DATA_DIR, "train", d6.DEFAULT_SEEDS["train"])
     dev_bundle = d6.load_bundle_from_dir(DATA_DIR, "dev", d6.DEFAULT_SEEDS["dev"])
@@ -1496,7 +1506,7 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
     parent_by_id = {p.parent_id: p for p in eval_parents}
 
     t_all = time.perf_counter()
-    with gpu_lock(label="study6_h6_train_eval"):
+    with gpu_lock(label="study6_aligned", timeout_seconds=2400.0):
         torch.cuda.reset_peak_memory_stats()
         tok = load_tokenizer(model_key)
         model, cfg, meta = load_causal_lm(model_key, device="cuda", dtype="bfloat16", freeze_params=True)
@@ -1519,19 +1529,23 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
         target_rms = compute_embed_rms(model)
 
         cache_tr = prepare_token_cache(
-            train_parents, train_bundle.questions, train_bundle.answer_keys, tok, slot_id, use_chat, device
+            train_parents, train_bundle.questions, train_bundle.answer_keys, tok, slot_id, use_chat, device,
+            query_role_mode=query_role_mode,
         )
         cache_dv = prepare_token_cache(
-            dev_parents, dev_bundle.questions, dev_bundle.answer_keys, tok, slot_id, use_chat, device
+            dev_parents, dev_bundle.questions, dev_bundle.answer_keys, tok, slot_id, use_chat, device,
+            query_role_mode=query_role_mode,
         )
         cache_ev = prepare_token_cache(
-            eval_parents, eval_bundle.questions, eval_bundle.answer_keys, tok, slot_id, use_chat, device
+            eval_parents, eval_bundle.questions, eval_bundle.answer_keys, tok, slot_id, use_chat, device,
+            query_role_mode=query_role_mode,
         )
 
         # Pre-extract frozen A turn-1 signals (same A input across all arms).
         # Compute m1 / m48 standardization stats from full train pool (n_stat_m1=2048).
         cache_stat = prepare_token_cache(
-            stat_parents, train_bundle.questions, train_bundle.answer_keys, tok, slot_id, use_chat, device
+            stat_parents, train_bundle.questions, train_bundle.answer_keys, tok, slot_id, use_chat, device,
+            query_role_mode=query_role_mode,
         )
         m1_stat = preextract_m1_all(model, stat_parents, cache_stat, layers, main_pos, pad_id, batch_size=32)
         m48_stat = preextract_m1_all(model, stat_parents, cache_stat, layers, ow48_pos, pad_id, batch_size=32)
@@ -1564,12 +1578,76 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
         leakage_checks: list[dict[str, Any]] = []
         message_records: list[dict[str, Any]] = []
         trial_records: list[dict[str, Any]] = []
-        ckpt_dir = OUT_DIR / "checkpoints"
+        ckpt_dir = out_dir / "checkpoints"
         ckpt_dir.mkdir(parents=True, exist_ok=True)
         wire_bytes_48 = 48 * d * 2  # BF16 = 2 bytes/elem
         wire_bytes_16 = 16 * d * 2
         total_tensor_checks = 0
         tensor_checks_passed = 0
+
+        def _append_duplex_3turn_messages(
+            cond_name: str,
+            seed_val: int,
+            parent_obj: d6.ParentCase,
+            tc_map: Mapping[tuple[str, str], Mapping[str, Any]],
+            intervention: str | None = None,
+            donor_m2_id: str | None = None,
+            precommitted_mode: bool = False,
+            fixed_m3_orig_m2_id: str | None = None,
+            fwd_calls_m3: int = 2,
+        ) -> str:
+            ex_id = f"h6_{parent_obj.parent_id}_{cond_name}_s{seed_val}"
+            m1_id = f"{ex_id}_m1"
+            m2_id = f"{ex_id}_m2"
+            m3_id = f"{ex_id}_m3"
+            m2_svis: list[str] = [] if precommitted_mode else [m1_id]
+            m3_svis: list[str] = [fixed_m3_orig_m2_id] if fixed_m3_orig_m2_id is not None else [m2_id]
+            specs = (
+                (1, "A", "B", ["s", "f"], [], ["g"], [m1_id], None, 1),
+                (2, "B", "A", ["g"], m2_svis, ["s", "f"], [m2_id], donor_m2_id, 1),
+                (3, "A", "B", ["s", "f"], m3_svis, ["g"], [m1_id, m3_id], donor_m2_id, fwd_calls_m3),
+            )
+            for t_idx, sender, recv, s_priv, s_vis, r_priv, r_vis, d_mid, f_calls in specs:
+                tc = tc_map.get((parent_obj.parent_id, f"m{t_idx}"))
+                message_records.append(
+                    ph.make_study6_message_record(
+                        run_id=run_id,
+                        experiment="H6",
+                        parent=parent_obj,
+                        condition=cond_name,
+                        exchange_id=ex_id,
+                        message_id=f"{ex_id}_m{t_idx}",
+                        turn=t_idx,
+                        sender=sender,
+                        receiver=recv,
+                        medium="latent",
+                        model_revision=meta["model_revision"],
+                        tokenizer_revision=meta["model_revision"],
+                        decoding_settings={
+                            "adapter_rank": rank,
+                            "lr": lr,
+                            "use_chat": use_chat,
+                            "query_role_mode": query_role_mode,
+                        },
+                        sender_private_inputs=s_priv,
+                        sender_visible_messages=s_vis,
+                        receiver_private_inputs=r_priv,
+                        receiver_visible_messages=r_vis,
+                        seed=seed_val,
+                        intervention=intervention,
+                        donor_message_id=d_mid,
+                        layers=layers,
+                        positions=list(ph.H6_MAIN_POSITIONS_1BASED),
+                        element_order=None if tc is None else tc["element_order"],
+                        shape=None if tc is None else tc["shape"],
+                        dtype=None if tc is None else tc["dtype"],
+                        tensor_match=None if tc is None else bool(tc["tensor_match"]),
+                        wire_bytes=wire_bytes_16,
+                        forward_calls=f_calls,
+                        flops=_approx_forward_flops(n_params, 170),
+                    )
+                )
+            return m3_id
 
         for seed in seeds:
             # 1. main (end-to-end differentiable 3-turn duplex, 48 total vectors, rank=r x 3)
@@ -1599,19 +1677,21 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
             total_tensor_checks += len(ev_main["tensor_checks"])
             tensor_checks_passed += sum(int(c["tensor_match"]) for c in ev_main["tensor_checks"])
 
-            # Fixed-weight reply interventions on seed 0 (or all seeds; very fast with no_grad!).
+            # Fixed-weight reply interventions (record_tensors=True so every logged message is verified).
             ev_zero = _evaluate_duplex_split(
                 model, tr_main["adapters"], eval_parents, m1_ev, cache_ev,
                 layers, main_pos, lm_head_ab, pad_id, device,
-                reply_zero=True, batch_size=max(4, micro_batch * 2),
+                reply_zero=True, batch_size=max(4, micro_batch * 2), record_tensors=True,
             )
             arm_seed_scores["reply_zero"].append(ev_zero["parent_scores"])
             arm_seed_meta["reply_zero"].append({"seed": seed, "eval_acc": round(ev_zero["acc"], 6)})
+            total_tensor_checks += len(ev_zero["tensor_checks"])
+            tensor_checks_passed += sum(int(c["tensor_match"]) for c in ev_zero["tensor_checks"])
 
             ev_repl = _evaluate_duplex_split(
                 model, tr_main["adapters"], eval_parents, m1_ev, cache_ev,
                 layers, main_pos, lm_head_ab, pad_id, device,
-                donor_m2_map=ev_main["m2_map"], batch_size=max(4, micro_batch * 2),
+                donor_m2_map=ev_main["m2_map"], batch_size=max(4, micro_batch * 2), record_tensors=True,
             )
             arm_seed_scores["reply_replaced_recompute"].append(ev_repl["parent_scores"])
             diff_bridge_pids = [p.parent_id for p in eval_parents if p.donor_differs_bridge]
@@ -1624,6 +1704,8 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                     "n_donor_differs_bridge": len(diff_bridge_pids),
                 }
             )
+            total_tensor_checks += len(ev_repl["tensor_checks"])
+            tensor_checks_passed += sum(int(c["tensor_match"]) for c in ev_repl["tensor_checks"])
 
             # Leakage check: replace m2 with donor while keeping m3 fixed at original m3.
             ev_fix = _evaluate_duplex_split(
@@ -1632,7 +1714,10 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                 donor_m2_map=ev_main["m2_map"],
                 fixed_m3_map=ev_main["m3_map"],
                 batch_size=max(4, micro_batch * 2),
+                record_tensors=True,
             )
+            total_tensor_checks += len(ev_fix["tensor_checks"])
+            tensor_checks_passed += sum(int(c["tensor_match"]) for c in ev_fix["tensor_checks"])
             max_pyes_diff = max(
                 abs(a["p_yes"] - b["p_yes"])
                 for a, b in zip(ev_main["trials"], ev_fix["trials"])
@@ -1670,60 +1755,41 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                         "main_pos_0based": main_pos,
                         "use_chat": use_chat,
                         "slot_token_id": slot_id,
+                        "query_role_mode": query_role_mode,
                     },
                     ckpt_dir / "main_seed0.pt",
                 )
 
-            # Log messages (3 per parent) for EVERY seed so trials -> messages integrity is 100%.
-            tc_main_map = {(c["parent_id"], c["turn"]): c for c in ev_main["tensor_checks"]}
-            for p in eval_parents:
-                ex_id = f"h6_{p.parent_id}_main_s{seed}"
-                for t_idx, (sender, recv, s_priv, s_vis, r_priv, r_vis) in enumerate(
-                    (
-                        ("A", "B", ["s", "f"], [], ["g"], [f"{ex_id}_m1"]),
-                        ("B", "A", ["g"], [f"{ex_id}_m1"], ["s", "f"], [f"{ex_id}_m2"]),
-                        ("A", "B", ["s", "f"], [f"{ex_id}_m2"], ["g"], [f"{ex_id}_m1", f"{ex_id}_m3"]),
-                    ),
-                    start=1,
-                ):
-                    tc = tc_main_map[(p.parent_id, f"m{t_idx}")]
-                    message_records.append(
-                        ph.make_study6_message_record(
-                            run_id=run_id,
-                            experiment="H6",
-                            parent=p,
-                            condition="main",
-                            exchange_id=ex_id,
-                            message_id=f"{ex_id}_m{t_idx}",
-                            turn=t_idx,
-                            sender=sender,
-                            receiver=recv,
-                            medium="latent",
-                            model_revision=meta["model_revision"],
-                            tokenizer_revision=meta["model_revision"],
-                            decoding_settings={"adapter_rank": rank, "lr": lr, "use_chat": use_chat},
-                            sender_private_inputs=s_priv,
-                            sender_visible_messages=s_vis,
-                            receiver_private_inputs=r_priv,
-                            receiver_visible_messages=r_vis,
-                            seed=seed,
-                            layers=layers,
-                            positions=list(ph.H6_MAIN_POSITIONS_1BASED),
-                            element_order=tc["element_order"],
-                            shape=tc["shape"],
-                            dtype=tc["dtype"],
-                            tensor_match=bool(tc["tensor_match"]),
-                            wire_bytes=wire_bytes_16,
-                            forward_calls=1 if t_idx < 3 else 2,
-                            flops=_approx_forward_flops(n_params, 170),
-                        )
-                    )
+            # Log full 3-turn messages and trials with condition-specific IDs & donor provenance.
             for arm_name, ev_obj in (
                 ("main", ev_main),
                 ("reply_zero", ev_zero),
                 ("reply_replaced_recompute", ev_repl),
                 ("reply_replaced_fixed_m3", ev_fix),
             ):
+                tc_arm = {(c["parent_id"], c["turn"]): c for c in ev_obj["tensor_checks"]}
+                m3_id_map: dict[str, str] = {}
+                for p in eval_parents:
+                    donor_mid = (
+                        f"h6_{p.donor_parent_id}_main_s{seed}_m2"
+                        if "replaced" in arm_name
+                        else None
+                    )
+                    fixed_orig_m2 = (
+                        f"h6_{p.parent_id}_main_s{seed}_m2"
+                        if arm_name == "reply_replaced_fixed_m3"
+                        else None
+                    )
+                    m3_id_map[p.parent_id] = _append_duplex_3turn_messages(
+                        cond_name=arm_name,
+                        seed_val=seed,
+                        parent_obj=p,
+                        tc_map=tc_arm,
+                        intervention=None if arm_name == "main" else arm_name,
+                        donor_m2_id=donor_mid,
+                        precommitted_mode=False,
+                        fixed_m3_orig_m2_id=fixed_orig_m2,
+                    )
                 for tr in ev_obj["trials"]:
                     trial_records.append(
                         ph.make_study6_trial_record(
@@ -1733,7 +1799,7 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                             question_id=tr["question_id"],
                             train_seed=seed,
                             condition=arm_name,
-                            message_id=f"h6_{tr['parent_id']}_main_s{seed}_m3",
+                            message_id=m3_id_map[tr["parent_id"]],
                             model_revision=meta["model_revision"],
                             yes_button=tr["yes_button"],
                             predicted_button=tr["predicted_button"],
@@ -1783,12 +1849,14 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
             ev_cm = _evaluate_oneway_split(
                 model, tr_c1["adapter"], eval_parents, m48_ev, cache_ev, lm_head_ab, pad_id, device,
                 compute_matched_local_passes=True, layers_0based=layers, pos_0based=main_pos,
-                batch_size=max(4, micro_batch * 2),
+                batch_size=max(4, micro_batch * 2), record_tensors=True,
             )
             arm_seed_scores["one_way_compute_matched"].append(ev_cm["parent_scores"])
             arm_seed_meta["one_way_compute_matched"].append(
                 {"seed": seed, "eval_acc": round(ev_cm["acc"], 6), "forward_calls_per_parent": 4}
             )
+            total_tensor_checks += len(ev_cm["tensor_checks"])
+            tensor_checks_passed += sum(int(c["tensor_match"]) for c in ev_cm["tensor_checks"])
 
             if seed == seeds[0]:
                 torch.save(
@@ -1801,46 +1869,52 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                         "ow48_pos_0based": ow48_pos,
                         "use_chat": use_chat,
                         "slot_token_id": slot_id,
+                        "query_role_mode": query_role_mode,
                     },
                     ckpt_dir / "control1_ow48_seed0.pt",
                 )
-            tc_c1_map = {(c["parent_id"], c["turn"]): c for c in ev_c1["tensor_checks"]}
-            for p in eval_parents:
-                ex_id = f"h6_{p.parent_id}_control1_s{seed}"
-                tc = tc_c1_map[(p.parent_id, "m1")]
-                message_records.append(
-                    ph.make_study6_message_record(
-                        run_id=run_id,
-                        experiment="H6",
-                        parent=p,
-                        condition="one_way_48",
-                        exchange_id=ex_id,
-                        message_id=f"{ex_id}_m1",
-                        turn=1,
-                        sender="A",
-                        receiver="B",
-                        medium="latent",
-                        model_revision=meta["model_revision"],
-                        tokenizer_revision=meta["model_revision"],
-                        decoding_settings={"adapter_rank": rank * 3, "lr": lr, "use_chat": use_chat},
-                        sender_private_inputs=["s", "f"],
-                        sender_visible_messages=[],
-                        receiver_private_inputs=["g"],
-                        receiver_visible_messages=[f"{ex_id}_m1"],
-                        seed=seed,
-                        is_one_way=True,
-                        layers=layers,
-                        positions=list(ph.H6_ONEWAY_48_POSITIONS_1BASED),
-                        element_order=tc["element_order"],
-                        shape=tc["shape"],
-                        dtype=tc["dtype"],
-                        tensor_match=bool(tc["tensor_match"]),
-                        wire_bytes=wire_bytes_48,
-                        forward_calls=2,
-                        flops=_approx_forward_flops(n_params, 350),
+            for arm_name, ev_obj, fwd_c in (("control1", ev_c1, 2), ("one_way_compute_matched", ev_cm, 4)):
+                tc_ow = {(c["parent_id"], c["turn"]): c for c in ev_obj["tensor_checks"]}
+                for p in eval_parents:
+                    ex_id = f"h6_{p.parent_id}_{arm_name}_s{seed}"
+                    tc = tc_ow[(p.parent_id, "m1")]
+                    message_records.append(
+                        ph.make_study6_message_record(
+                            run_id=run_id,
+                            experiment="H6",
+                            parent=p,
+                            condition=arm_name,
+                            exchange_id=ex_id,
+                            message_id=f"{ex_id}_m1",
+                            turn=1,
+                            sender="A",
+                            receiver="B",
+                            medium="latent",
+                            model_revision=meta["model_revision"],
+                            tokenizer_revision=meta["model_revision"],
+                            decoding_settings={
+                                "adapter_rank": rank * 3,
+                                "lr": lr,
+                                "use_chat": use_chat,
+                                "query_role_mode": query_role_mode,
+                            },
+                            sender_private_inputs=["s", "f"],
+                            sender_visible_messages=[],
+                            receiver_private_inputs=["g"],
+                            receiver_visible_messages=[f"{ex_id}_m1"],
+                            seed=seed,
+                            is_one_way=True,
+                            layers=layers,
+                            positions=list(ph.H6_ONEWAY_48_POSITIONS_1BASED),
+                            element_order=tc["element_order"],
+                            shape=tc["shape"],
+                            dtype=tc["dtype"],
+                            tensor_match=bool(tc["tensor_match"]),
+                            wire_bytes=wire_bytes_48,
+                            forward_calls=fwd_c,
+                            flops=_approx_forward_flops(n_params, 350 if fwd_c == 2 else 690),
+                        )
                     )
-                )
-            for arm_name, ev_obj in (("control1", ev_c1), ("one_way_compute_matched", ev_cm)):
                 for tr in ev_obj["trials"]:
                     trial_records.append(
                         ph.make_study6_trial_record(
@@ -1850,7 +1924,7 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
                             question_id=tr["question_id"],
                             train_seed=seed,
                             condition=arm_name,
-                            message_id=f"h6_{tr['parent_id']}_control1_s{seed}_m1",
+                            message_id=f"h6_{tr['parent_id']}_{arm_name}_s{seed}_m1",
                             model_revision=meta["model_revision"],
                             yes_button=tr["yes_button"],
                             predicted_button=tr["predicted_button"],
@@ -1893,39 +1967,14 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
 
             tc_c2_map = {(c["parent_id"], c["turn"]): c for c in ev_c2["tensor_checks"]}
             for p in eval_parents:
-                ex_id = f"h6_{p.parent_id}_control2_s{seed}"
-                tc = tc_c2_map[(p.parent_id, "m3")]
-                message_records.append(
-                    ph.make_study6_message_record(
-                        run_id=run_id,
-                        experiment="H6",
-                        parent=p,
-                        condition="control2",
-                        exchange_id=ex_id,
-                        message_id=f"{ex_id}_m3",
-                        turn=3,
-                        sender="A",
-                        receiver="B",
-                        medium="latent",
-                        model_revision=meta["model_revision"],
-                        tokenizer_revision=meta["model_revision"],
-                        decoding_settings={"adapter_rank": rank, "lr": lr, "use_chat": use_chat},
-                        sender_private_inputs=["s", "f"],
-                        sender_visible_messages=[f"{ex_id}_m2"],
-                        receiver_private_inputs=["g"],
-                        receiver_visible_messages=[f"{ex_id}_m1", f"{ex_id}_m3"],
-                        seed=seed,
-                        intervention="precommitted_reply",
-                        layers=layers,
-                        positions=list(ph.H6_MAIN_POSITIONS_1BASED),
-                        element_order=tc["element_order"],
-                        shape=tc["shape"],
-                        dtype=tc["dtype"],
-                        tensor_match=bool(tc["tensor_match"]),
-                        wire_bytes=wire_bytes_16,
-                        forward_calls=2,
-                        flops=_approx_forward_flops(n_params, 170),
-                    )
+                _append_duplex_3turn_messages(
+                    cond_name="control2",
+                    seed_val=seed,
+                    parent_obj=p,
+                    tc_map=tc_c2_map,
+                    intervention="precommitted_reply",
+                    donor_m2_id=None,
+                    precommitted_mode=True,
                 )
 
             for tr in ev_c2["trials"]:
@@ -2037,17 +2086,20 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
         peak_vram_mib = float(torch.cuda.max_memory_allocated() / (1024**2))
 
     # Aggregate parent means across seeds and export H6.csv + paired bootstrap CIs.
+    integrity = ph.check_trial_message_integrity(trial_records, message_records, require_full_chain=True)
+    if not integrity["passed"]:
+        raise AssertionError(f"H6 trial->message integrity check failed: {integrity}")
     mean_scores = {
         arm: _compute_parent_mean(arm_seed_scores[arm], eval_pids)
         for arm in arm_seed_scores
     }
-    ph.write_h6_csv(OUT_DIR / "H6.csv", eval_parents, mean_scores)
-    ph.write_and_validate_records(OUT_DIR / "messages.jsonl", message_records)
-    ph.write_and_validate_records(OUT_DIR / "trials.jsonl", trial_records)
+    ph.write_h6_csv(out_dir / "H6.csv", eval_parents, mean_scores)
+    ph.write_and_validate_records(out_dir / "messages.jsonl", message_records)
+    ph.write_and_validate_records(out_dir / "trials.jsonl", trial_records)
 
     # Save per-parent scores for L6 reuse on the exact same eval_parents.
     write_json(
-        OUT_DIR / "h6_parent_scores.json",
+        out_dir / "h6_parent_scores.json",
         {
             "eval_parent_ids": eval_pids,
             "eval_strata": eval_strata,
@@ -2078,6 +2130,8 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
 
     summary = {
         "run_id": run_id,
+        "query_role_mode": query_role_mode,
+        "out_dir": str(out_dir),
         "prereg_config_path": str(prereg_json_path),
         "prereg_config_sha256": prereg_json_sha,
         "prereg_md_path": str(prereg_md_path),
@@ -2095,6 +2149,7 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
             "passed": tensor_checks_passed,
             "all_passed": total_tensor_checks > 0 and total_tensor_checks == tensor_checks_passed,
         },
+        "referential_integrity": integrity,
         "leakage_checks_m3_fixed": leakage_checks,
         "arm_means": {
             arm: round(sum(mean_scores[arm].values()) / len(eval_pids), 6)
@@ -2103,8 +2158,8 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
         "paired_bootstrap": ci_report,
         "per_seed": arm_seed_meta,
     }
-    write_json(OUT_DIR / "h6_summary.json", summary)
-    print(json.dumps({"arm_means": summary["arm_means"], "elapsed_s": summary["total_elapsed_s"], "peak_vram_mib": summary["peak_vram_mib"]}, ensure_ascii=False, indent=2))
+    write_json(out_dir / "h6_summary.json", summary)
+    print(json.dumps({"run_id": run_id, "query_role_mode": query_role_mode, "integrity_passed": integrity["passed"], "arm_means": summary["arm_means"], "elapsed_s": summary["total_elapsed_s"], "peak_vram_mib": summary["peak_vram_mib"]}, ensure_ascii=False, indent=2))
     return 0
 
 
@@ -2119,6 +2174,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_run = sub.add_parser("train-eval")
     p_run.add_argument("--prereg-config", required=True)
     p_run.add_argument("--prereg-md", default=str(ROOT / "records" / "preregistration_H6_L6.md"))
+    p_run.add_argument("--out-dir", default=str(ROOT / "results" / "H6_aligned"))
+    p_run.add_argument("--query-role-mode", choices=("aligned", "legacy_v1"), default="aligned")
 
     args = parser.parse_args(argv)
     if args.cmd == "probe-dev":

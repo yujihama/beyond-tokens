@@ -17,6 +17,15 @@ from experiments.study5.l5_text import (
 L5_TOKEN_LIMITS: tuple[int, int, int, int] = (32, 128, 512, 2048)
 L5_DECODING_SETTINGS: dict[str, Any] = {"do_sample": False}
 
+L5_EXTRACTOR_V1 = "l5_auto_blind_v1"
+L5_EXTRACTOR_V2 = "l5_auto_blind_v2"
+L5_EXTRACTOR_V3 = "l5_auto_blind_v3"
+SUPPORTED_EXTRACTOR_VERSIONS: tuple[str, str, str] = (
+    L5_EXTRACTOR_V1,
+    L5_EXTRACTOR_V2,
+    L5_EXTRACTOR_V3,
+)
+
 _NUM_MAP = {
     "0": 0, "０": 0, "零": 0, "ゼロ": 0, "なし": 0, "無い": 0, "ない": 0, "ありません": 0,
     "1": 1, "１": 1, "一": 1, "ひとつ": 1, "一つ": 1,
@@ -280,29 +289,8 @@ def extract_facts_blind_v2(received_text: str) -> tuple[dict[str, int | str], di
     return values, evidence
 
 
-def adjudicate_facts_v3(
-    received_text: str,
-    area: str,
-    v1: int | str,
-    v2: int | str,
-) -> tuple[int | str, str]:
-    """Independent third automated adjudicator invoked ONLY when extractor #1 and #2 disagree.
-
-    Supports rule-style routes, arrow-style routes, shared-bridge ID enumerations, fixed summary
-    statements, and free-text exact count/absence statements. Rejects negation, ranges,
-    uncertainty, disjunction, and questions.
-    """
-    routes = _parse_complete_routes_for_area(received_text, area)
-    if 1 in routes and 2 in routes:
-        derived = len(routes[1].intersection(routes[2]))
-        if isinstance(v1, int) and v1 != derived:
-            return "矛盾", f"完全経路交差({derived})と抽出1({v1})が矛盾"
-        if isinstance(v2, int) and v2 != derived:
-            return "矛盾", f"完全経路交差({derived})と抽出2({v2})が矛盾"
-        return derived, f"完全経路2本の橋ID集合交差で確定:{derived}"
-    if v1 == "矛盾" or v2 == "矛盾":
-        return "矛盾", f"矛盾検出を優先(v1={v1}, v2={v2})"
-
+def _collect_area_statement_hits(received_text: str, area: str) -> list[tuple[int, str]]:
+    """Collect explicit count/absence/shared-bridge-ID-list hits for `area` from affirmative clauses."""
     area_hits: list[tuple[int, str]] = []
     for clause in _split_area_clauses(received_text):
         if f"{area}区画" not in clause:
@@ -335,23 +323,90 @@ def adjudicate_facts_v3(
             val = _normalize_count_val(m2.group(1).replace("本", ""))
             if isinstance(val, int):
                 area_hits.append((val, f"補足本数記述で確定:{m2.group(0)}"))
+    return area_hits
+
+
+def adjudicate_facts_v3(
+    received_text: str,
+    area: str,
+    v1: int | str,
+    v2: int | str,
+    extractor_version: str = L5_EXTRACTOR_V3,
+) -> tuple[int | str, str]:
+    """Independent third automated adjudicator invoked on disagreements or bridge/presence cues.
+
+    - extractor_version='l5_auto_blind_v3' (default): contradiction-first precedence; checks
+      v1/v2 contradictions and conflicts between route intersection and explicit/enumerated counts
+      BEFORE returning the route intersection.
+    - extractor_version='l5_auto_blind_v2': preserves Wave 2 rescoring branch for audit reproducibility.
+    """
+    if extractor_version == L5_EXTRACTOR_V1:
+        raise RuntimeError(
+            "l5_auto_blind_v1 は主集計記録版のため旧正規表現を保持していません。"
+        )
+    if extractor_version not in (L5_EXTRACTOR_V2, L5_EXTRACTOR_V3):
+        raise ValueError(f"未知の extractor_version です: {extractor_version!r}")
+
+    routes = _parse_complete_routes_for_area(received_text, area)
+    derived = len(routes[1].intersection(routes[2])) if (1 in routes and 2 in routes) else None
+
+    if extractor_version == L5_EXTRACTOR_V2:
+        # Legacy Wave 2 rescoring behavior (kept solely for reproducibility when explicitly requested).
+        if derived is not None:
+            if isinstance(v1, int) and v1 != derived:
+                return "矛盾", f"完全経路交差({derived})と抽出1({v1})が矛盾"
+            if isinstance(v2, int) and v2 != derived:
+                return "矛盾", f"完全経路交差({derived})と抽出2({v2})が矛盾"
+            return derived, f"完全経路2本の橋ID集合交差で確定:{derived}"
+        if v1 == "矛盾" or v2 == "矛盾":
+            return "矛盾", f"矛盾検出を優先(v1={v1}, v2={v2})"
+        area_hits = _collect_area_statement_hits(received_text, area)
+        if not area_hits:
+            return "不明", f"第三自動抽出器でも一意確定不可(v1={v1}, v2={v2})"
+        uniq_vals = sorted({v for v, _ in area_hits})
+        if len(uniq_vals) > 1:
+            return "矛盾", f"第三自動抽出器で複数値矛盾:{uniq_vals}"
+        return area_hits[0]
+
+    # v3: contradiction-first precedence!
+    if v1 == "矛盾" or v2 == "矛盾":
+        return "矛盾", f"矛盾検出を優先(v1={v1}, v2={v2})"
+
+    area_hits = _collect_area_statement_hits(received_text, area)
+    uniq_vals = sorted({v for v, _ in area_hits})
+    if len(uniq_vals) > 1:
+        return "矛盾", f"第三自動抽出器で明示・列挙値が複数矛盾:{uniq_vals}"
+
+    if derived is not None:
+        if isinstance(v1, int) and v1 != derived:
+            return "矛盾", f"完全経路交差({derived})と抽出1({v1})が矛盾"
+        if isinstance(v2, int) and v2 != derived:
+            return "矛盾", f"完全経路交差({derived})と抽出2({v2})が矛盾"
+        if uniq_vals and uniq_vals[0] != derived:
+            return "矛盾", f"完全経路交差({derived})と明示・列挙記述({uniq_vals[0]})が矛盾"
+        return derived, f"完全経路2本の橋ID集合交差で確定:{derived}"
 
     if not area_hits:
         return "不明", f"第三自動抽出器でも一意確定不可(v1={v1}, v2={v2})"
-    uniq_vals = sorted({v for v, _ in area_hits})
-    if len(uniq_vals) > 1:
-        return "矛盾", f"第三自動抽出器で複数値矛盾:{uniq_vals}"
     return area_hits[0]
 
 
 def review_received_text_blind(
     received_text: str,
     gold_roads: Sequence[Mapping[str, Any]] | None = None,
+    extractor_version: str = L5_EXTRACTOR_V3,
 ) -> dict[str, Any]:
     """Run blind dual automated extractors + third adjudicator on received_text only.
 
     Gold roads are referenced strictly AFTER final_values are frozen!
     """
+    if extractor_version == L5_EXTRACTOR_V1:
+        raise RuntimeError(
+            "l5_auto_blind_v1 は主集計記録版のため旧正規表現を保持していません。"
+        )
+    if extractor_version not in (L5_EXTRACTOR_V2, L5_EXTRACTOR_V3):
+        raise ValueError(f"未知の extractor_version です: {extractor_version!r}")
+
     r1_vals, r1_ev = extract_facts_blind_v1(received_text)
     r2_vals, r2_ev = extract_facts_blind_v2(received_text)
 
@@ -369,17 +424,19 @@ def review_received_text_blind(
             initial_matches += 1
             final_values[area] = v1
         elif v1 == v2 == "不明" and has_bridge_or_presence:
-            # Even when both primary extractors return '不明', invoke adjudicator v3 when
-            # bridge IDs or presence phrases exist (e.g., multiline routes or '有無は「なし」').
             initial_matches += 1
-            adj_val, adj_reason = adjudicate_facts_v3(received_text, area, v1, v2)
+            adj_val, adj_reason = adjudicate_facts_v3(
+                received_text, area, v1, v2, extractor_version=extractor_version
+            )
             if adj_val != "不明":
                 adjudicated_values[area] = adj_val
                 adjudication_reasons[area] = adj_reason
             final_values[area] = adj_val
         else:
             disagreements[area] = {"reviewer_1": v1, "reviewer_2": v2}
-            adj_val, adj_reason = adjudicate_facts_v3(received_text, area, v1, v2)
+            adj_val, adj_reason = adjudicate_facts_v3(
+                received_text, area, v1, v2, extractor_version=extractor_version
+            )
             adjudicated_values[area] = adj_val
             adjudication_reasons[area] = adj_reason
             final_values[area] = adj_val
@@ -397,6 +454,7 @@ def review_received_text_blind(
         route_stats = score_route_tuples(by_area, pred_tuples)
 
     return {
+        "extractor_version": extractor_version,
         "targets": targets,
         "reviewer_1_values": r1_vals,
         "reviewer_1_evidence": r1_ev,

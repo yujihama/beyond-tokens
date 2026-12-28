@@ -1,22 +1,19 @@
-"""CPU-only Wave 2 post-review updates:
-1. Set tensor_match=null across all 512 saved rows of results/H6/messages.jsonl
-   (because h6_qwen15b_v1 ran self-clone comparison rather than independent transfer checks).
-2. Re-score saved results/L6/messages.jsonl with the updated fact_extractor_l6.py
-   and emit L6_rescored.csv, paired_analysis_L6_rescored.json, and l6_rescored_summary.json
-   while keeping original L6.csv / paired_analysis_L6.json / l6_summary.json untouched.
-3. Report trials->messages message_id referential integrity for both H6 and L6.
+"""CPU-only L6 v2 rescoring tool and separate explicit legacy H6 v1 migration helper.
+
+Normal rescoring (`rescore` subcommand / default) NEVER touches results/H6/messages.jsonl
+or existing results/L6/{L6.csv,L6_rescored.csv,paired_analysis_L6*.json,l6_*summary.json}.
+It writes exclusively to results/L6/v2_rescored/.
 """
 from __future__ import annotations
 
+import argparse
 import csv
 import json
 from pathlib import Path
-import sys
-from typing import Any
+from typing import Any, Sequence
 
 from experiments.common.logging_utils import (
     MESSAGE_KEYS,
-    TRIAL_KEYS,
     validate_jsonl_file,
     write_json,
 )
@@ -29,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[2]
 H6_DIR = ROOT / "results" / "H6"
 L6_DIR = ROOT / "results" / "L6"
 DATA_DIR = H6_DIR / "data"
+DEFAULT_RESCORE_OUT_DIR = L6_DIR / "v2_rescored"
 
 
 def _read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -36,34 +34,73 @@ def _read_jsonl(path: Path) -> list[dict[str, Any]]:
 
 
 def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("w", encoding="utf-8", newline="\n") as f:
         for row in rows:
             f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"), allow_nan=False) + "\n")
 
 
-def update_h6_messages_tensor_match_null() -> dict[str, Any]:
-    path = H6_DIR / "messages.jsonl"
-    rows = _read_jsonl(path)
+def migrate_legacy_h6_v1_self_clone_messages(src_path: Path, dst_path: Path) -> dict[str, Any]:
+    """Explicit one-off migration for legacy h6_qwen15b_v1 messages ONLY.
+
+    Refuses in-place overwrite (src == dst), refuses any row whose run_id != 'h6_qwen15b_v1',
+    and refuses any row whose tensor_match is False.
+    """
+    src_resolved = Path(src_path).resolve()
+    dst_resolved = Path(dst_path).resolve()
+    if src_resolved == dst_resolved:
+        raise ValueError(f"src_path と dst_path は同一ファイルにできません: {src_resolved}")
+    rows = _read_jsonl(src_resolved)
+    migrated: list[dict[str, Any]] = []
     changed = 0
-    for r in rows:
-        if r.get("tensor_match") is not None:
-            r["tensor_match"] = None
+    for idx, r in enumerate(rows, start=1):
+        if r.get("run_id") != "h6_qwen15b_v1":
+            raise ValueError(
+                f"行 {idx}: run_id={r.get('run_id')!r} は 'h6_qwen15b_v1' ではないため移行を拒否します。"
+            )
+        if r.get("tensor_match") is False:
+            raise ValueError(
+                f"行 {idx}: tensor_match=False の行が含まれているため移行を拒否します。"
+            )
+        copy = dict(r)
+        if copy.get("tensor_match") is not None:
+            copy["tensor_match"] = None
             changed += 1
-    _write_jsonl(path, rows)
-    count = validate_jsonl_file(path, MESSAGE_KEYS)
-    null_count = sum(1 for r in _read_jsonl(path) if r.get("tensor_match") is None)
+        migrated.append(copy)
+    _write_jsonl(dst_resolved, migrated)
+    total = validate_jsonl_file(dst_resolved, MESSAGE_KEYS)
     return {
-        "total_rows": count,
+        "src_path": str(src_resolved),
+        "dst_path": str(dst_resolved),
+        "total_rows": total,
         "changed_to_null": changed,
-        "null_count": null_count,
+        "null_count": sum(1 for r in migrated if r.get("tensor_match") is None),
     }
 
 
-def rescore_l6_messages() -> dict[str, Any]:
-    eval_bundle = d6.load_bundle_from_dir(DATA_DIR, "eval_h6", d6.DEFAULT_SEEDS["eval_h6"])
+def rescore_l6_messages(
+    *,
+    l6_dir: Path = L6_DIR,
+    data_dir: Path = DATA_DIR,
+    out_dir: Path = DEFAULT_RESCORE_OUT_DIR,
+    extractor_version: str = fe.EXTRACTOR_VERSION_V2,
+) -> dict[str, Any]:
+    """Re-score saved L6 messages.jsonl without modifying H6 or existing L6 summary files."""
+    if extractor_version == fe.EXTRACTOR_VERSION_V1:
+        raise RuntimeError(
+            "l6_auto_blind_v1 は再採点に使えません。既存主集計 results/L6/L6.csv を参照してください。"
+        )
+    if extractor_version != fe.EXTRACTOR_VERSION_V2:
+        raise ValueError(f"未対応の extractor_version です: {extractor_version!r}")
+
+    out_resolved = Path(out_dir).resolve()
+    if out_resolved == Path(l6_dir).resolve():
+        raise RuntimeError(f"既存出力ディレクトリ {l6_dir} への直接書出しは禁止されています。")
+
+    eval_bundle = d6.load_bundle_from_dir(data_dir, "eval_h6", d6.DEFAULT_SEEDS["eval_h6"])
     parent_map = {p.parent_id: p for p in eval_bundle.parents}
 
-    msgs = _read_jsonl(L6_DIR / "messages.jsonl")
+    msgs = _read_jsonl(l6_dir / "messages.jsonl")
     by_cond_parent_turn: dict[tuple[str, str], dict[int, dict[str, Any]]] = {}
     for line_no, m in enumerate(msgs, start=1):
         if m["condition"] in ("short", "long"):
@@ -71,8 +108,7 @@ def rescore_l6_messages() -> dict[str, Any]:
             m_with_ln["_line_no"] = line_no
             by_cond_parent_turn.setdefault((m["condition"], m["parent_id"]), {})[int(m["turn"])] = m_with_ln
 
-    # Load original L6.csv so all non-rescored columns stay identical.
-    with (L6_DIR / "L6.csv").open(encoding="utf-8-sig", newline="") as f:
+    with (l6_dir / "L6.csv").open(encoding="utf-8-sig", newline="") as f:
         orig_rows = list(csv.DictReader(f))
 
     rescored_facts: dict[str, dict[str, float]] = {"short": {}, "long": {}}
@@ -104,7 +140,9 @@ def rescore_l6_messages() -> dict[str, Any]:
             orig_ok = list(orig_fr["correct_after_freeze"])
             orig_vals = list(orig_fr["final_values"])
 
-            new_rev = fe.review_l6_exchange(m1_txt, m2_txt, m3_txt, p.s, p.f, p.g)
+            new_rev = fe.review_l6_exchange(
+                m1_txt, m2_txt, m3_txt, p.s, p.f, p.g, extractor_version=extractor_version
+            )
             n += 1
             orig_recall_sum += sum(int(x) for x in orig_ok) / 3.0
             new_recall_sum += new_rev.recall
@@ -165,8 +203,8 @@ def rescore_l6_messages() -> dict[str, Any]:
             "new_conflict_counts_by_turn": conflict_count_new,
         }
 
-    # Write L6_rescored.csv (preserving original L6.csv untouched).
-    rescored_csv = L6_DIR / "L6_rescored.csv"
+    out_resolved.mkdir(parents=True, exist_ok=True)
+    rescored_csv = out_resolved / "L6_rescored_v2.csv"
     with rescored_csv.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=ph.L6_CSV_FIELDS)
         writer.writeheader()
@@ -179,18 +217,20 @@ def rescore_l6_messages() -> dict[str, Any]:
 
     with rescored_csv.open(encoding="utf-8-sig", newline="") as f:
         pa_report = pa.analyse(f, "L6")
-    write_json(L6_DIR / "paired_analysis_L6_rescored.json", pa_report)
+    write_json(out_resolved / "paired_analysis_L6_rescored_v2.json", pa_report)
 
     h6_int = ph.check_trial_message_integrity(
         _read_jsonl(H6_DIR / "trials.jsonl"), _read_jsonl(H6_DIR / "messages.jsonl")
     )
     l6_int = ph.check_trial_message_integrity(
-        _read_jsonl(L6_DIR / "trials.jsonl"), msgs
+        _read_jsonl(l6_dir / "trials.jsonl"), msgs
     )
 
     summary = {
-        "extractor_version": fe.EXTRACTOR_VERSION,
+        "extractor_version": extractor_version,
+        "original_extractor_version": fe.EXTRACTOR_VERSION_V1,
         "reviewer_kind": fe.REVIEWER_KIND,
+        "out_dir": str(out_resolved),
         "adjudication_nature_note": (
             "第三自動抽出器は独立した第3モデル・人手裁定者ではなく、r1が不明でr2が整数の場合は"
             "r2の候補を選択する等の決定的規則である。"
@@ -202,24 +242,60 @@ def rescore_l6_messages() -> dict[str, Any]:
         "paired_analysis_candidate": pa_report["candidate"],
         "paired_analysis_checks": pa_report["checks"],
         "referential_integrity": {
-            "H6": h6_int,
-            "L6": l6_int,
+            "H6_legacy_v1": h6_int,
+            "L6_legacy_v1": l6_int,
         },
     }
-    write_json(L6_DIR / "l6_rescored_summary.json", summary)
+    write_json(out_resolved / "l6_rescored_v2_summary.json", summary)
     return summary
 
 
-def main() -> int:
-    h6_upd = update_h6_messages_tensor_match_null()
-    l6_res = rescore_l6_messages()
-    print(json.dumps({"h6_messages_update": h6_upd, "l6_rescore": {
-        "conditions": l6_res["conditions"],
-        "flagged_lines": {k: {"orig": v["orig_final_values"], "new": v["new_final_values"], "orig_ok": v["orig_correct"], "new_ok": v["new_correct"]} for k, v in l6_res["flagged_lines_396_492_657"].items()},
-        "changed_items_count": l6_res["changed_items_count"],
-        "paired_analysis_candidate": l6_res["paired_analysis_candidate"],
-        "referential_integrity": l6_res["referential_integrity"],
-    }}, ensure_ascii=False, indent=2))
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="L6 v2 CPU再採点ツール（H6書換処理とは完全分離）")
+    sub = parser.add_subparsers(dest="cmd")
+
+    p_res = sub.add_parser("rescore", help="保存済み results/L6/messages.jsonl を別出力先へ再採点します。")
+    p_res.add_argument("--l6-dir", type=Path, default=L6_DIR)
+    p_res.add_argument("--out-dir", type=Path, default=DEFAULT_RESCORE_OUT_DIR)
+    p_res.add_argument("--extractor-version", default=fe.EXTRACTOR_VERSION_V2)
+
+    p_mig = sub.add_parser(
+        "migrate-legacy-h6-v1",
+        help="明示指定時のみ旧 h6_qwen15b_v1 messages.jsonl を別ファイルへ移行します。",
+    )
+    p_mig.add_argument("--src", type=Path, required=True)
+    p_mig.add_argument("--dst", type=Path, required=True)
+
+    args = parser.parse_args(argv)
+    if args.cmd == "migrate-legacy-h6-v1":
+        res = migrate_legacy_h6_v1_self_clone_messages(args.src, args.dst)
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        return 0
+
+    l6_dir = L6_DIR if args.cmd is None else args.l6_dir
+    out_dir = DEFAULT_RESCORE_OUT_DIR if args.cmd is None else args.out_dir
+    ext_ver = fe.EXTRACTOR_VERSION_V2 if args.cmd is None else args.extractor_version
+    l6_res = rescore_l6_messages(l6_dir=l6_dir, out_dir=out_dir, extractor_version=ext_ver)
+    print(
+        json.dumps(
+            {
+                "extractor_version": l6_res["extractor_version"],
+                "out_dir": l6_res["out_dir"],
+                "conditions": l6_res["conditions"],
+                "flagged_lines": {
+                    k: {"orig": v["orig_final_values"], "new": v["new_final_values"]}
+                    for k, v in l6_res["flagged_lines_396_492_657"].items()
+                },
+                "changed_items_count": l6_res["changed_items_count"],
+                "paired_analysis_candidate": l6_res["paired_analysis_candidate"],
+                "referential_integrity_passed": {
+                    k: v["passed"] for k, v in l6_res["referential_integrity"].items()
+                },
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
     return 0
 
 
