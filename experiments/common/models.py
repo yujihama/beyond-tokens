@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import inspect
 import os
 from pathlib import Path
@@ -11,6 +12,67 @@ from typing import Any
 
 QWEN_05B_REVISION = "7ae557604adf67be50417f59c2c2f167def9a775"
 QWEN_15B_REVISION = "989aa7980e4cf806f80c7fef2b1adb7bc71aa306"
+
+PINNED_MODEL_ARTIFACT_SHA256: dict[str, str] = {
+    "QWEN_05B": "3d86dc11b16c6602840481e5958a2872c71356644a0cd392b2ff8a9e5c571364",
+    "QWEN_15B": "4f8652adc59a00e0ff7ed439b7059a87d0f91eaa69695aa812dd3721dbf57c2c",
+}
+_ARTIFACT_EXACT_NAMES = frozenset(
+    {
+        "config.json",
+        "generation_config.json",
+        "tokenizer.json",
+        "tokenizer_config.json",
+        "vocab.json",
+        "merges.txt",
+        "special_tokens_map.json",
+        "added_tokens.json",
+        "model.safetensors.index.json",
+        "pytorch_model.bin.index.json",
+    }
+)
+_ARTIFACT_SHA_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], str] = {}
+_ARTIFACT_CACHE_THRESHOLD_BYTES = 64 * 1024 * 1024
+
+
+def compute_model_artifact_sha256(model_dir: str | Path) -> str:
+    """Compute a deterministic SHA-256 fingerprint over local config, tokenizer, and weight files."""
+    mdir = Path(model_dir)
+    if not mdir.is_dir():
+        raise FileNotFoundError(f"Model directory not found: {mdir}")
+    files = sorted(
+        (
+            f
+            for f in mdir.iterdir()
+            if f.is_file()
+            and (
+                f.name in _ARTIFACT_EXACT_NAMES
+                or f.suffix == ".safetensors"
+                or (f.name.startswith("pytorch_model") and f.suffix == ".bin")
+            )
+        ),
+        key=lambda x: x.name,
+    )
+    if not files:
+        raise FileNotFoundError(f"No model config/tokenizer/weight files found in: {mdir}")
+    file_stats = [(f, f.stat()) for f in files]
+    total_bytes = sum(st.st_size for _, st in file_stats)
+    cache_key = (
+        str(mdir.resolve()),
+        tuple((f.name, int(st.st_size), int(st.st_mtime_ns)) for f, st in file_stats),
+    )
+    if total_bytes > _ARTIFACT_CACHE_THRESHOLD_BYTES and cache_key in _ARTIFACT_SHA_CACHE:
+        return _ARTIFACT_SHA_CACHE[cache_key]
+    h = hashlib.sha256()
+    for f, st in file_stats:
+        h.update(f"{f.name}\0{st.st_size}\0".encode("utf-8"))
+        with f.open("rb") as fp:
+            while chunk := fp.read(4 * 1024 * 1024):
+                h.update(chunk)
+    digest = h.hexdigest()
+    if total_bytes > _ARTIFACT_CACHE_THRESHOLD_BYTES:
+        _ARTIFACT_SHA_CACHE[cache_key] = digest
+    return digest
 
 _QWEN_05B_REPO_DIR = "models--Qwen--Qwen2.5-0.5B-Instruct"
 _QWEN_15B_REPO_DIR = "models--Qwen--Qwen2.5-1.5B-Instruct"
@@ -225,11 +287,22 @@ def load_causal_lm(
         for p in model.parameters():
             p.requires_grad_(False)
     model.eval()
+    artifact_sha256 = compute_model_artifact_sha256(spec["path"])
+    expected_pinned = PINNED_MODEL_ARTIFACT_SHA256.get(spec["key"])
+    if expected_pinned is not None:
+        pinned_verified = artifact_sha256 == expected_pinned
+        effective_revision = spec["revision"] if pinned_verified else f"custom:{artifact_sha256}"
+    else:
+        pinned_verified = False
+        effective_revision = f"{spec['revision']}:{artifact_sha256[:16]}"
     meta = {
         "model_key": spec["key"],
         "model_name": spec["name"],
         "model_path": str(spec["path"]),
-        "model_revision": spec["revision"],
+        "model_revision": effective_revision,
+        "declared_model_revision": spec["revision"],
+        "model_artifact_sha256": artifact_sha256,
+        "pinned_revision_verified": pinned_verified,
         "model_type": config.model_type,
         "num_hidden_layers": int(config.num_hidden_layers),
         "hidden_size": int(config.hidden_size),

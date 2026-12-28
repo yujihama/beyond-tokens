@@ -113,6 +113,7 @@ def main() -> None:
                 model_meta["model_revision"],
                 four_layers,
                 _extract_fn,
+                model_artifact_sha256=model_meta.get("model_artifact_sha256", ""),
             )
             elapsed = 0.0 if cinfo["cache_status"] == "hit" else round(time.perf_counter() - t_s, 2)
             ext_times[split_name] = elapsed

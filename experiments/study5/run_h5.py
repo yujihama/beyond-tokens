@@ -67,11 +67,13 @@ def build_sender_cache_meta(
     tokenizer,
     model_revision: str,
     four_layers: Sequence[int],
+    model_artifact_sha256: str = "",
 ) -> dict[str, Any]:
     return {
         "world_ids": [str(r["world_id"]) for r in sender_rows],
         "prompts_sha256": compute_sender_prompts_sha256(sender_rows),
         "model_revision": str(model_revision),
+        "model_artifact_sha256": str(model_artifact_sha256),
         "four_layers": [int(x) for x in four_layers],
         "slot_token_id": resolve_slot_token_id(tokenizer),
         "trailing_slot_count": int(h5c.TRAILING_SLOT_COUNT),
@@ -86,12 +88,19 @@ def load_or_extract_sender_cache(
     model_revision: str,
     four_layers: Sequence[int],
     extract_fn,
+    model_artifact_sha256: str = "",
 ):
     """Load sender cache only if wrapped with metadata matching every identity field; otherwise re-extract."""
     import torch
 
     cache_path = Path(cache_path)
-    expected_meta = build_sender_cache_meta(sender_rows, tokenizer, model_revision, four_layers)
+    expected_meta = build_sender_cache_meta(
+        sender_rows,
+        tokenizer,
+        model_revision,
+        four_layers,
+        model_artifact_sha256=model_artifact_sha256,
+    )
     reason = "missing"
     if cache_path.is_file():
         loaded = torch.load(cache_path, map_location="cpu", weights_only=False)
@@ -1052,6 +1061,7 @@ def mode_eval(args):
                 model_meta["model_revision"],
                 four_layers,
                 _extract_fn,
+                model_artifact_sha256=model_meta.get("model_artifact_sha256", ""),
             )
             print(f"[h5_eval] {sname} {tuple(ft.shape)} ({cinfo['cache_status']})", flush=True)
             return ft

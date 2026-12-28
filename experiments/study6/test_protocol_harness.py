@@ -440,6 +440,33 @@ class ProtocolHarnessTests(unittest.TestCase):
         self.assertFalse(rep_d_seed["passed"])
         self.assertGreater(rep_d_seed["donor_error_count"], 0)
 
+        # (iv) Non-control2 turn-2 MUST reference turn-1 in sender_visible_messages; control2 stays allowed with [].
+        main_m2_empty_sv = [
+            _mk_msg("m_e_m1", "P1", 0, "main", 1, [], ["m_e_m1"]),
+            _mk_msg("m_e_m2", "P1", 0, "main", 2, [], ["m_e_m2"]),
+            _mk_msg("m_e_m3", "P1", 0, "main", 3, ["m_e_m2"], ["m_e_m1", "m_e_m3"]),
+        ]
+        rep_m2_empty = ph.check_trial_message_integrity(
+            [_mk_trial("m_e_m3", "P1", 0, "main")], main_m2_empty_sv, require_full_chain=True
+        )
+        self.assertFalse(rep_m2_empty["passed"])
+        self.assertGreater(rep_m2_empty["chain_error_count"], 0)
+        self.assertTrue(
+            any("turn2_missing_turn1_sender_visible" in e for e in rep_m2_empty["chain_errors_sample"]),
+            msg=str(rep_m2_empty),
+        )
+
+        # control2 with empty sender_visible_messages on turn-2 must still pass.
+        c2_ok_msgs = [
+            _mk_msg("c2_ok_m1", "P1", 0, "control2", 1, [], ["c2_ok_m1"]),
+            _mk_msg("c2_ok_m2", "P1", 0, "control2", 2, [], ["c2_ok_m2"]),
+            _mk_msg("c2_ok_m3", "P1", 0, "control2", 3, ["c2_ok_m2"], ["c2_ok_m1", "c2_ok_m3"]),
+        ]
+        rep_c2_ok = ph.check_trial_message_integrity(
+            [_mk_trial("c2_ok_m3", "P1", 0, "control2")], c2_ok_msgs, require_full_chain=True
+        )
+        self.assertTrue(rep_c2_ok["passed"], msg=str(rep_c2_ok))
+
     def test_l6_eval_128_mock_seed_alignment_integrity(self) -> None:
         from experiments.study6.run_l6 import L6_EVAL_SEED
 

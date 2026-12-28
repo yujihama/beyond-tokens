@@ -158,13 +158,31 @@ def main() -> None:
             return _extract_sender_features(model, tokenizer, rows, four_layers, batch_size=16)
 
         tr_feats, _ = load_or_extract_sender_cache(
-            cache_dir / "train_4l16.pt", sp["train"]["sender_A"], tokenizer, model_meta["model_revision"], four_layers, _extract_fn
+            cache_dir / "train_4l16.pt",
+            sp["train"]["sender_A"],
+            tokenizer,
+            model_meta["model_revision"],
+            four_layers,
+            _extract_fn,
+            model_artifact_sha256=model_meta.get("model_artifact_sha256", ""),
         )
         dv_feats, _ = load_or_extract_sender_cache(
-            cache_dir / "dev_basic_4l16.pt", sp["dev_basic"]["sender_A"], tokenizer, model_meta["model_revision"], four_layers, _extract_fn
+            cache_dir / "dev_basic_4l16.pt",
+            sp["dev_basic"]["sender_A"],
+            tokenizer,
+            model_meta["model_revision"],
+            four_layers,
+            _extract_fn,
+            model_artifact_sha256=model_meta.get("model_artifact_sha256", ""),
         )
         pt_feats, _ = load_or_extract_sender_cache(
-            cache_dir / "probe_train_4l16.pt", sp["probe_train"]["sender_A"], tokenizer, model_meta["model_revision"], four_layers, _extract_fn
+            cache_dir / "probe_train_4l16.pt",
+            sp["probe_train"]["sender_A"],
+            tokenizer,
+            model_meta["model_revision"],
+            four_layers,
+            _extract_fn,
+            model_artifact_sha256=model_meta.get("model_artifact_sha256", ""),
         )
         ev_feats = _extract_sender_features(model, tokenizer, ev_senders, four_layers, batch_size=16)
 

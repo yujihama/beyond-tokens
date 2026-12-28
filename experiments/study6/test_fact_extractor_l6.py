@@ -481,16 +481,28 @@ class FactExtractorL6Tests(unittest.TestCase):
                     "--out-dir", str(td / "l6_out2"),
                 ])
 
-            # Valid aligned fixture passes; tampered summary/checkpoint rejected.
+            # Valid aligned fixture passes; tampered summary/scores/checkpoint rejected.
             good_dir = td / "good_h6"
             (good_dir / "checkpoints").mkdir(parents=True)
             good_summary = {
                 "run_id": "h6_qwen15b_v1_aligned",
                 "query_role_mode": "aligned",
+                "eval_parents_count": 2,
+                "arm_means": {"main": 0.5, "control1": 0.5},
                 "referential_integrity": {"passed": True},
             }
+            good_scores = {
+                "eval_parent_ids": ["P1", "P2"],
+                "eval_strata": ["s00", "s01"],
+                "latent_main": {"P1": 1.0, "P2": 0.0},
+                "one_latent_ow48": {"P1": 0.0, "P2": 1.0},
+            }
             (good_dir / "h6_summary.json").write_text(json.dumps(good_summary), encoding="utf-8")
-            (good_dir / "h6_parent_scores.json").write_text("{}", encoding="utf-8")
+            (good_dir / "h6_parent_scores.json").write_text(json.dumps(good_scores), encoding="utf-8")
+            (good_dir / "H6.csv").write_text(
+                "parent_id,stratum,main,control1\nP1,s00,1.0,0.0\nP2,s01,0.0,1.0\n",
+                encoding="utf-8-sig",
+            )
             ckpt = good_dir / "checkpoints" / "main_seed0.pt"
             torch.save({"run_id": "h6_qwen15b_v1_aligned", "query_role_mode": "aligned"}, ckpt)
             run_l6.verify_h6_source_for_l6(good_dir, ckpt_path=ckpt)
@@ -521,6 +533,183 @@ class FactExtractorL6Tests(unittest.TestCase):
                 root / "results" / "H6_aligned",
                 ckpt_path=root / "results" / "H6_aligned" / "checkpoints" / "main_seed0.pt",
             )
+
+    def test_verify_h6_source_rejects_swapped_parent_scores(self) -> None:
+        import json
+        from pathlib import Path
+        import shutil
+        import tempfile
+
+        from experiments.study6 import run_l6
+
+        root = Path(__file__).resolve().parents[2]
+        al_dir = root / "results" / "H6_aligned"
+        old_dir = root / "results" / "H6"
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp) / "h6_copy"
+            td.mkdir()
+            for fname in ("h6_summary.json", "H6.csv", "h6_parent_scores.json"):
+                shutil.copy2(al_dir / fname, td / fname)
+            # Unmodified copy passes.
+            run_l6.verify_h6_source_for_l6(td)
+
+            # Replacing h6_parent_scores.json with legacy H6 file must fail.
+            shutil.copy2(old_dir / "h6_parent_scores.json", td / "h6_parent_scores.json")
+            with self.assertRaises(RuntimeError):
+                run_l6.verify_h6_source_for_l6(td)
+
+            # Replacing both h6_parent_scores.json and H6.csv with legacy H6 files must fail arm_means check.
+            shutil.copy2(old_dir / "H6.csv", td / "H6.csv")
+            with self.assertRaises(RuntimeError):
+                run_l6.verify_h6_source_for_l6(td)
+
+            # Restoring aligned CSV + mean-preserving per-parent perturbation must fail H6.csv cross-check.
+            shutil.copy2(al_dir / "H6.csv", td / "H6.csv")
+            sc = json.loads((al_dir / "h6_parent_scores.json").read_text(encoding="utf-8"))
+            p0, p1 = sc["eval_parent_ids"][0], sc["eval_parent_ids"][1]
+            sc["latent_main"][p0] = float(sc["latent_main"][p0]) + 0.05
+            sc["latent_main"][p1] = float(sc["latent_main"][p1]) - 0.05
+            (td / "h6_parent_scores.json").write_text(json.dumps(sc), encoding="utf-8")
+            with self.assertRaises(RuntimeError):
+                run_l6.verify_h6_source_for_l6(td)
+
+    def test_aligned_from_text_selects_explicit_rescored_csv(self) -> None:
+        import contextlib
+        import csv
+        import json
+        from pathlib import Path
+        import shutil
+        import tempfile
+        from unittest import mock
+
+        from experiments.study6 import data_h6_l6 as d6
+        from experiments.study6 import run_l6
+
+        root = Path(__file__).resolve().parents[2]
+        al_dir = root / "results" / "H6_aligned"
+        prereg_cfg = str(root / "results" / "H6" / "prereg_config.json")
+        prereg_md = str(root / "records" / "preregistration_H6_L6.md")
+        h6_scores = json.loads((al_dir / "h6_parent_scores.json").read_text(encoding="utf-8"))
+        pids = list(h6_scores["eval_parent_ids"])
+        strata = list(h6_scores["eval_strata"])
+
+        fake_parents = [
+            d6.ParentCase(
+                parent_id=pid,
+                split="eval_h6",
+                stratum=st,
+                s=0,
+                f=(0, 1, 2, 3),
+                g=(0, 1, 2, 3),
+                t=0,
+                donor_parent_id=pid,
+                donor_bridge=0,
+                donor_differs_bridge=False,
+                donor_differs_part=False,
+            )
+            for pid, st in zip(pids, strata)
+        ]
+
+        class _FakeBundle:
+            def __init__(self):
+                self.parents = fake_parents
+                self.questions = []
+                self.answer_keys = {}
+
+        def _write_l6_csv(path: Path, short_val: float, long_val: float) -> None:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            cols = [
+                "parent_id", "stratum", "latent", "short", "long",
+                "short_tokens", "long_tokens", "short_facts", "long_facts",
+                "one_latent", "one_long",
+            ]
+            with path.open("w", encoding="utf-8-sig", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=cols)
+                w.writeheader()
+                for pid, st in zip(pids, strata):
+                    w.writerow({
+                        "parent_id": pid,
+                        "stratum": st,
+                        "latent": 0.5,
+                        "short": short_val,
+                        "long": long_val,
+                        "short_tokens": 32.0,
+                        "long_tokens": 600.0,
+                        "short_facts": 0.0,
+                        "long_facts": 0.5 if long_val > 0.5 else 0.0,
+                        "one_latent": 0.5,
+                        "one_long": 0.5,
+                    })
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            text_dir = td / "X"
+            text_dir.mkdir()
+            (text_dir / "messages.jsonl").write_text(
+                "\n".join(
+                    json.dumps({"parent_id": pid, "condition": "long", "turn": 1, "received_text": "テスト"})
+                    for pid in pids
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            old_csv = text_dir / "v2_rescored" / "L6_rescored_v2.csv"
+            new_rescore_dir = text_dir / "rescore_v2_20261229T000000Z_abc123"
+            new_csv = new_rescore_dir / "L6_rescored_v2.csv"
+            _write_l6_csv(old_csv, short_val=0.0, long_val=0.0)
+            _write_l6_csv(new_csv, short_val=0.5, long_val=1.0)
+
+            h6_copy = td / "h6_aligned"
+            h6_copy.mkdir()
+            for fname in ("h6_summary.json", "H6.csv", "h6_parent_scores.json"):
+                shutil.copy2(al_dir / fname, h6_copy / fname)
+
+            fake_mixed = {
+                "mixed_reply_text": {"accuracy": 0.5, "mean_tokens": 100.0, "parent_scores": {pid: 0.5 for pid in pids}},
+                "mixed_reply_latent": {"accuracy": 0.5, "mean_tokens": 100.0, "parent_scores": {pid: 0.5 for pid in pids}},
+            }
+
+            class _DummyModel:
+                def eval(self):
+                    return self
+
+            @contextlib.contextmanager
+            def _noop_lock(*_a, **_kw):
+                yield
+
+            # Missing messages.jsonl in --reuse-text-dir raises FileNotFoundError before GPU lock.
+            with self.assertRaises(FileNotFoundError):
+                run_l6.resolve_rescored_csv_path(new_rescore_dir, new_csv)
+
+            for idx, arg_val in enumerate((str(new_rescore_dir), str(new_csv))):
+                out_dir = td / f"aligned_out_{idx}"
+                with (
+                    mock.patch.object(run_l6.d6, "load_bundle_from_dir", return_value=_FakeBundle()),
+                    mock.patch.object(run_l6, "gpu_lock", _noop_lock),
+                    mock.patch.object(run_l6.torch.cuda, "reset_peak_memory_stats", lambda: None),
+                    mock.patch.object(run_l6.torch.cuda, "max_memory_allocated", lambda: 0),
+                    mock.patch.object(run_l6, "load_tokenizer", return_value=object()),
+                    mock.patch.object(run_l6, "load_causal_lm", return_value=(_DummyModel(), None, {"mock": True})),
+                    mock.patch.object(run_l6, "resolve_button_token_ids", return_value=(0, 1)),
+                    mock.patch.object(run_l6, "_run_mixed_media_with_aligned_role", return_value=fake_mixed),
+                ):
+                    rc = run_l6.main([
+                        "aligned-from-text",
+                        "--prereg-config", prereg_cfg,
+                        "--prereg-md", prereg_md,
+                        "--h6-dir", str(h6_copy),
+                        "--reuse-text-dir", str(text_dir),
+                        "--rescored-csv", arg_val,
+                        "--out-dir", str(out_dir),
+                    ])
+                self.assertEqual(rc, 0)
+                with (out_dir / "L6_aligned.csv").open(encoding="utf-8-sig", newline="") as f:
+                    rows = list(csv.DictReader(f))
+                self.assertEqual(len(rows), len(pids))
+                self.assertTrue(all(float(r["short"]) == 0.5 and float(r["long"]) == 1.0 for r in rows))
+                summary = json.loads((out_dir / "l6_aligned_summary.json").read_text(encoding="utf-8"))
+                self.assertEqual(Path(summary["reused_text_source"]).resolve(), new_csv.resolve())
+                self.assertEqual(Path(summary["reused_messages_dir"]).resolve(), text_dir.resolve())
 
 
 if __name__ == "__main__":

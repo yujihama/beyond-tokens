@@ -67,14 +67,19 @@ def verify_h6_source_for_l6(
     expected_prereg_config_sha256: str | None = None,
     expected_prereg_md_sha256: str | None = None,
 ) -> dict[str, Any]:
-    """Verify H6 summary and optional checkpoint metadata BEFORE loading models/data."""
+    """Verify H6 summary, parent scores vs H6.csv, and optional checkpoint metadata BEFORE loading models/data."""
+    import csv as _csv
+
     h6_path = Path(h6_dir)
     summary_path = h6_path / "h6_summary.json"
     scores_path = h6_path / "h6_parent_scores.json"
+    csv_path = h6_path / "H6.csv"
     if not summary_path.is_file():
         raise RuntimeError(f"H6 集計JSONが存在しません: {summary_path}")
     if not scores_path.is_file():
         raise RuntimeError(f"H6 親事例スコアJSONが存在しません: {scores_path}")
+    if not csv_path.is_file():
+        raise RuntimeError(f"H6 CSVが存在しません: {csv_path}")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))
     if summary.get("run_id") != expected_run_id:
         raise RuntimeError(
@@ -92,9 +97,74 @@ def verify_h6_source_for_l6(
         raise RuntimeError(
             f"H6 prereg_md_sha256 不一致のため拒否します: got={summary.get('prereg_md_sha256')!r}, expected={expected_prereg_md_sha256!r}"
         )
+    if "h6_parent_scores_sha256" in summary and sha256_file(scores_path) != summary["h6_parent_scores_sha256"]:
+        raise RuntimeError(f"H6 h6_parent_scores_sha256 不一致のため拒否します: {scores_path}")
+    if "h6_csv_sha256" in summary and sha256_file(csv_path) != summary["h6_csv_sha256"]:
+        raise RuntimeError(f"H6 h6_csv_sha256 不一致のため拒否します: {csv_path}")
     ref_int = summary.get("referential_integrity")
     if not isinstance(ref_int, dict) or ref_int.get("passed") is not True:
         raise RuntimeError(f"H6 参照整合検査が通過していないため拒否します: {ref_int!r}")
+
+    scores = json.loads(scores_path.read_text(encoding="utf-8"))
+    with csv_path.open(encoding="utf-8-sig", newline="") as f:
+        csv_rows = list(_csv.DictReader(f))
+    eval_pids = list(scores.get("eval_parent_ids") or [])
+    eval_strata = list(scores.get("eval_strata") or [])
+    if not eval_pids or not eval_strata or len(eval_pids) != len(eval_strata):
+        raise RuntimeError("H6 親事例スコアJSONの eval_parent_ids / eval_strata が空または長さ不一致です。")
+    expected_n = int(summary.get("eval_parents_count", len(eval_pids)))
+    if len(eval_pids) != expected_n:
+        raise RuntimeError(f"H6 eval_parents_count 不一致: scores={len(eval_pids)}, summary={expected_n}")
+    csv_pids = [r["parent_id"] for r in csv_rows]
+    csv_strata = [r["stratum"] for r in csv_rows]
+    if csv_pids != eval_pids or csv_strata != eval_strata:
+        raise RuntimeError("H6.csv と h6_parent_scores.json の parent_id / stratum 並びが一致しません。")
+
+    csv_by_pid = {r["parent_id"]: r for r in csv_rows}
+    for score_key, csv_col in (
+        ("latent_main", "main"),
+        ("one_latent_ow48", "control1"),
+    ):
+        s_map = scores.get(score_key)
+        if not isinstance(s_map, dict) or set(s_map.keys()) != set(eval_pids):
+            raise RuntimeError(f"H6 h6_parent_scores.json の {score_key} が eval_parent_ids と一致しません。")
+        for pid in eval_pids:
+            if csv_col not in csv_by_pid[pid]:
+                raise RuntimeError(f"H6.csv に必須列 {csv_col} がありません。")
+            sv = float(s_map[pid])
+            cv = float(csv_by_pid[pid][csv_col])
+            if abs(sv - cv) > 1e-9:
+                raise RuntimeError(
+                    f"H6.csv と h6_parent_scores.json の親事例得点不一致: col={csv_col}, parent_id={pid}, scores={sv}, csv={cv}"
+                )
+
+    for score_key, csv_col in (
+        ("control2_precommitted", "control2"),
+        ("one_way_compute_matched", "one_way_compute_matched"),
+        ("reply_zero", "reply_zero"),
+        ("reply_replaced_recompute", "reply_replaced_recompute"),
+    ):
+        s_map = scores.get(score_key)
+        if not isinstance(s_map, dict) or not csv_rows or csv_col not in csv_rows[0]:
+            continue
+        for pid in eval_pids:
+            if pid not in s_map:
+                raise RuntimeError(f"H6 h6_parent_scores.json の {score_key} に {pid} がありません。")
+            if abs(float(s_map[pid]) - float(csv_by_pid[pid][csv_col])) > 1e-9:
+                raise RuntimeError(
+                    f"H6.csv と h6_parent_scores.json の親事例得点不一致: col={csv_col}, parent_id={pid}"
+                )
+
+    arm_means = summary.get("arm_means")
+    if isinstance(arm_means, dict):
+        for score_key, mean_key in (("latent_main", "main"), ("one_latent_ow48", "control1")):
+            if mean_key in arm_means:
+                calc_mean = sum(float(scores[score_key][pid]) for pid in eval_pids) / len(eval_pids)
+                if abs(calc_mean - float(arm_means[mean_key])) > 1e-6:
+                    raise RuntimeError(
+                        f"H6 h6_summary.json の arm_means[{mean_key}] と h6_parent_scores.json[{score_key}] が不一致です: "
+                        f"scores_mean={calc_mean:.6f}, summary={arm_means[mean_key]}"
+                    )
 
     if ckpt_path is not None and Path(ckpt_path).is_file():
         ck = torch.load(Path(ckpt_path), map_location="cpu", weights_only=True)
@@ -109,6 +179,29 @@ def verify_h6_source_for_l6(
                 f"H6 ckpt query_role_mode 不一致のため拒否します: got={ck['query_role_mode']!r}, expected={expected_query_role_mode!r}"
             )
     return summary
+
+
+def resolve_rescored_csv_path(text_dir: Path, rescored_csv_arg: str | Path | None = None) -> Path:
+    """Resolve raw text messages.jsonl directory and explicit or default rescored CSV path."""
+    tdir = Path(text_dir)
+    if not (tdir / "messages.jsonl").is_file():
+        raise FileNotFoundError(
+            f"--reuse-text-dir には messages.jsonl を含むディレクトリを指定してください: {tdir} "
+            "（再採点CSVは --rescored-csv で別途指定できます）"
+        )
+    if rescored_csv_arg is not None:
+        p = Path(rescored_csv_arg)
+        if p.is_dir():
+            p = p / "L6_rescored_v2.csv"
+        if not p.is_file():
+            raise FileNotFoundError(f"--rescored-csv で指定されたCSVが存在しません: {p}")
+        return p
+    p = tdir / "v2_rescored" / "L6_rescored_v2.csv"
+    if not p.is_file():
+        raise FileNotFoundError(
+            f"既定の再採点CSVが存在しません: {p}（rescore_wave2_cpu.py の新規出力は --rescored-csv で指定してください）"
+        )
+    return p
 
 
 def _eos_ids_set(model: nn.Module, tokenizer: Any) -> set[int]:
@@ -1267,8 +1360,8 @@ def cmd_aligned_from_text(args: argparse.Namespace) -> int:
         if q.kind in ("subset", "complement"):
             q_by_p.setdefault(q.parent_id, []).append(q)
 
-    # Load v2-rescored text columns from results/L6/v2_rescored/L6_rescored_v2.csv.
-    rescored_csv = text_dir / "v2_rescored" / "L6_rescored_v2.csv"
+    # Resolve messages.jsonl directory and explicit or default v2-rescored CSV BEFORE GPU/model load.
+    rescored_csv = resolve_rescored_csv_path(text_dir, getattr(args, "rescored_csv", None))
     with rescored_csv.open(encoding="utf-8-sig", newline="") as f:
         text_rows = {r["parent_id"]: r for r in _csv.DictReader(f)}
     if set(text_rows) != set(eval_pids):
@@ -1340,6 +1433,7 @@ def cmd_aligned_from_text(args: argparse.Namespace) -> int:
         "run_id": f"{cfg_data['run_id_l6']}_aligned",
         "query_role_mode": "aligned",
         "extractor_version": fe.EXTRACTOR_VERSION_V2,
+        "reused_messages_dir": str(text_dir),
         "reused_text_source": str(rescored_csv),
         "h6_aligned_source": str(h6_dir),
         "prereg_config_sha256": prereg_json_sha,
@@ -1379,6 +1473,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     p_al.add_argument("--prereg-md", default=str(ROOT / "records" / "preregistration_H6_L6.md"))
     p_al.add_argument("--h6-dir", default=str(ROOT / "results" / "H6_aligned"))
     p_al.add_argument("--reuse-text-dir", default=str(ROOT / "results" / "L6"))
+    p_al.add_argument("--rescored-csv", default=None, help="Path to rescored L6 CSV file or rescore output directory.")
     p_al.add_argument("--out-dir", default=str(ROOT / "results" / "L6_aligned"))
     p_al.add_argument("--batch-size", type=int, default=8)
 

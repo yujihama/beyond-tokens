@@ -591,11 +591,25 @@ def check_trial_message_integrity(
             has_t1 = any(
                 rid in msg_by_id and msg_by_id[rid].get("turn") == 1 for rid in r_vis
             )
-            has_t2 = any(
-                sid in msg_by_id and msg_by_id[sid].get("turn") == 2 for sid in s_vis
-            )
+            t2_refs = [
+                msg_by_id[sid] for sid in s_vis
+                if sid in msg_by_id and msg_by_id[sid].get("turn") == 2
+            ]
+            has_t2 = len(t2_refs) > 0
             if not (has_t1 and has_t2):
                 chain_errors.append(f"{mid}:turn3_missing_chain(has_t1={has_t1},has_t2={has_t2})")
+            else:
+                for m2 in t2_refs:
+                    m2_sv = [str(x) for x in (m2.get("sender_visible_messages") or [])]
+                    if msg.get("condition") == "control2":
+                        if m2_sv:
+                            chain_errors.append(f"{mid}:control2_turn2_has_sender_visible_via_t3({m2_sv})")
+                    else:
+                        m2_has_t1 = any(
+                            x in msg_by_id and msg_by_id[x].get("turn") == 1 for x in m2_sv
+                        )
+                        if not m2_has_t1:
+                            chain_errors.append(f"{mid}:turn2_missing_turn1_sender_visible_via_t3({m2.get('message_id')})")
 
         t_intv = str(t.get("intervention") or "")
         if "replaced" in t_intv:
@@ -626,8 +640,19 @@ def check_trial_message_integrity(
             cur_scope = (cur_parent, cur_seed, cur_cond, cur_ex)
 
             s_vis_list = list(msg.get("sender_visible_messages") or [])
-            if cur_cond == "control2" and cur_turn == 2 and s_vis_list:
-                chain_errors.append(f"{mid}:control2_turn2_has_sender_visible({s_vis_list})")
+            if cur_turn == 1 and s_vis_list:
+                chain_errors.append(f"{mid}:turn1_has_sender_visible({s_vis_list})")
+            if cur_turn == 2:
+                if cur_cond == "control2":
+                    if s_vis_list:
+                        chain_errors.append(f"{mid}:control2_turn2_has_sender_visible({s_vis_list})")
+                else:
+                    has_t1_s = any(
+                        str(sr) in msg_by_id and msg_by_id[str(sr)].get("turn") == 1
+                        for sr in s_vis_list
+                    )
+                    if not has_t1_s:
+                        chain_errors.append(f"{mid}:turn2_missing_turn1_sender_visible")
 
             for sref in s_vis_list:
                 sr = str(sref)

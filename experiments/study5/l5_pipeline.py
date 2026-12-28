@@ -123,7 +123,7 @@ def _is_uncertain_or_negated_count_clause(clause: str) -> bool:
     return False
 
 
-def _extract_shared_bridge_id_list_count(clause: str) -> int | None:
+def _extract_shared_bridge_id_list_count(clause: str, *, scope_parentheses: bool = True) -> int | None:
     """Count distinct bridge IDs listed explicitly as shared bridges in a single affirmative clause."""
     if _is_uncertain_or_negated_count_clause(clause):
         return None
@@ -135,6 +135,16 @@ def _extract_shared_bridge_id_list_count(clause: str) -> int | None:
     tail = clause[am.end():].lstrip()
     if not re.match(r"^(?:は|が|:|：)", tail):
         return None
+    if scope_parentheses:
+        pm = re.match(
+            r"^(?:は|が|:|：)\s*(?:「?(?:零|一|二|[0-2０-２])本?」?\s*)?[（(]([^）)]*)[）)]",
+            tail,
+        )
+        if pm is not None:
+            bids = _BRIDGE_ID_RE.findall(pm.group(1))
+            if not bids:
+                return None
+            return len(set(bids))
     bids = _BRIDGE_ID_RE.findall(tail)
     if not bids:
         return None
@@ -308,7 +318,7 @@ def _collect_area_statement_hits(
                 code = {"零本": 0, "なし": 0, "一本": 1, "二本": 2}[m.group(1)]
                 area_hits.append((code, f"定型記述で確定:{m.group(0)}"))
                 continue
-            id_cnt = _extract_shared_bridge_id_list_count(clause)
+            id_cnt = _extract_shared_bridge_id_list_count(clause, scope_parentheses=False)
             if id_cnt is not None:
                 area_hits.append((id_cnt, f"共有橋ID列挙で確定:{clause}"))
                 continue

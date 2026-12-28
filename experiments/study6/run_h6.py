@@ -2140,6 +2140,8 @@ def cmd_train_eval(args: argparse.Namespace) -> int:
         "prereg_config_sha256": prereg_json_sha,
         "prereg_md_path": str(prereg_md_path),
         "prereg_md_sha256": prereg_md_sha,
+        "h6_csv_sha256": sha256_file(out_dir / "H6.csv"),
+        "h6_parent_scores_sha256": sha256_file(out_dir / "h6_parent_scores.json"),
         "model_meta": meta,
         "env": get_env_metadata(),
         "config": cfg_data,

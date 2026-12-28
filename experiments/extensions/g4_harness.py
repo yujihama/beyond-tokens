@@ -674,15 +674,14 @@ def freeze_predictions(
     return manifest
 
 
-def score_locked_predictions(
+def load_and_verify_locked_predictions(
     pred_path: Path,
     lock_path: Path,
     ground_truth_by_env: dict[str, dict[str, dict[str, Any]]],
-    draws: int = BOOTSTRAP_DRAWS,
-    seed: int = SEED,
+    *,
     expected_spec_version: str | None = None,
 ) -> dict[str, Any]:
-    """Verify prediction lock integrity and intervention identity, then score against held-out ground truth."""
+    """Verify prediction lock integrity, spec version, uniqueness, and intervention identity."""
     if not lock_path.is_file() or not pred_path.is_file():
         raise FileNotFoundError("Prediction lock manifest and frozen predictions must exist before scoring.")
     manifest = json.loads(lock_path.read_text(encoding="utf-8"))
@@ -749,6 +748,7 @@ def score_locked_predictions(
 
     # Verify identical scoring key sets across all conditions AND exact one_intervention identity.
     by_cond_env: dict[str, dict[str, list[tuple[str, str, list[float]]]]] = {}
+    preds_by_key: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
     keys_per_cond: dict[str, set[tuple[str, str]]] = {}
     seen_cond_keys: set[tuple[str, str, str]] = set()
     for row in rows:
@@ -777,6 +777,7 @@ def score_locked_predictions(
         pred_cls = row["predicted_direction"]
         probs = row["probabilities_up_flat_down"]
         by_cond_env.setdefault(cond, {}).setdefault(eid, []).append((true_cls, pred_cls, probs))
+        preds_by_key.setdefault((eid, iid), {})[cond] = row
         keys_per_cond.setdefault(cond, set()).add((eid, iid))
 
     conditions = sorted(by_cond_env)
@@ -797,6 +798,41 @@ def score_locked_predictions(
             raise ValueError(
                 f"eval_interventions_sha256 mismatch: lock={manifest['eval_interventions_sha256']} vs gt={gt_iv_sha}"
             )
+    return {
+        "manifest": manifest,
+        "rows": rows,
+        "by_cond_env": by_cond_env,
+        "preds_by_key": preds_by_key,
+        "conditions": conditions,
+        "ref_keys": ref_keys,
+        "actual_sha": actual_sha,
+        "gt_spec": gt_spec,
+        "scored_at": scored_at,
+        "frozen_at": frozen_at,
+    }
+
+
+def score_locked_predictions(
+    pred_path: Path,
+    lock_path: Path,
+    ground_truth_by_env: dict[str, dict[str, dict[str, Any]]],
+    draws: int = BOOTSTRAP_DRAWS,
+    seed: int = SEED,
+    expected_spec_version: str | None = None,
+) -> dict[str, Any]:
+    """Verify prediction lock integrity and intervention identity, then score against held-out ground truth."""
+    verified = load_and_verify_locked_predictions(
+        pred_path,
+        lock_path,
+        ground_truth_by_env,
+        expected_spec_version=expected_spec_version,
+    )
+    by_cond_env = verified["by_cond_env"]
+    conditions = verified["conditions"]
+    ref_keys = verified["ref_keys"]
+    actual_sha = verified["actual_sha"]
+    scored_at = verified["scored_at"]
+    frozen_at = verified["frozen_at"]
 
     metrics: dict[str, Any] = {}
     env_ids = sorted(ground_truth_by_env)

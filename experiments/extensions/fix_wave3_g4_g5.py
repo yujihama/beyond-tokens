@@ -47,6 +47,7 @@ from experiments.extensions.g4_harness import (
     _utc_now_iso,
     build_g4_v3_feature,
     freeze_predictions,
+    load_and_verify_locked_predictions,
     score_locked_predictions,
     split_token_ids_for_position,
 )
@@ -676,13 +677,45 @@ def partition_disjoint_environment_worlds(
 
 def _replay_g4_v3_eval_topology() -> dict[str, Any]:
     """Deterministically replay the G4 v3 RNG split on CPU to map every intervention to its worlds/questions."""
-    ev_a, ev_b, ev_k = (
-        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "sender_A.jsonl"),
-        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "receiver_B.jsonl"),
-        _read_jsonl(EXP_DATA_DIR / "exp_eval" / "answer_key.jsonl"),
-    )
-    ev_wids, _, ev_k_w, ev_q_w, ev_ans = _index_split(ev_a, ev_b, ev_k)
-    ev_qs = _flat_q_list(ev_wids, ev_q_w, ev_ans)
+    exp_eval_dir = EXP_DATA_DIR / "exp_eval"
+    if (exp_eval_dir / "sender_A.jsonl").is_file():
+        ev_a, ev_b, ev_k = (
+            _read_jsonl(exp_eval_dir / "sender_A.jsonl"),
+            _read_jsonl(exp_eval_dir / "receiver_B.jsonl"),
+            _read_jsonl(exp_eval_dir / "answer_key.jsonl"),
+        )
+        ev_wids, _, ev_k_w, ev_q_w, ev_ans = _index_split(ev_a, ev_b, ev_k)
+        ev_qs = _flat_q_list(ev_wids, ev_q_w, ev_ans)
+    else:
+        g2_trials = _read_jsonl(G2_OUT / "g2_trials.jsonl")
+        areas = ("北", "中央", "南")
+        questions = (
+            "橋1つの閉鎖で2経路を同時に止められるか",
+            "どの1橋が閉鎖しても少なくとも1経路は残るか",
+        )
+        ev_wids = []
+        ev_k_w = {}
+        ev_qs = []
+        seen_w: set[str] = set()
+        for i, r in enumerate(g2_trials):
+            wid = str(r["world_id"])
+            if wid not in seen_w:
+                seen_w.add(wid)
+                ev_wids.append(wid)
+                ev_k_w[wid] = {"world_id": wid, "bits": str(r["stratum"])}
+            j = i % 6
+            yb = int(r["yes_button"])
+            btns = ["はい", "いいえ"] if yb == 0 else ["いいえ", "はい"]
+            ev_qs.append(
+                {
+                    "wid": wid,
+                    "qid": str(r["question_id"]),
+                    "area": areas[j // 2],
+                    "question": questions[j % 2],
+                    "buttons": btns,
+                    "yes_btn": yb,
+                }
+            )
     by_bits: dict[str, list[int]] = {}
     for wi, w in enumerate(ev_wids):
         by_bits.setdefault(ev_k_w[w]["bits"], []).append(wi)
@@ -740,9 +773,26 @@ def _replay_g4_v3_eval_topology() -> dict[str, Any]:
     }
 
 
-def audit_g4_v3_cpu(write_outputs: bool = True) -> dict[str, Any]:
+def audit_g4_v3_cpu(
+    g4_dir: Path | None = None,
+    *,
+    write_outputs: bool = True,
+    allow_overwrite: bool = False,
+) -> dict[str, Any]:
     """CPU-only audits for G4 v3: (1) change_question polarity breakdown, (2) 32-env independence."""
-    v3_dir = G4_OUT / "v3_clean_features_and_position"
+    target_dir = Path(g4_dir) if g4_dir is not None else (G4_OUT / "v3_clean_features_and_position")
+    pol_out = target_dir / "change_question_polarity_audit.json"
+    ind_out = target_dir / "environment_independence_audit.json"
+    if write_outputs and not allow_overwrite and (pol_out.exists() or ind_out.exists()):
+        raise FileExistsError(f"Audit output already exists in {target_dir}; pass a fresh --out-dir.")
+
+    resolved_target = target_dir.resolve()
+    repo_root = Path(__file__).resolve().parents[2].resolve()
+    try:
+        source_g4_dir = resolved_target.relative_to(repo_root).as_posix()
+    except ValueError:
+        source_g4_dir = resolved_target.as_posix()
+
     topo = _replay_g4_v3_eval_topology()
     ev_wids = topo["ev_wids"]
     ev_qs = topo["ev_qs"]
@@ -750,12 +800,23 @@ def audit_g4_v3_cpu(write_outputs: bool = True) -> dict[str, Any]:
 
     g2_trials = _read_jsonl(G2_OUT / "g2_trials.jsonl")
     g2_by_wq = {(r["world_id"], r["question_id"]): r for r in g2_trials}
-    gt_v3 = _read_jsonl(v3_dir / "ground_truth_eval.jsonl")
-    gt_map = {(r["environment_id"], r["intervention_id"]): r for r in gt_v3}
-    preds_v3 = _read_jsonl(v3_dir / "predictions_locked.jsonl")
-    preds_by_key: dict[tuple[str, str], dict[str, dict[str, Any]]] = {}
-    for r in preds_v3:
-        preds_by_key.setdefault((r["environment_id"], r["one_intervention"]["intervention_id"]), {})[r["condition"]] = r
+    gt_v3 = _read_jsonl(target_dir / "ground_truth_eval.jsonl")
+    gt_map: dict[tuple[str, str], dict[str, Any]] = {}
+    gt_by_env: dict[str, dict[str, dict[str, Any]]] = {}
+    for r in gt_v3:
+        key = (r["environment_id"], r["intervention_id"])
+        if key in gt_map:
+            raise ValueError(f"Duplicate ground truth key in audit_g4_v3_cpu: {key}")
+        gt_map[key] = r
+        gt_by_env.setdefault(r["environment_id"], {})[r["intervention_id"]] = r
+
+    verified = load_and_verify_locked_predictions(
+        target_dir / "predictions_locked.jsonl",
+        target_dir / "prediction_lock.json",
+        gt_by_env,
+        expected_spec_version="g4_v3",
+    )
+    preds_by_key = verified["preds_by_key"]
 
     # ---- Audit 1: change_question polarity breakdown (162 eval items) ----
     cq_records: list[dict[str, Any]] = []
@@ -820,7 +881,7 @@ def audit_g4_v3_cpu(write_outputs: bool = True) -> dict[str, Any]:
     polarity_audit = {
         **META_BASE,
         "audit_type": "g4_v3_change_question_polarity_audit",
-        "source_g4_dir": "results/G4/exploratory/v3_clean_features_and_position",
+        "source_g4_dir": source_g4_dir,
         "source_g2_trials": "results/G2/exploratory/g2_trials.jsonl",
         "prereg_reference": "records/preregistration_G2_G5.md line 22 ('質問極性反転')",
         "total_eval_change_question": len(cq_records),
@@ -906,7 +967,7 @@ def audit_g4_v3_cpu(write_outputs: bool = True) -> dict[str, Any]:
     independence_audit = {
         **META_BASE,
         "audit_type": "g4_v3_environment_independence_audit",
-        "source_g4_dir": "results/G4/exploratory/v3_clean_features_and_position",
+        "source_g4_dir": source_g4_dir,
         "rng_seed": 20261227,
         "n_environments": 32,
         "base_worlds_count": len(base_worlds),
@@ -932,8 +993,8 @@ def audit_g4_v3_cpu(write_outputs: bool = True) -> dict[str, Any]:
     }
 
     if write_outputs:
-        write_json(v3_dir / "change_question_polarity_audit.json", polarity_audit)
-        write_json(v3_dir / "environment_independence_audit.json", independence_audit)
+        write_json(pol_out, polarity_audit)
+        write_json(ind_out, independence_audit)
     return {"polarity_audit": polarity_audit, "independence_audit": independence_audit}
 
 
@@ -947,7 +1008,7 @@ def main() -> None:
     parser.add_argument("--out-dir", type=Path, default=None)
     args = parser.parse_args()
     if args.mode == "audit_v3_cpu":
-        res = audit_g4_v3_cpu(write_outputs=True)
+        res = audit_g4_v3_cpu(args.out_dir, write_outputs=True)
         print(json.dumps({
             "pure_polarity_inversion_count": res["polarity_audit"]["summary_flags"]["pure_polarity_inversion_count"],
             "category_counts": res["polarity_audit"]["category_counts"],

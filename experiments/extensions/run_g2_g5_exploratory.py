@@ -187,9 +187,20 @@ def _extract_layer_h(model, tok, wids, a_by_w, layer_idx: int, batch_size: int =
     return H, [len(s) for s in encoded], max_diff
 
 
+def build_g5_bucket_q_items(wi_seq, qtexts, tgts, yes_btns) -> list[dict[str, Any]]:
+    """Build question bucket dicts with tgt and yes_btn populated prior to _pretensorize_q_buckets."""
+    if not (len(wi_seq) == len(qtexts) == len(tgts) == len(yes_btns)):
+        raise ValueError("Mismatched lengths in build_g5_bucket_q_items.")
+    return [
+        {"wi": int(wi), "text": str(qt), "tgt": int(tgts[i]), "yes_btn": int(yes_btns[i])}
+        for i, (wi, qt) in enumerate(zip(wi_seq, qtexts))
+    ]
+
+
 def _pretensorize_q_buckets(tok, q_items, emb_layer, model_dtype):
     import torch
 
+    dev = emb_layer.weight.device if hasattr(emb_layer, "weight") else torch.device("cuda")
     buckets: dict[int, dict[str, Any]] = {}
     for idx, q in enumerate(q_items):
         ids = tok.encode(q["text"], add_special_tokens=False)
@@ -203,15 +214,15 @@ def _pretensorize_q_buckets(tok, q_items, emb_layer, model_dtype):
 
     out = {}
     for L, b in sorted(buckets.items()):
-        inp = torch.tensor(b["ids"], dtype=torch.long, device="cuda")
+        inp = torch.tensor(b["ids"], dtype=torch.long, device=dev)
         with torch.no_grad():
             qe = emb_layer(inp).to(dtype=model_dtype).contiguous()
         out[L] = {
             "q_emb": qe,
             "idx": b["idx"],
-            "wi": torch.tensor(b["wi"], dtype=torch.long, device="cuda"),
-            "tgt": torch.tensor(b["tgt"], dtype=torch.float32, device="cuda"),
-            "yes_btn": torch.tensor(b["yes_btn"], dtype=torch.long, device="cuda"),
+            "wi": torch.tensor(b["wi"], dtype=torch.long, device=dev),
+            "tgt": torch.tensor(b["tgt"], dtype=torch.float32, device=dev),
+            "yes_btn": torch.tensor(b["yes_btn"], dtype=torch.long, device=dev),
         }
     return out
 
@@ -1914,13 +1925,9 @@ def run_all(out_root: Path | None = None) -> None:
             dlex_full_prompts.append("\n".join(lines) + f"\n\nシステム:{r['it_area']}\n質問:{r['question']}\n0:{r['buttons'][0]}\n1:{r['buttons'][1]}\n答え:")
         dlex_full_res = _eval_text_prompts(model_g3, tok_g3, dlex_full_prompts, dlex_tgt.tolist(), dlex_yb, w01_g3, bs=16)
 
-        dlex_q_items = [{"wi": int(wi), "text": qt} for wi, qt in zip(dlex_wi, dlex_qtexts)]
+        dlex_q_items = build_g5_bucket_q_items(dlex_wi, dlex_qtexts, dlex_tgt, dlex_yb)
         # Raw exploratory vector zero-shot transfer to IT wording
         dlex_bk = _pretensorize_q_buckets(tok_g3, dlex_q_items, emb_g3, model_dtype)
-        for L, b in dlex_bk.items():
-            # fill missing fields expected by _eval_msg_buckets
-            b["tgt"] = torch.tensor([float(dlex_tgt[i]) for i in b["idx"]], dtype=torch.float32, device="cuda")
-            b["yes_btn"] = torch.tensor([dlex_yb[i] for i in b["idx"]], dtype=torch.long, device="cuda")
         dlex_raw_res = _eval_msg_buckets(model_g3, msg_ev_raw, dlex_bk, len(d_lex_rows), w01_g3)
 
         # D_two_hop: 2-stage document -> source dependency (128 cases, zero retraining)
@@ -1960,10 +1967,8 @@ def run_all(out_root: Path | None = None) -> None:
             for r in q_comp_rows
         ]
         qc_full_res = _eval_text_prompts(model_g3, tok_g3, qc_full_prompts, qc_tgt.tolist(), qc_yb, w01_g3, bs=16)
-        qc_bk = _pretensorize_q_buckets(tok_g3, [{"wi": int(wi), "text": qt} for wi, qt in zip(qc_wi, qc_qtexts)], emb_g3, model_dtype)
-        for L, b in qc_bk.items():
-            b["tgt"] = torch.tensor([float(qc_tgt[i]) for i in b["idx"]], dtype=torch.float32, device="cuda")
-            b["yes_btn"] = torch.tensor([qc_yb[i] for i in b["idx"]], dtype=torch.long, device="cuda")
+        qc_q_items = build_g5_bucket_q_items(qc_wi, qc_qtexts, qc_tgt, qc_yb)
+        qc_bk = _pretensorize_q_buckets(tok_g3, qc_q_items, emb_g3, model_dtype)
         qc_raw_res = _eval_msg_buckets(model_g3, msg_ev_raw, qc_bk, len(q_comp_rows), w01_g3)
 
         and_idx = np.asarray([i for i, r in enumerate(q_comp_rows) if r["op"] == "AND"])

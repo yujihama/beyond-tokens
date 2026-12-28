@@ -258,6 +258,86 @@ class G4Tests(unittest.TestCase):
             with self.assertRaises(FileExistsError):
                 run_g2_g5_exploratory.run_all(out_root=troot)
 
+    def test_g5_bucket_q_items_and_pretensorize_cpu(self):
+        import torch
+
+        class _MockTok:
+            def encode(self, text, add_special_tokens=False):
+                return [1, 2, 3, 4] if "システム" in text else [1, 2, 3]
+
+        tok = _MockTok()
+        emb = torch.nn.Embedding(16, 8)
+        dlex_items = run_g2_g5_exploratory.build_g5_bucket_q_items([2], ["\nシステム:決済系\n答え:"], [1], [0])
+        qc_items = run_g2_g5_exploratory.build_g5_bucket_q_items([3], ["\n質問:複合\n答え:"], [0], [1])
+        bk_d = run_g2_g5_exploratory._pretensorize_q_buckets(tok, dlex_items, emb, torch.float32)
+        bk_q = run_g2_g5_exploratory._pretensorize_q_buckets(tok, qc_items, emb, torch.float32)
+        self.assertEqual(bk_d[4]["tgt"].tolist(), [1.0])
+        self.assertEqual(bk_d[4]["yes_btn"].tolist(), [0])
+        self.assertEqual(bk_d[4]["wi"].tolist(), [2])
+        self.assertEqual(bk_q[3]["tgt"].tolist(), [0.0])
+        self.assertEqual(bk_q[3]["yes_btn"].tolist(), [1])
+        self.assertEqual(bk_q[3]["wi"].tolist(), [3])
+
+    def test_audit_g4_v3_cpu_lock_duplicate_and_out_dir(self):
+        v3_dir = ROOT / "results/G4/exploratory/v3_clean_features_and_position"
+        if not (v3_dir / "prediction_lock.json").is_file():
+            self.skipTest("G4 v3 artifacts not present")
+        saved_audits = (
+            v3_dir / "change_question_polarity_audit.json",
+            v3_dir / "environment_independence_audit.json",
+        )
+        before_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in saved_audits if p.is_file()}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            # (a) Running audit_g4_v3_cpu with custom --out-dir writes only there and records dynamic source_g4_dir.
+            custom_dir = td / "custom_v3"
+            custom_dir.mkdir()
+            for fname in ("predictions_locked.jsonl", "prediction_lock.json", "ground_truth_eval.jsonl"):
+                shutil.copy2(v3_dir / fname, custom_dir / fname)
+            res = fix_wave3_g4_g5.audit_g4_v3_cpu(custom_dir, write_outputs=True)
+            self.assertEqual(res["polarity_audit"]["source_g4_dir"], custom_dir.resolve().as_posix())
+            self.assertEqual(res["independence_audit"]["source_g4_dir"], custom_dir.resolve().as_posix())
+            self.assertEqual(res["polarity_audit"]["summary_flags"]["pure_polarity_inversion_count"], 10)
+            self.assertEqual(res["polarity_audit"]["pure_polarity_inversion_metrics_by_condition"]["ai_c"]["correct"], 7)
+            self.assertTrue((custom_dir / "change_question_polarity_audit.json").is_file())
+            self.assertTrue((custom_dir / "environment_independence_audit.json").is_file())
+            # Repeat call without allow_overwrite must refuse.
+            with self.assertRaises(FileExistsError):
+                fix_wave3_g4_g5.audit_g4_v3_cpu(custom_dir, write_outputs=True)
+
+            # (b) Duplicate ai_c / ENV01_IV040 row (direction changed up->down) WITHOUT updating lock must raise ValueError.
+            dup_unlocked = td / "dup_unlocked"
+            dup_unlocked.mkdir()
+            for fname in ("predictions_locked.jsonl", "prediction_lock.json", "ground_truth_eval.jsonl"):
+                shutil.copy2(v3_dir / fname, dup_unlocked / fname)
+            raw_lines = (dup_unlocked / "predictions_locked.jsonl").read_text(encoding="utf-8").splitlines()
+            target_row = next(
+                json.loads(ln)
+                for ln in raw_lines
+                if json.loads(ln)["condition"] == "ai_c"
+                and json.loads(ln)["one_intervention"]["intervention_id"] == "ENV01_IV040"
+            )
+            tampered_row = dict(target_row, predicted_direction="down" if target_row["predicted_direction"] != "down" else "up")
+            raw_lines.append(json.dumps(tampered_row, ensure_ascii=False, separators=(",", ":")))
+            tampered_payload = "\n".join(raw_lines) + "\n"
+            (dup_unlocked / "predictions_locked.jsonl").write_text(tampered_payload, encoding="utf-8", newline="\n")
+            with self.assertRaises(ValueError):
+                fix_wave3_g4_g5.audit_g4_v3_cpu(dup_unlocked, write_outputs=True)
+            self.assertFalse((dup_unlocked / "change_question_polarity_audit.json").exists())
+
+            # (c) Even if lock sha256 & record_count are forged to match the duplicate, ValueError is still raised.
+            lock_obj = json.loads((dup_unlocked / "prediction_lock.json").read_text(encoding="utf-8"))
+            lock_obj["sha256"] = hashlib.sha256(tampered_payload.encode("utf-8")).hexdigest()
+            lock_obj["record_count"] = len(raw_lines)
+            (dup_unlocked / "prediction_lock.json").write_text(json.dumps(lock_obj, indent=2), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                fix_wave3_g4_g5.audit_g4_v3_cpu(dup_unlocked, write_outputs=True)
+            self.assertFalse((dup_unlocked / "change_question_polarity_audit.json").exists())
+
+        after_hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in saved_audits if p.is_file()}
+        self.assertEqual(before_hashes, after_hashes)
+
     def test_pure_polarity_helper_and_disjoint_env_partition(self):
         q_n_sim = {"area": "北", "question": "橋1つの閉鎖で2経路を同時に止められるか", "buttons": ["いいえ", "はい"]}
         q_n_sur_same_btn = {"area": "北", "question": "どの1橋が閉鎖しても少なくとも1経路は残るか", "buttons": ["いいえ", "はい"]}

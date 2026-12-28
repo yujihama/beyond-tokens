@@ -467,6 +467,7 @@ class Study5PipelineCpuTests(unittest.TestCase):
                     "world_ids",
                     "prompts_sha256",
                     "model_revision",
+                    "model_artifact_sha256",
                     "four_layers",
                     "slot_token_id",
                     "trailing_slot_count",
@@ -505,6 +506,116 @@ class Study5PipelineCpuTests(unittest.TestCase):
             _, info6 = rh5.load_or_extract_sender_cache(cpath, [row2, row1], tok, "rev_b", [5, 13, 20, 27], _extract)
             self.assertEqual(calls["n"], 5)
             self.assertEqual(info6["cache_status"], "reextracted:meta_mismatch")
+
+            # (g) Same model_revision string but different model_artifact_sha256 -> re-extract.
+            _, info7 = rh5.load_or_extract_sender_cache(
+                cpath,
+                [row2, row1],
+                tok,
+                "rev_b",
+                [5, 13, 20, 27],
+                _extract,
+                model_artifact_sha256="sha_model_1",
+            )
+            self.assertEqual(calls["n"], 6)
+            self.assertEqual(info7["cache_status"], "reextracted:meta_mismatch")
+            _, info8 = rh5.load_or_extract_sender_cache(
+                cpath,
+                [row2, row1],
+                tok,
+                "rev_b",
+                [5, 13, 20, 27],
+                _extract,
+                model_artifact_sha256="sha_model_2",
+            )
+            self.assertEqual(calls["n"], 7)
+            self.assertEqual(info8["cache_status"], "reextracted:meta_mismatch")
+
+    def test_env_override_distinct_qwen2_weights_invalidate_h5_cache(self):
+        import os
+        from unittest import mock
+
+        import torch
+        from transformers import Qwen2Config, Qwen2ForCausalLM
+
+        from experiments.common import models as m_common
+
+        class _DummyTok:
+            def encode(self, text, add_special_tokens=False):
+                if text == rh5.SLOT_MARKER_CHAR:
+                    return [130957]
+                return [1] if text in ("#", "|") else [1, 2]
+
+        ds = d5.generate_dataset(seed=11, config={
+            "train_per_pattern": 2,
+            "dev_basic_per_pattern": 2,
+            "probe_train_pairs": 12,
+            "dev_pairs": 12,
+            "eval_pairs": 12,
+        })
+        rows = ds["splits"]["train"]["sender_A"][:2]
+        tok = _DummyTok()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            td = Path(tmp)
+            dir1 = td / "qwen_m1"
+            dir2 = td / "qwen_m2"
+            cfg = Qwen2Config(
+                vocab_size=64,
+                hidden_size=16,
+                intermediate_size=32,
+                num_hidden_layers=2,
+                num_attention_heads=2,
+                num_key_value_heads=2,
+            )
+            torch.manual_seed(11)
+            m1 = Qwen2ForCausalLM(cfg)
+            m1.save_pretrained(dir1, safe_serialization=True)
+            torch.manual_seed(22)
+            m2 = Qwen2ForCausalLM(cfg)
+            m2.save_pretrained(dir2, safe_serialization=True)
+
+            with mock.patch.dict(os.environ, {"BEYOND_TOKENS_QWEN_15B_PATH": str(dir1)}):
+                loaded1, _, meta1 = m_common.load_causal_lm("QWEN_15B", device="cpu", dtype="float32")
+            with mock.patch.dict(os.environ, {"BEYOND_TOKENS_QWEN_15B_PATH": str(dir2)}):
+                loaded2, _, meta2 = m_common.load_causal_lm("QWEN_15B", device="cpu", dtype="float32")
+
+            self.assertFalse(meta1["pinned_revision_verified"])
+            self.assertFalse(meta2["pinned_revision_verified"])
+            self.assertNotEqual(meta1["model_artifact_sha256"], meta2["model_artifact_sha256"])
+            self.assertNotEqual(meta1["model_revision"], meta2["model_revision"])
+            self.assertNotEqual(meta1["model_revision"], m_common.QWEN_15B_REVISION)
+            self.assertNotEqual(meta2["model_revision"], m_common.QWEN_15B_REVISION)
+
+            cpath = td / "sender_cache.pt"
+            w1_val = loaded1.get_input_embeddings().weight[0, 0].detach().clone()
+            w2_val = loaded2.get_input_embeddings().weight[0, 0].detach().clone()
+            self.assertFalse(torch.equal(w1_val, w2_val))
+
+            def _make_ext(model_ref):
+                def _ext(cur_rows):
+                    val = model_ref.get_input_embeddings().weight[0, :4].detach().clone()
+                    return val.view(1, 1, 1, 4).expand(len(cur_rows), 4, 16, 4).contiguous()
+                return _ext
+
+            f1, info1 = rh5.load_or_extract_sender_cache(
+                cpath, rows, tok, meta1["model_revision"], [0, 1], _make_ext(loaded1),
+                model_artifact_sha256=meta1["model_artifact_sha256"],
+            )
+            self.assertEqual(info1["cache_status"], "reextracted:missing")
+            f2, info2 = rh5.load_or_extract_sender_cache(
+                cpath, rows, tok, meta2["model_revision"], [0, 1], _make_ext(loaded2),
+                model_artifact_sha256=meta2["model_artifact_sha256"],
+            )
+            self.assertEqual(info2["cache_status"], "reextracted:meta_mismatch")
+            self.assertFalse(torch.equal(f1, f2))
+            self.assertTrue(torch.equal(f2[0, 0, 0, 0], w2_val))
+            f2_hit, info2_hit = rh5.load_or_extract_sender_cache(
+                cpath, rows, tok, meta2["model_revision"], [0, 1], _make_ext(loaded2),
+                model_artifact_sha256=meta2["model_artifact_sha256"],
+            )
+            self.assertEqual(info2_hit["cache_status"], "hit")
+            self.assertTrue(torch.equal(f2, f2_hit))
 
     def test_l5_verify_prereg_matches_h5_newline_and_content_checks(self):
         orig_cfg_path = ROOT / "results" / "H5" / "prereg_config.json"
@@ -605,6 +716,29 @@ class Study5PipelineCpuTests(unittest.TestCase):
         consistent_line = "北区画の共通橋は1本（B00000001）です。"
         rev_ok = l5p.review_received_text_blind(consistent_line, extractor_version=l5p.L5_EXTRACTOR_V3)
         self.assertEqual(rev_ok["final_values"]["北"], 1)
+
+        # Bridge ID mentioned outside closed parentheses (e.g. non-shared bridge explanation) must NOT be counted as shared.
+        outside_paren_with_count = (
+            "北区画 経路1: B00000001 -> B00000002 -> B00000003\n"
+            "北区画 経路2: B00000001 -> B00000004 -> B00000005\n"
+            "北区画の共通橋は1本（B00000001）で、B00000002は片方だけにあります。"
+        )
+        rev_out1 = l5p.review_received_text_blind(
+            outside_paren_with_count, gold_roads=gold_roads, extractor_version=l5p.L5_EXTRACTOR_V3
+        )
+        self.assertEqual(rev_out1["final_values"]["北"], 1)
+        self.assertEqual(rev_out1["correct_after_freeze"], 1)
+
+        outside_paren_no_count = (
+            "北区画 経路1: B00000001 -> B00000002 -> B00000003\n"
+            "北区画 経路2: B00000001 -> B00000004 -> B00000005\n"
+            "北区画の共通橋は（B00000001）で、B00000002は片方だけにあります。"
+        )
+        rev_out2 = l5p.review_received_text_blind(
+            outside_paren_no_count, gold_roads=gold_roads, extractor_version=l5p.L5_EXTRACTOR_V3
+        )
+        self.assertEqual(rev_out2["final_values"]["北"], 1)
+        self.assertEqual(rev_out2["correct_after_freeze"], 1)
 
     def test_rescore_guards_and_unique_dir_naming(self):
         import hashlib
