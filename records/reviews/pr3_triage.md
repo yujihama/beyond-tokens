@@ -64,3 +64,12 @@
 |---|---|---|---|
 | `R3-A1`・`R3-F1` | `explicit` 同一本文18組の `h5_full` への誤適用防止と `area_contrast_scores` の部分集合対応 | 採択・完了 | `recheck.py` `compare_recheck` で `area_contrast_scores` を `("full", "explicit")` の非空部分集合に検証・限定し、`audit_area_blind_shortcut_and_pairs` で `unique_full_body_count=256` と `same_full_map_pair_count=0` を検証・返却して `area_scores` を `"explicit"` のみに限定。`tests/test_recheck.py` に部分集合・異常系テストを追加し通過（`tests` 62/62、`pilot` 16/16、`experiments` 68/68、両 `--verify` 通過）。両文書に `full` の同一地図・異区画感度は未測定である旨を明記。 |
 | `R3-F2` | `h6_*_other` 提示部品番号一致率表の `—` 6セル補完 | 採択・完了 | `receiver_controls_v1/summary_rows.jsonl` から全4文脈×2モデルの所属変化126問内訳を再計算し、[receiver_controls_pr3.md](../receiver_controls_pr3.md) に記入（1.5B: `01` `23/126 / 103/126`、`10` `63/126 / 63/126`、`11` `63/126 / 63/126`、4B: `01` `44/126 / 82/126`、`10` `62/126 / 64/126`、`11` `63/126 / 63/126`）。 |
+
+## オーナー追加レビュー（51acd73）への対応記録
+
+2026-12-29 に受領したオーナー追加レビュー（[`pullrequestreview-6539828273`](https://github.com/yujihama/beyond-tokens/pull/3#pullrequestreview-6539828273)、`PRR_kwDOWjsp3M8AAAABhc3cMQ`、対象 HEAD: `51acd73`）の全2項目への対応を記録します。GPU再測定、`results/model_screening/*` の変更、および公式判定の変更は行っていません。コードとテストの修正はコミット `17aa1af`（`17aa1af5383019f14a5faf36b60763b871496731`）に反映されました。
+
+| ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+|---|---|---|---|
+| `5081706219` | `[P2]` `compare_recheck`・`recheck.run()` における `"full"`・`"explicit"` 両条件の異区画対必須化 | 採択・完了 | `recheck.py` に `_area_contrast_pairs`・`_extract_area_contrast_scores` を追加。`area_contrast_scores=None` 時は保存済み `receiver_recheck_v1` との互換性を維持し、非 `None` 時と `recheck.run()` では `"full"` と `"explicit"` の両方に非空対があり平均 `>= min_area_contrast`（既定 `0.5`）であることを必須化（`area_contrast_pairs`・`area_contrast_mean`・`min_area_contrast` を記録し、`verify_saved_recheck` でモデル間の有無不整合を拒否）。`audit_area_blind_shortcut_and_pairs` に `full_only_area_blind_4b`（`full=202/256`、`explicit=246/256`［`16/18`］、無制限 `"4b"`、`full` 欠如／`[0.0]` で `None`）を追加し、`tests/test_recheck.py` で検証。 |
+| `5081706221` | `[P3]` `gpu_lock` 取得前の全候補モデル `model_artifact_sha256` 事前検証 | 採択・完了 | `controls.py` に `_preflight_model_artifacts`（`verify_files` と `compute_model_artifact_sha256 == EXPECTED_MODEL_ARTIFACT_SHA256[name]`）を追加し、`controls.run()` と `recheck.run()` で `gpu_lock` 取得・モデル推論開始前に呼び出し、推論直後かつ公開前に `_validate_model_header` を実行。追加・改変 `generation_config.json` の事前拒否テストと `4b` ヘッダー不一致時の未公開テストを `tests/test_receiver_controls.py`・`tests/test_recheck.py` に追加し通過（`tests` 64/64、`pilot` 16/16、`experiments` 68/68、両 `--verify` 通過）。 |
