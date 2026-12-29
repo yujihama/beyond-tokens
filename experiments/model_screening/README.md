@@ -60,6 +60,18 @@ python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B
 
 `--rows-out` を省略すると、`--out` と同じディレクトリに `<out_stem>_rows.jsonl` が作成されます。既存の `--out` および `--rows-out`（壊れたシンボリックリンクを含む）は `gpu_lock` の取得前に `FileExistsError` で拒否されます。全15分解アームと元4条件の全語彙ボタン確率質量・2ボタン内積と全語彙射影の不一致件数・`by_yes_button` 2×2内訳・`unique_prompts`・短い greedy 生成（明示的な `GenerationConfig`、`max_new_tokens=16`）が保存されます。
 
+## 対照実験と独立開発群の再確認を実行する
+
+PR #2 の保存記録を再集計する処理、⑤と⑥の36条件対照実験、および別シードの開発群で推論回数を2回にそろえて再確認する処理が追加されました。いずれも `gate_verdict_allowed=false` で保存され、`--out` には未使用パスを指定してください。
+
+```sh
+python -m experiments.model_screening.paired
+python -m experiments.model_screening.controls --check
+python -m experiments.model_screening.controls --verify ../../results/model_screening/receiver_controls_v1/summary.json
+python -m experiments.model_screening.recheck --check
+python -m experiments.model_screening.recheck --verify ../../results/model_screening/receiver_recheck_v1/summary.json
+```
+
 ## 再試験の候補を判断する
 
 以下はモデル選定用に新しく設けた基準です。[元のロードマップ](../../protocol/roadmap.json)の達成条件は変えません。⑤と⑥のそれぞれで、次のすべてを満たす候補を残します。
@@ -77,3 +89,5 @@ python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B
 ## 実測結果の要約
 
 2026-12-29 の開発群（[summary.json](../../results/model_screening/receiver_dev_v1/summary.json)）では、`Qwen3-8B` は 16 GiB VRAM の 85% 上限により推論前に拒否されました。`Qwen2.5-1.5B-Instruct` と `Qwen3-4B-Instruct-2507` を比較した結果、⑤・⑥ともに `candidate_for_retest` は `null` でした。`batch_size=4` と `1` の比較で少数の予測反転が確認され、`float32` 検証は `baseline` のみで実施されました（`4b` は BF16 のみ測定済みで、`float32` は未測定）。正答率・信頼区間・分解診断の詳細は [PR #2 実測・診断記録](../../records/model_screening_pr2.md) および [Round 1 レビュー対応記録](../../records/reviews/pr2_triage.md) を参照してください。
+
+同日に `batch_size=1` で追加実施された対照実験（[receiver_controls_v1](../../results/model_screening/receiver_controls_v1/summary.json)）および独立開発群の再確認（[receiver_recheck_v1](../../results/model_screening/receiver_recheck_v1/summary.json)）でも、⑤・⑥とも `passes_task_criteria=false` かつ `candidate_for_retest` は `null` でした。全指標と未判断範囲は [PR #3 実測記録](../../records/receiver_controls_pr3.md) を参照してください。
