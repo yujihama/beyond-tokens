@@ -60,6 +60,18 @@ python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B
 
 `--rows-out` を省略すると、`--out` と同じディレクトリに `<out_stem>_rows.jsonl` が作成されます。既存の `--out` および `--rows-out`（壊れたシンボリックリンクを含む）は `gpu_lock` の取得前に `FileExistsError` で拒否されます。全15分解アームと元4条件の全語彙ボタン確率質量・2ボタン内積と全語彙射影の不一致件数・`by_yes_button` 2×2内訳・`unique_prompts`・短い greedy 生成（明示的な `GenerationConfig`、`max_new_tokens=16`）が保存されます。
 
+## 対照実験と独立開発群の再確認を実行する
+
+PR #2 の保存記録を再集計する `paired`（`gate_verdict_allowed=false` を標準出力へ出力し、`--out` は持たない）、⑤と⑥の36条件対照実験 `controls`、および別シードの開発群で推論回数を2回にそろえて再確認する `recheck` が追加されました。`controls` と `recheck` は `gate_verdict_allowed=false` で結果を保存し、未使用の `--out` パスを要求します。リポジトリのルートで次を実行してください。
+
+```sh
+python -m experiments.model_screening.paired
+python -m experiments.model_screening.controls --check
+python -m experiments.model_screening.controls --verify results/model_screening/receiver_controls_v1/summary.json
+python -m experiments.model_screening.recheck --check
+python -m experiments.model_screening.recheck --verify results/model_screening/receiver_recheck_v1/summary.json
+```
+
 ## 再試験の候補を判断する
 
 以下はモデル選定用に新しく設けた基準です。[元のロードマップ](../../protocol/roadmap.json)の達成条件は変えません。⑤と⑥のそれぞれで、次のすべてを満たす候補を残します。
@@ -77,3 +89,5 @@ python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B
 ## 実測結果の要約
 
 2026-12-29 の開発群（[summary.json](../../results/model_screening/receiver_dev_v1/summary.json)）では、`Qwen3-8B` は 16 GiB VRAM の 85% 上限により推論前に拒否されました。`Qwen2.5-1.5B-Instruct` と `Qwen3-4B-Instruct-2507` を比較した結果、⑤・⑥ともに `candidate_for_retest` は `null` でした。`batch_size=4` と `1` の比較で少数の予測反転が確認され、`float32` 検証は `baseline` のみで実施されました（`4b` は BF16 のみ測定済みで、`float32` は未測定）。正答率・信頼区間・分解診断の詳細は [PR #2 実測・診断記録](../../records/model_screening_pr2.md) および [Round 1 レビュー対応記録](../../records/reviews/pr2_triage.md) を参照してください。
+
+同日に `batch_size=1` で対照実験（[receiver_controls_v1](../../results/model_screening/receiver_controls_v1/summary.json)）および独立開発群の再確認（[receiver_recheck_v1](../../results/model_screening/receiver_recheck_v1/summary.json)）が追加実施されました。`receiver_recheck_v1` では⑤・⑥・両モデルとも `passes_task_criteria=false` かつ `candidate_for_retest` は `null` でした。なお⑤の `none`（6種類全一致）と `h5_explicit_original`（98種類中、PR #2の `explicit` と90種類・244/256問、対照実験の `h5_explicit_01_original` と94種類・250/256問一致、入替配置 `h5_explicit_swapped` / `h5_explicit_01_swapped` を含めると両方とも98/98種類・256/256問既出）は未見文面での独立な再現性の証拠になりません。`h5_full` は入力文一致 `0/256` 問ですが、地図構造（`d5.unlabeled_incidence_signature`）ではPR #2と `2/256` 問が一致し（対照実験とは `0/256` 問）、`d5.coarse_labeled_signature` 一致 `12` 親事例を除いた `4B` `full` は `144/232`（`62.07%`）で `candidate_for_retest=null` は変わりません。⑥ `H6` では両モデルとも全3条件で2配置統合後の回答が `256/256` 問「はい」（「はい」正解 `128/128`、「いいえ」正解 `0/128`）でした。⑤の選定基準検査例（対象区画無視規則: `202/256` = `78.91%`、差 `+28.91`ポイント・`+25.39〜+32.42`ポイント、実モデルが同規則を使ったとは判断不能、`explicit` 同一本文18組で `4B` `16/18`・`1.5B` `11/18`・同規則 `0/18`、`full` の同一地図・異区画対は `0` 組で未測定）および `compare_recheck` の `area_contrast_scores` 要件を含む全指標は [PR #3 実測記録](../../records/receiver_controls_pr3.md)、外部レビューおよびオーナーレビュー対応は [PR #3 外部レビュー対応記録](../../records/reviews/pr3_triage.md) を参照してください。

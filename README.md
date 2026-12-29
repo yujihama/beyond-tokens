@@ -24,7 +24,7 @@
 
 - [内部状態の置換と通信の結果を読む](records/REPORT.md)
 - [⑤・⑥で受信モデルを比較した結果を読む](records/model_screening_pr2.md)
-- [選択肢と説明文の影響を検証する手順と再集計結果を読む](records/receiver_controls_pr3.md)
+- [選択肢・説明文・部品番号の対照実験と独立開発群の再確認結果を読む](records/receiver_controls_pr3.md)
 
 ## 計画を確認する
 
