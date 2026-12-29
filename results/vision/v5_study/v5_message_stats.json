@@ -9,6 +9,8 @@
       "mean_wire_bits": 1021.6875,
       "max_utf8_bytes": 162,
       "truncated_rate": 1.0,
+      "eos_stop_rate": 0.0,
+      "limit_stop_rate": 1.0,
       "mean_sender_forward_calls": 1.0
     },
     "free_ja_256": {
@@ -18,6 +20,8 @@
       "mean_wire_bits": 6469.8125,
       "max_utf8_bytes": 1152,
       "truncated_rate": 0.265625,
+      "eos_stop_rate": 0.734375,
+      "limit_stop_rate": 0.265625,
       "mean_sender_forward_calls": 1.0
     },
     "free_ja_2048": {
@@ -27,6 +31,8 @@
       "mean_wire_bits": 6921.5625,
       "max_utf8_bytes": 1787,
       "truncated_rate": 0.0,
+      "eos_stop_rate": 1.0,
+      "limit_stop_rate": 0.0,
       "mean_sender_forward_calls": 1.0
     },
     "free_ja_8192": {
@@ -36,6 +42,8 @@
       "mean_wire_bits": 6921.5625,
       "max_utf8_bytes": 1787,
       "truncated_rate": 0.0,
+      "eos_stop_rate": 1.0,
+      "limit_stop_rate": 0.0,
       "mean_sender_forward_calls": 1.0
     },
     "free_ja_bytes_520": {
@@ -45,6 +53,8 @@
       "mean_wire_bits": 4138.375,
       "max_utf8_bytes": 520,
       "truncated_rate": 0.9765625,
+      "eos_stop_rate": 0.0234375,
+      "limit_stop_rate": 0.9765625,
       "mean_sender_forward_calls": 1.0
     },
     "free_ja_bytes_2056": {
@@ -54,6 +64,8 @@
       "mean_wire_bits": 6921.5625,
       "max_utf8_bytes": 1787,
       "truncated_rate": 0.0,
+      "eos_stop_rate": 1.0,
+      "limit_stop_rate": 0.0,
       "mean_sender_forward_calls": 1.0
     },
     "structured_ja_32": {
@@ -63,6 +75,8 @@
       "mean_wire_bits": 989.0625,
       "max_utf8_bytes": 153,
       "truncated_rate": 1.0,
+      "eos_stop_rate": 0.0,
+      "limit_stop_rate": 1.0,
       "mean_sender_forward_calls": 1.0
     },
     "structured_ja_256": {
@@ -72,6 +86,8 @@
       "mean_wire_bits": 6854.0,
       "max_utf8_bytes": 936,
       "truncated_rate": 1.0,
+      "eos_stop_rate": 0.0,
+      "limit_stop_rate": 1.0,
       "mean_sender_forward_calls": 1.0
     },
     "structured_ja_2048": {
@@ -81,6 +97,8 @@
       "mean_wire_bits": 32272.625,
       "max_utf8_bytes": 6494,
       "truncated_rate": 0.0078125,
+      "eos_stop_rate": 0.9921875,
+      "limit_stop_rate": 0.0078125,
       "mean_sender_forward_calls": 1.0
     },
     "structured_ja_8192": {
@@ -90,6 +108,8 @@
       "mean_wire_bits": 33424.625,
       "max_utf8_bytes": 24594,
       "truncated_rate": 0.0078125,
+      "eos_stop_rate": 0.9921875,
+      "limit_stop_rate": 0.0078125,
       "mean_sender_forward_calls": 1.0
     },
     "structured_ja_bytes_520": {
@@ -99,6 +119,8 @@
       "mean_wire_bits": 4151.5,
       "max_utf8_bytes": 520,
       "truncated_rate": 1.0,
+      "eos_stop_rate": 0.0,
+      "limit_stop_rate": 1.0,
       "mean_sender_forward_calls": 1.0
     },
     "structured_ja_bytes_2056": {
@@ -108,6 +130,8 @@
       "mean_wire_bits": 16441.375,
       "max_utf8_bytes": 2056,
       "truncated_rate": 1.0,
+      "eos_stop_rate": 0.0,
+      "limit_stop_rate": 1.0,
       "mean_sender_forward_calls": 1.0
     },
     "free_ja_regen_32": {
@@ -116,7 +140,9 @@
       "mean_utf8_bytes": 108.765625,
       "mean_wire_bits": 870.125,
       "max_utf8_bytes": 144,
-      "truncated_rate": 0.8046875,
+      "truncated_rate": 0.7734375,
+      "eos_stop_rate": 0.2265625,
+      "limit_stop_rate": 0.7734375,
       "mean_sender_forward_calls": 2.0
     },
     "free_ja_regen_256": {
@@ -126,6 +152,8 @@
       "mean_wire_bits": 3482.5,
       "max_utf8_bytes": 783,
       "truncated_rate": 0.0078125,
+      "eos_stop_rate": 0.9921875,
+      "limit_stop_rate": 0.0078125,
       "mean_sender_forward_calls": 2.0
     }
   },
@@ -181,38 +209,38 @@
     },
     "structured_ja_256": {
       "reader": "automated_rule_reader_not_human",
-      "mean_extracted_claims": 0.0,
-      "mean_fact_recovery_rate": 0.0,
-      "claim_accuracy": 0.0,
-      "unparseable_rate": 1.0
+      "mean_extracted_claims": 2.953125,
+      "mean_fact_recovery_rate": 0.322265625,
+      "claim_accuracy": 0.4444444444444444,
+      "unparseable_rate": 0.1015625
     },
     "structured_ja_2048": {
       "reader": "automated_rule_reader_not_human",
-      "mean_extracted_claims": 0.375,
-      "mean_fact_recovery_rate": 0.02734375,
-      "claim_accuracy": 0.3958333333333333,
-      "unparseable_rate": 0.9140625
+      "mean_extracted_claims": 16.3984375,
+      "mean_fact_recovery_rate": 0.53125,
+      "claim_accuracy": 0.37208194378275367,
+      "unparseable_rate": 0.078125
     },
     "structured_ja_8192": {
       "reader": "automated_rule_reader_not_human",
-      "mean_extracted_claims": 0.375,
-      "mean_fact_recovery_rate": 0.02734375,
-      "claim_accuracy": 0.3958333333333333,
-      "unparseable_rate": 0.9140625
+      "mean_extracted_claims": 16.3984375,
+      "mean_fact_recovery_rate": 0.53125,
+      "claim_accuracy": 0.37208194378275367,
+      "unparseable_rate": 0.078125
     },
     "structured_ja_bytes_520": {
       "reader": "automated_rule_reader_not_human",
-      "mean_extracted_claims": 0.0,
-      "mean_fact_recovery_rate": 0.0,
-      "claim_accuracy": 0.0,
-      "unparseable_rate": 1.0
+      "mean_extracted_claims": 0.6171875,
+      "mean_fact_recovery_rate": 0.083984375,
+      "claim_accuracy": 0.5443037974683544,
+      "unparseable_rate": 0.5390625
     },
     "structured_ja_bytes_2056": {
       "reader": "automated_rule_reader_not_human",
-      "mean_extracted_claims": 0.0703125,
-      "mean_fact_recovery_rate": 0.01171875,
-      "claim_accuracy": 0.6666666666666666,
-      "unparseable_rate": 0.953125
+      "mean_extracted_claims": 9.4375,
+      "mean_fact_recovery_rate": 0.4765625,
+      "claim_accuracy": 0.3923841059602649,
+      "unparseable_rate": 0.0859375
     },
     "free_ja_regen_32": {
       "reader": "automated_rule_reader_not_human",

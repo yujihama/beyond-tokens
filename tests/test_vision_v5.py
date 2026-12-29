@@ -381,6 +381,298 @@ class VisionV5Tests(unittest.TestCase):
             hashlib.sha256((repo_root / "records" / "preregistration_V5.md").read_bytes()).hexdigest(),
         )
         self.assertLessEqual(summary["peak_reserved_bytes"], summary["limit_bytes"])
+        self.assertIn("strict_valid_bootstrap", summary)
+        for pk in ("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"):
+            self.assertEqual(
+                summary["strict_valid_bootstrap"]["differences"][pk],
+                summary["bootstrap"]["differences"][pk],
+            )
+        msg_path = repo_root / "results" / "vision" / "v5_study" / "v5_message_stats.json"
+        msg_raw = msg_path.read_bytes()
+        self.assertNotIn(b"\r", msg_raw)
+        msg_doc = json.loads(msg_raw.decode("utf-8"))
+        for info in msg_doc["message_stats"].values():
+            self.assertIn("eos_stop_rate", info)
+            self.assertIn("limit_stop_rate", info)
+        self.assertAlmostEqual(msg_doc["message_stats"]["free_ja_regen_32"]["eos_stop_rate"], 29 / 128)
+        self.assertAlmostEqual(msg_doc["message_stats"]["free_ja_regen_32"]["truncated_rate"], 99 / 128)
+
+    def test_extract_and_generate_defaults_and_v5_eval_guards(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as temp:
+            td = Path(temp)
+            o = _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right")
+            manifest = {
+                "protocol": "v5_manifest_v1",
+                "entries": [
+                    {"child_id": "tr0", "parent_id": "ptr", "split": "train", "stratum": "indoor", "image_filename": "tr0.png", "srgb_448_sha256": "a" * 64, "raw_file_sha256": "1" * 64, "wikimedia_pageid": 1, "oracles": o},
+                    {"child_id": "dv0", "parent_id": "pdv", "split": "dev", "stratum": "indoor", "image_filename": "dv0.png", "srgb_448_sha256": "b" * 64, "raw_file_sha256": "2" * 64, "wikimedia_pageid": 2, "oracles": o},
+                    {"child_id": "ev0", "parent_id": "pev", "split": "v5_eval", "stratum": "indoor", "image_filename": "ev0.png", "srgb_448_sha256": "c" * 64, "raw_file_sha256": "3" * 64, "wikimedia_pageid": 3, "oracles": o},
+                ],
+            }
+            m_path = td / "manifest.json"
+            m_sha = v5._write_json_lf(m_path, manifest)
+            prereg = td / "prereg.md"
+            prereg.write_text("# frozen\n", encoding="utf-8")
+            out_dir = td / "out"
+            out_dir.mkdir()
+            cache_dir = td / "cache"
+
+            def _make_args(**over):
+                base = dict(
+                    manifest=m_path, image_dir=td, out_dir=out_dir, cache_dir=cache_dir,
+                    model_key="4b", model_dir=None, splits=None, prereg_path=None,
+                )
+                base.update(over)
+                return SimpleNamespace(**base)
+
+            # Without --prereg-path, v5_eval must fail before acquiring gpu_lock.
+            with mock.patch.object(v5, "gpu_lock", side_effect=AssertionError("gpu_lock entered")):
+                with self.assertRaisesRegex(ValueError, "--prereg-path"):
+                    v5._run_extract_and_generate(_make_args(splits=["v5_eval"]))
+
+            # With --prereg-path but missing dev_selection.json, must fail before gpu_lock.
+            with mock.patch.object(v5, "gpu_lock", side_effect=AssertionError("gpu_lock entered")):
+                with self.assertRaises(FileNotFoundError):
+                    v5._run_extract_and_generate(_make_args(splits=["v5_eval"], prereg_path=prereg))
+
+            # Mismatched dev_selection.json model_key must fail before gpu_lock.
+            v5._write_json_lf(out_dir / "dev_selection.json", {"manifest_sha256": m_sha, "model_key": "2b"})
+            with mock.patch.object(v5, "gpu_lock", side_effect=AssertionError("gpu_lock entered")):
+                with self.assertRaisesRegex(ValueError, "model_key"):
+                    v5._run_extract_and_generate(_make_args(splits=["v5_eval"], prereg_path=prereg))
+
+            # Default splits (splits=None) must exclude v5_eval (no prereg required) and enter gpu_lock.
+            class StopBeforeModel(RuntimeError):
+                pass
+
+            with mock.patch.object(v5, "gpu_lock", side_effect=StopBeforeModel("reached_lock")):
+                with self.assertRaises(StopBeforeModel):
+                    v5._run_extract_and_generate(_make_args(splits=None, prereg_path=None))
+
+            # With valid dev_selection.json + prereg_path, v5_eval reaches gpu_lock.
+            v5._write_json_lf(out_dir / "dev_selection.json", {"manifest_sha256": m_sha, "model_key": "4b"})
+            with mock.patch.object(v5, "gpu_lock", side_effect=StopBeforeModel("reached_lock")):
+                with self.assertRaises(StopBeforeModel):
+                    v5._run_extract_and_generate(_make_args(splits=["v5_eval"], prereg_path=prereg))
+
+            # _validate_gen_row_meta accepts legacy rows lacking meta keys and rejects mismatches.
+            entry = manifest["entries"][2]
+            v5._validate_gen_row_meta({"child_id": "ev0"}, entry, "4b", "rev1")
+            with self.assertRaisesRegex(ValueError, "srgb_448_sha256"):
+                v5._validate_gen_row_meta({"child_id": "ev0", "srgb_448_sha256": "f" * 64}, entry, "4b", "rev1")
+            with self.assertRaisesRegex(ValueError, "model_key"):
+                v5._validate_gen_row_meta({"child_id": "ev0", "model_key": "2b"}, entry, "4b", "rev1")
+            with self.assertRaisesRegex(ValueError, "revision"):
+                v5._validate_gen_row_meta({"child_id": "ev0", "revision": "other"}, entry, "4b", "rev1")
+
+    @unittest.skipUnless(importlib.util.find_spec("torch") is not None, "PyTorch required")
+    def test_load_and_validate_signal_pt_metadata_checks(self):
+        import torch
+
+        layer_idx = [1, 2, 3, 4]
+        entry = {"child_id": "c0", "srgb_448_sha256": "a" * 64}
+        exp_meta = v5._expected_signal_meta(entry, "4b", "revA", layer_idx)
+        good_sigs = {k: torch.zeros(16, 8, dtype=torch.bfloat16) for k in v5._expected_signal_keys(layer_idx)}
+        with tempfile.TemporaryDirectory() as temp:
+            td = Path(temp)
+            pt_ok = td / "ok.pt"
+            torch.save({"_meta": exp_meta, **good_sigs}, pt_ok)
+            loaded = v5._load_and_validate_signal_pt(pt_ok, exp_meta, expected_d_dim=8)
+            self.assertNotIn("_meta", loaded)
+            self.assertEqual(set(loaded), set(good_sigs))
+
+            pt_nometa = td / "nometa.pt"
+            torch.save(good_sigs, pt_nometa)
+            with self.assertRaisesRegex(ValueError, "_meta"):
+                v5._load_and_validate_signal_pt(pt_nometa, exp_meta, expected_d_dim=8)
+
+            pt_badmeta = td / "badmeta.pt"
+            torch.save({"_meta": dict(exp_meta, revision="revB"), **good_sigs}, pt_badmeta)
+            with self.assertRaisesRegex(ValueError, "metadata mismatch"):
+                v5._load_and_validate_signal_pt(pt_badmeta, exp_meta, expected_d_dim=8)
+
+            bad_nan = dict(good_sigs)
+            bad_nan["vision_merger_4x4"] = bad_nan["vision_merger_4x4"].clone()
+            bad_nan["vision_merger_4x4"][0, 0] = float("nan")
+            pt_nan = td / "nan.pt"
+            torch.save({"_meta": exp_meta, **bad_nan}, pt_nan)
+            with self.assertRaisesRegex(ValueError, "non-finite"):
+                v5._load_and_validate_signal_pt(pt_nan, exp_meta, expected_d_dim=8)
+
+            bad_shape = dict(good_sigs)
+            bad_shape["vision_merger_4x4"] = torch.zeros(15, 8)
+            pt_shape = td / "shape.pt"
+            torch.save({"_meta": exp_meta, **bad_shape}, pt_shape)
+            with self.assertRaisesRegex(ValueError, "invalid shape"):
+                v5._load_and_validate_signal_pt(pt_shape, exp_meta, expected_d_dim=8)
+
+    def test_strict_valid_scoring_and_verify_tamper(self):
+        vecs = []
+        for p in range(4):
+            v = [0.0, 0.0, 0.0, 0.0]
+            v[(0 - p) % 4] = 5.0
+            vecs.append(v)
+        res = v5.score_cyclic_shifts(vecs, "top_left", shift_top1_valid=[True, False, True, True])
+        self.assertEqual(res["score"], 1.0)
+        self.assertEqual(res["strict_valid_score"], 0.0)
+        self.assertEqual(res["strict_mean_shift_score"], 0.75)
+
+        res_ok = v5.score_cyclic_shifts(vecs, "top_left", shift_top1_valid=[True, True, True, True])
+        self.assertEqual(res_ok["strict_valid_score"], 1.0)
+        self.assertEqual(res_ok["strict_mean_shift_score"], 1.0)
+
+        with self.assertRaisesRegex(ValueError, "shift_top1_valid"):
+            v5.score_cyclic_shifts(vecs, "top_left", shift_top1_valid=[True, True])
+
+        # Legacy record fallback via full_vocab_top1_is_valid.
+        self.assertEqual(v5._record_strict_valid_score({"score": 1.0, "full_vocab_top1_is_valid": False}), 0.0)
+        self.assertEqual(v5._record_strict_valid_score({"score": 0.5, "full_vocab_top1_is_valid": True}), 0.5)
+
+        if HAS_NUMPY:
+            repo_root = Path(__file__).resolve().parents[1]
+            s_path = repo_root / "results" / "vision" / "v5_study" / "v5_summary.json"
+            m_path = repo_root / "experiments" / "vision" / "v5_manifest.json"
+            orig = json.loads(s_path.read_text(encoding="utf-8"))
+            with tempfile.TemporaryDirectory() as temp:
+                td = Path(temp)
+                # Copy referenced CSV so verify_v5_summary reads it in temp dir.
+                csv_name = orig["parents_csv"]
+                (td / csv_name).write_bytes((s_path.parent / csv_name).read_bytes())
+
+                bad_missing = dict(orig)
+                bad_missing.pop("strict_valid_bootstrap")
+                p_miss = td / "miss.json"
+                v5._write_json_lf(p_miss, bad_missing)
+                with self.assertRaisesRegex(ValueError, "strict_valid_bootstrap"):
+                    v5.verify_v5_summary(p_miss, manifest_path=m_path)
+
+                bad_acc = json.loads(json.dumps(orig))
+                bad_acc["arms"]["none_text"]["strict_valid_accuracy"] = 0.0
+                p_acc = td / "acc.json"
+                v5._write_json_lf(p_acc, bad_acc)
+                with self.assertRaisesRegex(ValueError, "strict_valid_accuracy"):
+                    v5.verify_v5_summary(p_acc, manifest_path=m_path)
+
+                bad_prim = json.loads(json.dumps(orig))
+                bad_prim["strict_valid_bootstrap"]["differences"]["best_decoder_minus_none"]["mean"] = 0.99
+                p_prim = td / "prim.json"
+                v5._write_json_lf(p_prim, bad_prim)
+                with self.assertRaisesRegex(ValueError, "primary contrast mismatch"):
+                    v5.verify_v5_summary(p_prim, manifest_path=m_path)
+
+    def test_message_variant_eos_at_limit_vs_truncation(self):
+        class FakeTok:
+            def decode(self, ids, skip_special_tokens=True):
+                return "x" * len(ids)
+
+            def encode(self, text, add_special_tokens=False):
+                return [1] * len(text.encode("utf-8"))
+
+        tok = FakeTok()
+        # Exact token limit + EOS -> NOT truncated, reached_limit=True, stop_reason=eos.
+        eos_at_lim = v5._message_variant(
+            tok, {"token_ids": [1] * 32, "text": "x" * 32, "generated_tokens": 32, "stop_reason": "eos", "sender_forward_calls": 2},
+            token_limit=32,
+        )
+        self.assertFalse(eos_at_lim["receiver_truncated"])
+        self.assertTrue(eos_at_lim["reached_limit"])
+        self.assertEqual(eos_at_lim["stop_reason"], "eos")
+
+        # Exact token limit + non-EOS -> truncated.
+        hit_at_lim = v5._message_variant(
+            tok, {"token_ids": [1] * 32, "text": "x" * 32, "generated_tokens": 32, "stop_reason": "max_new_tokens", "sender_forward_calls": 2},
+            token_limit=32,
+        )
+        self.assertTrue(hit_at_lim["receiver_truncated"])
+        self.assertTrue(hit_at_lim["reached_limit"])
+        self.assertEqual(hit_at_lim["stop_reason"], "max_new_tokens")
+
+        # Longer than token limit -> truncated even if source hit EOS later.
+        over_lim = v5._message_variant(
+            tok, {"token_ids": [1] * 40, "text": "x" * 40, "generated_tokens": 40, "stop_reason": "eos", "sender_forward_calls": 1},
+            token_limit=32,
+        )
+        self.assertTrue(over_lim["receiver_truncated"])
+        self.assertTrue(over_lim["reached_limit"])
+        self.assertEqual(over_lim["stop_reason"], "max_new_tokens")
+
+        # Byte limit exact boundary vs overflow.
+        exact_b = v5._message_variant(
+            tok, {"token_ids": [1] * 10, "text": "a" * 10, "generated_tokens": 10, "stop_reason": "eos", "sender_forward_calls": 1},
+            byte_limit=10,
+        )
+        self.assertFalse(exact_b["receiver_truncated"])
+        self.assertTrue(exact_b["reached_limit"])
+        self.assertEqual(exact_b["stop_reason"], "eos")
+
+        over_b = v5._message_variant(
+            tok, {"token_ids": [1] * 11, "text": "a" * 11, "generated_tokens": 11, "stop_reason": "eos", "sender_forward_calls": 1},
+            byte_limit=10,
+        )
+        self.assertTrue(over_b["receiver_truncated"])
+        self.assertTrue(over_b["reached_limit"])
+        self.assertEqual(over_b["stop_reason"], "byte_limit")
+
+    @unittest.skipUnless(HAS_NUMPY, "NumPy required for bootstrap Bonferroni test")
+    def test_bootstrap_bonferroni_m_keys(self):
+        diffs = {"a_minus_b": [0.1, 0.2, 0.0, 0.3, 0.1, 0.2]}
+        strata = ["indoor", "indoor", "street", "street", "nature", "nature"]
+
+        b1 = v5.stratified_paired_bootstrap_bonferroni(diffs, strata, draws=200, seed=1, m_bonferroni=1)
+        self.assertEqual(set(b1["differences"]["a_minus_b"]), {"mean", "lower95", "upper95"})
+
+        b2 = v5.stratified_paired_bootstrap_bonferroni(diffs, strata, draws=200, seed=1, m_bonferroni=2)
+        self.assertEqual(set(b2["differences"]["a_minus_b"]), {"mean", "lower95", "upper95", "lower97_5", "upper97_5"})
+
+        b3 = v5.stratified_paired_bootstrap_bonferroni(diffs, strata, draws=200, seed=1, m_bonferroni=3)
+        self.assertEqual(set(b3["differences"]["a_minus_b"]), {"mean", "lower95", "upper95", "lower98_33", "upper98_33"})
+
+        with self.assertRaisesRegex(ValueError, "m_bonferroni"):
+            v5.stratified_paired_bootstrap_bonferroni(diffs, strata, draws=200, seed=1, m_bonferroni=0)
+
+    def test_audit_japanese_text_facts_multiline_examples(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        _, m_entries, _ = v5.load_manifest(repo_root / "experiments" / "vision" / "v5_manifest.json")
+        by_id = {e["child_id"]: e for e in m_entries}
+        examples = json.loads((repo_root / "results" / "vision" / "v5_study" / "v5_examples.json").read_text(encoding="utf-8"))["examples"]
+        expected_claims = {
+            "P_v5_eval_indoor_000_c0": 3,
+            "P_v5_eval_indoor_001_c0": 3,
+            "P_v5_eval_indoor_002_c0": 4,
+            "P_v5_eval_indoor_002_c1": 5,
+        }
+        for ex in examples:
+            cid = ex["child_id"]
+            res_s = v5.audit_japanese_text_facts(ex["structured_ja_256"], by_id[cid]["oracles"])
+            self.assertFalse(res_s["unparseable"], cid)
+            self.assertEqual(res_s["numeric_claims"], expected_claims[cid], cid)
+            res_f = v5.audit_japanese_text_facts(ex["free_ja_256"], by_id[cid]["oracles"])
+            self.assertTrue(res_f["unparseable"], cid)
+
+        # Multi-quadrant intro line must reset active_quad so subsequent unlabelled bullets are NOT mis-attributed.
+        oracle = _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right")
+        intro_only = (
+            "左上・右上・左下・右下の位置ごとに説明します。\n"
+            "- **色調（赤み）**：0.9\n"
+            "### **まとめ**\n"
+            "- **明るさ**：0.9\n"
+        )
+        self.assertTrue(v5.audit_japanese_text_facts(intro_only, oracle)["unparseable"])
+
+        # Conflicting quadrant mention inside ### 左上 must NOT fall back to top_left.
+        conflict_text = (
+            "### **左上**\n"
+            "- **赤み**：右上の領域と比較して非常に印象的な特徴を示しており0.90\n"
+            "- **明るさ**：右上は0.90で、非常に明るいです。\n"
+        )
+        res_c = v5.audit_japanese_text_facts(conflict_text, oracle)
+        # First line has conflicting quadrant >16 chars away (blocked by no_conflict -> 0 claims).
+        # Second line matches inline 右上=0.90 (brightness at top_right is 0.90 -> 1/1 correct).
+        self.assertEqual(res_c["numeric_claims"], 1)
+        self.assertEqual(res_c["numeric_correct"], 1)
 
 
 if __name__ == "__main__":

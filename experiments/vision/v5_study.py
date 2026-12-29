@@ -240,10 +240,14 @@ def _tie_aware_score(q_logits: Mapping[str, float], gold_quadrant: str) -> tuple
 def score_cyclic_shifts(
     shift_logits: Sequence[Sequence[float]],
     gold_quadrant: str,
+    shift_top1_valid: Sequence[bool] | None = None,
 ) -> dict[str, Any]:
     """Debias 4-option symbol logits across 4 cyclic permutations with 1/k tie scoring."""
     if len(shift_logits) != 4:
         raise ValueError(f"Expected 4 cyclic shift logit vectors, got {len(shift_logits)}")
+    if shift_top1_valid is not None:
+        if len(shift_top1_valid) != 4 or not all(isinstance(v, bool) for v in shift_top1_valid):
+            raise ValueError(f"Expected 4 bool shift_top1_valid entries, got {shift_top1_valid!r}")
     per_shift_q: list[dict[str, float]] = []
     shift_scores: list[float] = []
     shift_winners: list[tuple[str, ...]] = []
@@ -258,7 +262,7 @@ def score_cyclic_shifts(
     avg_q = {q: sum(m[q] for m in per_shift_q) / 4.0 for q in QUADRANTS}
     score, winners = _tie_aware_score(avg_q, gold_quadrant)
     flip_rate = sum(w != shift_winners[0] for w in shift_winners[1:]) / 3.0
-    return {
+    out: dict[str, Any] = {
         "score": score,
         "p0_score": shift_scores[0],
         "mean_shift_score": sum(shift_scores) / 4.0,
@@ -267,6 +271,12 @@ def score_cyclic_shifts(
         "tied": len(winners) > 1,
         "avg_semantic_logits": avg_q,
     }
+    if shift_top1_valid is not None:
+        out["strict_valid_score"] = score if all(shift_top1_valid) else 0.0
+        out["strict_mean_shift_score"] = sum(
+            (sc if ok else 0.0) for sc, ok in zip(shift_scores, shift_top1_valid)
+        ) / 4.0
+    return out
 
 
 def build_numeric_table_text(oracle: Mapping[str, Any]) -> str:
@@ -403,7 +413,6 @@ def apply_pca_quant_codec(vecs, codec: Mapping[str, Any]):
 
 def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str, Any]:
     """Rule-based Japanese fact reader (NOT a human evaluation)."""
-    clauses = [c.strip() for c in re.split(r"[。\n；;]+", text) if c.strip()]
     comp_claims = 0
     comp_correct = 0
     num_claims = 0
@@ -411,26 +420,74 @@ def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str,
     num_abs_errs: list[float] = []
     recovered_features: set[str] = set()
     superlative = r"(?:最も|一番|もっとも|最大)"
+    p_inline_num = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}(0\.\d+|1\.0+)")
+    p_fallback_num = re.compile(r"(?<![0-9.])(0\.\d+|1\.0+)(?![0-9])")
+    active_quad: str | None = None
 
-    for clause in clauses:
-        for feat, feat_re in _FEATURE_PATTERNS.items():
-            gold = oracle[feat]["argmax"]
-            p1 = re.compile(rf"{superlative}.{{0,8}}{feat_re}.{{0,18}}({_JA_QUAD_PATTERN})")
-            p2 = re.compile(rf"({_JA_QUAD_PATTERN}).{{0,18}}{superlative}.{{0,8}}{feat_re}")
-            matched_quads = [m.group(1) for m in p1.finditer(clause)] + [m.group(1) for m in p2.finditer(clause)]
-            if matched_quads:
-                pred_q = JA_TO_QUADRANT[matched_quads[0]]
-                comp_claims += 1
-                if pred_q == gold:
-                    comp_correct += 1
-                    recovered_features.add(feat)
-            if re.search(feat_re, clause):
-                p_num = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}(0\.\d+|1\.0+)")
-                for m in p_num.finditer(clause):
-                    val = float(m.group(2))
+    for raw_ln in text.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        line_quads = {JA_TO_QUADRANT[q] for q in re.findall(_JA_QUAD_PATTERN, ln)}
+        line_feats = [feat for feat, feat_re in _FEATURE_PATTERNS.items() if re.search(feat_re, ln)]
+        if len(line_quads) >= 2:
+            active_quad = None
+        elif ln.startswith("#"):
+            if len(line_quads) != 1:
+                active_quad = None
+                continue
+            active_quad = next(iter(line_quads))
+            if not line_feats:
+                continue
+
+        clauses = [c.strip() for c in re.split(r"[。；;]+", ln) if c.strip()]
+        for clause in clauses:
+            clause_quads = {JA_TO_QUADRANT[q] for q in re.findall(_JA_QUAD_PATTERN, clause)}
+            no_conflict = (active_quad is not None) and not (clause_quads - {active_quad})
+            clause_matched_num = False
+            for feat, feat_re in _FEATURE_PATTERNS.items():
+                gold = oracle[feat]["argmax"]
+                p1 = re.compile(rf"{superlative}.{{0,8}}{feat_re}.{{0,18}}({_JA_QUAD_PATTERN})")
+                p2 = re.compile(rf"({_JA_QUAD_PATTERN}).{{0,18}}{superlative}.{{0,8}}{feat_re}")
+                matched_quads = [m.group(1) for m in p1.finditer(clause)] + [m.group(1) for m in p2.finditer(clause)]
+                if matched_quads:
+                    pred_q = JA_TO_QUADRANT[matched_quads[0]]
+                    comp_claims += 1
+                    if pred_q == gold:
+                        comp_correct += 1
+                        recovered_features.add(feat)
+                if re.search(feat_re, clause):
+                    matched_inline = False
+                    for m in p_inline_num.finditer(clause):
+                        val = float(m.group(2))
+                        if 0.0 <= val <= 1.0:
+                            q_key = JA_TO_QUADRANT[m.group(1)]
+                            err = abs(val - float(oracle[feat]["values"][q_key]))
+                            num_claims += 1
+                            num_abs_errs.append(err)
+                            matched_inline = True
+                            clause_matched_num = True
+                            if err <= 0.15:
+                                num_correct += 1
+                                recovered_features.add(feat)
+                    if not matched_inline and no_conflict:
+                        p_ctx = re.compile(rf"{feat_re}[^0-9]{{0,48}}(?<![0-9.])(0\.\d+|1\.0+)(?![0-9])")
+                        for m in p_ctx.finditer(clause):
+                            val = float(m.group(1))
+                            if 0.0 <= val <= 1.0:
+                                err = abs(val - float(oracle[feat]["values"][active_quad]))
+                                num_claims += 1
+                                num_abs_errs.append(err)
+                                clause_matched_num = True
+                                if err <= 0.15:
+                                    num_correct += 1
+                                    recovered_features.add(feat)
+            if not clause_matched_num and len(line_feats) == 1 and no_conflict:
+                feat = line_feats[0]
+                for m in p_fallback_num.finditer(clause):
+                    val = float(m.group(1))
                     if 0.0 <= val <= 1.0:
-                        q_key = JA_TO_QUADRANT[m.group(1)]
-                        err = abs(val - float(oracle[feat]["values"][q_key]))
+                        err = abs(val - float(oracle[feat]["values"][active_quad]))
                         num_claims += 1
                         num_abs_errs.append(err)
                         if err <= 0.15:
@@ -462,10 +519,12 @@ def stratified_paired_bootstrap_bonferroni(
     seed: int = BOOTSTRAP_SEED,
     m_bonferroni: int = 3,
 ) -> dict[str, Any]:
-    """Compute stratified paired bootstrap 95% CIs plus M-way Bonferroni CIs."""
+    """Compute stratified paired bootstrap 95% CIs plus optional M-way Bonferroni CIs."""
     import numpy as np
     from experiments.common.power import _group_by_stratum
 
+    if type(m_bonferroni) is not int or m_bonferroni <= 0:
+        raise ValueError(f"m_bonferroni must be a positive int, got {m_bonferroni!r}")
     mat, keys, sizes, slices = _group_by_stratum(diffs, strata)
     rng = np.random.default_rng(seed)
     n_rows, n_cols = mat.shape
@@ -478,11 +537,19 @@ def stratified_paired_bootstrap_bonferroni(
             batch += mat[ids].sum(axis=1)
     samples = totals / n_rows
     lo95, hi95 = np.percentile(samples, [2.5, 97.5], axis=0, method="linear")
-    alpha_bonf = 0.05 / m_bonferroni
-    lo_b, hi_b = np.percentile(
-        samples, [100.0 * alpha_bonf / 2.0, 100.0 * (1.0 - alpha_bonf / 2.0)],
-        axis=0, method="linear",
-    )
+    lo_b = hi_b = None
+    bonf_lo_key = bonf_hi_key = None
+    if m_bonferroni > 1:
+        alpha_bonf = 0.05 / m_bonferroni
+        lo_b, hi_b = np.percentile(
+            samples, [100.0 * alpha_bonf / 2.0, 100.0 * (1.0 - alpha_bonf / 2.0)],
+            axis=0, method="linear",
+        )
+        if m_bonferroni == 3:
+            bonf_lo_key, bonf_hi_key = "lower98_33", "upper98_33"
+        else:
+            pct = f"{round(100.0 * (1.0 - alpha_bonf), 2):.2f}".rstrip("0").rstrip(".").replace(".", "_")
+            bonf_lo_key, bonf_hi_key = f"lower{pct}", f"upper{pct}"
     means = mat.mean(axis=0)
     primary_set = set(primary_keys)
     out = {}
@@ -492,9 +559,9 @@ def stratified_paired_bootstrap_bonferroni(
             "lower95": round(float(lo95[idx]), 12),
             "upper95": round(float(hi95[idx]), 12),
         }
-        if not primary_set or key in primary_set:
-            item["lower98_33"] = round(float(lo_b[idx]), 12)
-            item["upper98_33"] = round(float(hi_b[idx]), 12)
+        if m_bonferroni > 1 and (not primary_set or key in primary_set):
+            item[bonf_lo_key] = round(float(lo_b[idx]), 12)
+            item[bonf_hi_key] = round(float(hi_b[idx]), 12)
         out[key] = item
     return {
         "parents": n_rows,
@@ -929,7 +996,18 @@ def _logits_stats(full_logits, sym_ids: Sequence[int]) -> tuple[list[float], boo
     return full_logits[sym_t].tolist(), (top1_id in set(sym_ids)), valid_mass
 
 
-def _parent_scores_from_records(records: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+def _record_strict_valid_score(r: Mapping[str, Any]) -> float:
+    if "strict_valid_score" in r:
+        return float(r["strict_valid_score"])
+    return float(r["score"]) if r.get("full_vocab_top1_is_valid") else 0.0
+
+
+def _parent_scores_from_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    strict_valid: bool = False,
+) -> dict[str, dict[str, Any]]:
+    score_fn = _record_strict_valid_score if strict_valid else (lambda x: float(x["score"]))
     by_parent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for r in records:
         by_parent[r["parent_id"]].append(r)
@@ -937,9 +1015,9 @@ def _parent_scores_from_records(records: Sequence[Mapping[str, Any]]) -> dict[st
     for pid, items in sorted(by_parent.items()):
         out[pid] = {
             "stratum": items[0]["stratum"],
-            "mean_score": sum(x["score"] for x in items) / len(items),
+            "mean_score": sum(score_fn(x) for x in items) / len(items),
             "by_feature": {
-                f: sum(x["score"] for x in items if x["feature"] == f) / max(1, sum(x["feature"] == f for x in items))
+                f: sum(score_fn(x) for x in items if x["feature"] == f) / max(1, sum(x["feature"] == f for x in items))
                 for f in FEATURES
             },
         }
@@ -966,7 +1044,13 @@ def select_start_check_model(
     results_models: Mapping[str, Mapping[str, Any]],
     model_compare: Mapping[str, Any],
 ) -> tuple[str, str]:
-    """Select 4b vs 2b using Section 28.3 and receiver numeric comprehension tie-break."""
+    """Select 4b vs 2b using Section 28.3 and a PR #4 diagnostic tie-break.
+
+    When neither model reaches direct_image >= 0.75, selecting 4b via
+    numeric_table comprehension (4b - 2b >= 0.10, lower95 > 0) is a PR #4
+    diagnostic extension and a deviation from docs/plan.md Section 28.3 item 3's
+    task-revision rule; the formal gate verdict remains held (保留).
+    """
     ok2 = bool(results_models["2b"]["start_conditions_met"])
     ok4 = bool(results_models["4b"]["start_conditions_met"])
     c_direct = model_compare["differences"]["4b_minus_2b_direct"]
@@ -1038,6 +1122,7 @@ def _summarize_arm_records(
         "questions": len(records),
         "images": len(ordered_ids),
         "accuracy": overall,
+        "strict_valid_accuracy": sum(_record_strict_valid_score(r) for r in records) / len(records),
         "p0_accuracy": sum(r["p0_score"] for r in records) / len(records),
         "mean_shift_accuracy": sum(r["mean_shift_score"] for r in records) / len(records),
         "cross_shift_flip_rate": sum(r["flip_rate"] for r in records) / len(records),
@@ -1158,7 +1243,7 @@ def _evaluate_receiver_embeds(
         for feat in FEATURES:
             gold = e["oracles"][feat]["argmax"]
             shifts = [per_q[cid, feat][p] for p in range(4)]
-            deb = score_cyclic_shifts([s[0] for s in shifts], gold)
+            deb = score_cyclic_shifts([s[0] for s in shifts], gold, shift_top1_valid=[s[1] for s in shifts])
             records.append({
                 "child_id": cid,
                 "parent_id": e["parent_id"],
@@ -1467,7 +1552,7 @@ def _run_start_check(args) -> dict[str, Any]:
                         for feat in FEATURES:
                             gold = e["oracles"][feat]["argmax"]
                             shifts = [per_q[cid, feat][p] for p in range(4)]
-                            deb = score_cyclic_shifts([s[0] for s in shifts], gold)
+                            deb = score_cyclic_shifts([s[0] for s in shifts], gold, shift_top1_valid=[s[1] for s in shifts])
                             recs.append({
                                 "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
                                 "feature": feat, "gold_quadrant": gold,
@@ -1497,7 +1582,7 @@ def _run_start_check(args) -> dict[str, Any]:
                         for feat in FEATURES:
                             gold = e["oracles"][feat]["argmax"]
                             shifts = [per_q[cid, feat][p] for p in range(4)]
-                            deb = score_cyclic_shifts([s[0] for s in shifts], gold)
+                            deb = score_cyclic_shifts([s[0] for s in shifts], gold, shift_top1_valid=[s[1] for s in shifts])
                             recs.append({
                                 "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
                                 "feature": feat, "gold_quadrant": gold,
@@ -1980,13 +2065,107 @@ def _tiered_gen_schedule(
     return [(gen_bs, 512, 1), (pass2_bs, 2048, 2), (1, 8192, 3)]
 
 
+def _expected_signal_meta(
+    entry: Mapping[str, Any],
+    model_key: str,
+    revision: str,
+    layer_indices: Sequence[int],
+) -> dict[str, Any]:
+    return {
+        "child_id": entry["child_id"],
+        "srgb_448_sha256": entry["srgb_448_sha256"],
+        "model_key": model_key,
+        "revision": revision,
+        "layer_indices": [int(x) for x in layer_indices],
+    }
+
+
+def _expected_signal_keys(layer_indices: Sequence[int]) -> tuple[str, ...]:
+    return (
+        "vision_merger_4x4",
+        *[f"decoder_layer{int(idx)}_4x4" for idx in layer_indices],
+        "decoder_4layer_2x2",
+        "post_image_tail_4x4",
+    )
+
+
+def _load_and_validate_signal_pt(
+    pt_path: Path,
+    exp_meta: Mapping[str, Any],
+    expected_d_dim: int | None = None,
+) -> dict[str, Any]:
+    import torch
+
+    obj = torch.load(pt_path, map_location="cpu", weights_only=True)
+    if not isinstance(obj, dict) or "_meta" not in obj:
+        raise ValueError(f"Signal cache missing _meta: {pt_path}")
+    meta = obj["_meta"]
+    if not isinstance(meta, Mapping) or dict(meta) != dict(exp_meta):
+        raise ValueError(f"Signal cache metadata mismatch in {pt_path}: {meta!r} vs {dict(exp_meta)!r}")
+    exp_keys = _expected_signal_keys(exp_meta["layer_indices"])
+    sigs: dict[str, Any] = {}
+    inferred_d = expected_d_dim
+    for k in exp_keys:
+        if k not in obj:
+            raise ValueError(f"Signal cache missing tensor {k!r}: {pt_path}")
+        t = obj[k]
+        if not isinstance(t, torch.Tensor) or t.ndim != 2 or t.shape[0] != 16 or t.shape[1] <= 0:
+            raise ValueError(f"Signal tensor {k!r} has invalid shape in {pt_path}: {getattr(t, 'shape', None)!r}")
+        if inferred_d is None:
+            inferred_d = int(t.shape[1])
+        elif int(t.shape[1]) != inferred_d:
+            raise ValueError(f"Signal tensor {k!r} hidden dim mismatch in {pt_path}: {t.shape[1]} vs {inferred_d}")
+        if not bool(torch.isfinite(t).all().item()):
+            raise ValueError(f"Signal tensor {k!r} contains non-finite values in {pt_path}")
+        sigs[k] = t
+    return sigs
+
+
+def _validate_gen_row_meta(
+    row: Mapping[str, Any],
+    entry: Mapping[str, Any],
+    model_key: str,
+    revision: str,
+    *,
+    label: str = "messages.jsonl",
+) -> None:
+    checks = (
+        ("child_id", entry["child_id"]),
+        ("srgb_448_sha256", entry["srgb_448_sha256"]),
+        ("model_key", model_key),
+        ("revision", revision),
+    )
+    for field, expected in checks:
+        if field in row and row[field] != expected:
+            raise ValueError(
+                f"Generation cache metadata mismatch in {label} for {entry['child_id']}: "
+                f"{field}={row[field]!r} vs expected {expected!r}"
+            )
+
+
 def _run_extract_and_generate(args) -> dict[str, Any]:
     import torch
 
     _, entries, manifest_sha = load_manifest(args.manifest)
-    target_splits = tuple(args.splits) if args.splits else ("train", "dev", "v5_eval")
+    target_splits = tuple(args.splits) if args.splits else ("train", "dev")
     sel_entries = sorted([e for e in entries if e["split"] in target_splits], key=lambda x: (x["split"], x["child_id"]))
+    entries_by_id = {e["child_id"]: e for e in entries}
     mk = args.model_key
+    prereg_posix: str | None = None
+    prereg_sha: str | None = None
+    if "v5_eval" in target_splits:
+        if not args.prereg_path or not Path(args.prereg_path).is_file():
+            raise ValueError("--prereg-path pointing to a frozen preregistration file is required before running extract-and-generate on v5_eval")
+        prereg_posix = Path(args.prereg_path).as_posix()
+        prereg_sha = _sha256_file(Path(args.prereg_path))
+        dev_sel_path = args.out_dir / "dev_selection.json"
+        if not dev_sel_path.is_file():
+            raise FileNotFoundError(f"Missing dev_selection.json required for v5_eval extract-and-generate: {dev_sel_path}")
+        dev_sel = json.loads(dev_sel_path.read_text(encoding="utf-8"))
+        if dev_sel.get("manifest_sha256") != manifest_sha:
+            raise ValueError("dev_selection.json manifest_sha256 mismatch")
+        if dev_sel.get("model_key") != mk:
+            raise ValueError(f"dev_selection.json model_key mismatch: {dev_sel.get('model_key')!r} vs {mk!r}")
     gen_bs = 16 if mk == "2b" else 8
     model_dir = Path(args.model_dir) if args.model_dir else DEFAULT_MODEL_DIRS[mk]
     cache_root = args.cache_dir / mk
@@ -2002,22 +2181,30 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         if n_layers % 4 != 0:
             raise ValueError(f"Expected num_hidden_layers divisible by 4, got {n_layers}")
         layer_indices = [n_layers // 4, n_layers // 2, (3 * n_layers) // 4, n_layers]
+        d_dim = int(model.config.text_config.hidden_size)
         eos_ids = _eos_token_ids(model, processor)
         try:
             t0 = time.perf_counter()
-            # Extract internal states (resumable per child_id).
+            # Extract internal states (resumable per child_id; re-extract if _meta missing or mismatched).
             for i_s, e in enumerate(sel_entries):
                 cid = e["child_id"]
                 pt_path = sig_dir / f"{cid}.pt"
-                if not pt_path.is_file():
+                exp_meta = _expected_signal_meta(e, mk, snap["revision"], layer_indices)
+                need_extract = not pt_path.is_file()
+                if not need_extract:
+                    try:
+                        _load_and_validate_signal_pt(pt_path, exp_meta, expected_d_dim=d_dim)
+                    except ValueError:
+                        need_extract = True
+                if need_extract:
                     rgb = _load_pil_image(args.image_dir, e)
                     sigs = _extract_sender_signals(model, processor, rgb, layer_indices)
-                    torch.save(sigs, pt_path)
+                    torch.save({"_meta": exp_meta, **sigs}, pt_path)
                 if (i_s + 1) % 64 == 0 or (i_s + 1) == len(sel_entries):
                     print(f"[extract-gen] {mk}: signals {i_s + 1}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
             peak_sig = _check_vram(limit_bytes, f"{mk}_extract")
 
-            # Load existing tiered_batched_v2 cache rows (never mix old partial rows).
+            # Load existing tiered_batched_v2 cache rows (never mix old partial rows or mismatched metadata).
             gen_path = gen_dir / "messages.jsonl"
             existing: dict[str, dict[str, Any]] = {}
             if gen_path.is_file():
@@ -2025,7 +2212,10 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                     if ln.strip():
                         row = json.loads(ln)
                         if row.get("gen_format_version") == GEN_FORMAT_VERSION:
-                            existing[row["child_id"]] = row
+                            cid = row["child_id"]
+                            if cid in entries_by_id:
+                                _validate_gen_row_meta(row, entries_by_id[cid], mk, snap["revision"], label="messages.jsonl")
+                            existing[cid] = row
 
             def _vram_tag(label: str) -> str:
                 pk = _check_vram(limit_bytes, label)
@@ -2041,7 +2231,12 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         if ln.strip():
                             rec = json.loads(ln)
                             if rec.get("gen_format_version") == GEN_FORMAT_VERSION:
-                                loaded[rec["child_id"]] = rec["record"]
+                                cid = rec["child_id"]
+                                if cid in entries_by_id:
+                                    _validate_gen_row_meta(
+                                        rec, entries_by_id[cid], mk, snap["revision"], label=f"partial_{part_name}.jsonl"
+                                    )
+                                loaded[cid] = rec["record"]
                 return loaded
 
             def run_tiered_prompt(
@@ -2076,6 +2271,9 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                                     p_stream.write(json.dumps({
                                         "gen_format_version": GEN_FORMAT_VERSION,
                                         "child_id": e["child_id"],
+                                        "srgb_448_sha256": e["srgb_448_sha256"],
+                                        "model_key": mk,
+                                        "revision": snap["revision"],
                                         "record": out_rec,
                                     }, ensure_ascii=False, allow_nan=False) + "\n")
                                 else:
@@ -2100,6 +2298,8 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         row = {
                             "gen_format_version": GEN_FORMAT_VERSION,
                             "child_id": e["child_id"], "parent_id": e["parent_id"], "split": e["split"],
+                            "srgb_448_sha256": e["srgb_448_sha256"],
+                            "model_key": mk, "revision": snap["revision"],
                             "free_ja": fr, "structured_ja": st,
                             "free_ja_regen_32": None, "free_ja_regen_256": None,
                         }
@@ -2136,8 +2336,15 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                                     cid = e["child_id"]
                                     r32_map[cid] = o32
                                     r256_map[cid] = o256
-                                    s32.write(json.dumps({"gen_format_version": GEN_FORMAT_VERSION, "child_id": cid, "record": o32}, ensure_ascii=False, allow_nan=False) + "\n")
-                                    s256.write(json.dumps({"gen_format_version": GEN_FORMAT_VERSION, "child_id": cid, "record": o256}, ensure_ascii=False, allow_nan=False) + "\n")
+                                    meta_base = {
+                                        "gen_format_version": GEN_FORMAT_VERSION,
+                                        "child_id": cid,
+                                        "srgb_448_sha256": e["srgb_448_sha256"],
+                                        "model_key": mk,
+                                        "revision": snap["revision"],
+                                    }
+                                    s32.write(json.dumps({**meta_base, "record": o32}, ensure_ascii=False, allow_nan=False) + "\n")
+                                    s256.write(json.dumps({**meta_base, "record": o256}, ensure_ascii=False, allow_nan=False) + "\n")
                                 s32.flush()
                                 s256.flush()
                                 vtag = _vram_tag(f"{mk}_gen_regen")
@@ -2147,6 +2354,8 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         row = {
                             "gen_format_version": GEN_FORMAT_VERSION,
                             "child_id": cid, "parent_id": e["parent_id"], "split": e["split"],
+                            "srgb_448_sha256": e["srgb_448_sha256"],
+                            "model_key": mk, "revision": snap["revision"],
                             "free_ja": free_map[cid], "structured_ja": struct_map[cid],
                             "free_ja_regen_32": r32_map[cid], "free_ja_regen_256": r256_map[cid],
                         }
@@ -2200,6 +2409,8 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         "revision": snap["revision"],
         "layer_indices": layer_indices,
         "manifest_sha256": manifest_sha,
+        "prereg_path": prereg_posix,
+        "prereg_sha256": prereg_sha,
         "splits": list(target_splits),
         "count": len(sel_entries),
         "elapsed_seconds_this_run": gen_elapsed_sec,
@@ -2212,7 +2423,8 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         "peak_generate_reserved_bytes": peak_gen,
         "limit_bytes": limit_bytes,
     }
-    _write_json_lf(args.out_dir / f"extract_summary_{mk}.json", summary)
+    out_name = f"extract_summary_{mk}_v5_eval.json" if target_splits == ("v5_eval",) else f"extract_summary_{mk}.json"
+    _write_json_lf(args.out_dir / out_name, summary)
     return summary
 
 
@@ -2243,17 +2455,21 @@ def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int
     if token_limit is not None:
         ids = raw_ids[:token_limit]
         text = tok.decode(ids, skip_special_tokens=True)
+        truncated = (len(raw_ids) > token_limit) or (len(raw_ids) == token_limit and gen_rec["stop_reason"] != "eos")
         reached = len(raw_ids) >= token_limit
-        stop = "max_new_tokens" if (len(raw_ids) > token_limit or gen_rec["stop_reason"] == "max_new_tokens") else "eos"
+        stop = "max_new_tokens" if truncated else gen_rec["stop_reason"]
     elif byte_limit is not None:
         text, _ = truncate_utf8_bytes(gen_rec["text"], byte_limit)
         ids = tok.encode(text, add_special_tokens=False)
-        reached = len(gen_rec["text"].encode("utf-8")) > byte_limit
-        stop = "byte_limit" if reached else gen_rec["stop_reason"]
+        raw_b = len(gen_rec["text"].encode("utf-8"))
+        truncated = raw_b > byte_limit
+        reached = raw_b >= byte_limit
+        stop = "byte_limit" if truncated else gen_rec["stop_reason"]
     else:
         ids = raw_ids
         text = gen_rec["text"]
-        reached = gen_rec["stop_reason"] == "max_new_tokens"
+        truncated = gen_rec["stop_reason"] == "max_new_tokens"
+        reached = truncated
         stop = gen_rec["stop_reason"]
     utf8_b = len(text.encode("utf-8"))
     tok_id_b = len(ids) * 4
@@ -2264,7 +2480,7 @@ def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int
         "generated_tokens": int(gen_rec["generated_tokens"]),
         "sent_tokens": len(ids),
         "receiver_read_tokens": len(ids),
-        "receiver_truncated": bool(reached and (token_limit is not None or byte_limit is not None)),
+        "receiver_truncated": bool(truncated),
         "reached_limit": bool(reached),
         "stop_reason": stop,
         "utf8_bytes": utf8_b,
@@ -2307,25 +2523,32 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     target_entries = dev_entries if split_mode == "dev" else eval_entries
     donors = build_cross_parent_donor_map(target_entries)
 
+    catalog = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
+    expected_rev = catalog[mk]["revision"]
+    expected_model_sha = catalog[mk]["sha256"]
     model_dir = Path(args.model_dir) if args.model_dir else DEFAULT_MODEL_DIRS[mk]
     sig_dir = args.cache_dir / mk / "signals"
     gen_path = args.cache_dir / mk / "generations" / "messages.jsonl"
     raw_gens = {json.loads(ln)["child_id"]: json.loads(ln) for ln in gen_path.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    needed = (train_entries + dev_entries) if split_mode == "dev" else eval_entries
+    for e in needed:
+        if e["child_id"] in raw_gens:
+            _validate_gen_row_meta(raw_gens[e["child_id"]], e, mk, expected_rev, label="messages.jsonl")
     adapter_cache_path = args.cache_dir / mk / f"adapters_{mk}.pt"
     saved_adapters = None
+    adapters_sha: str | None = None
     if split_mode == "v5_eval":
         if not adapter_cache_path.is_file():
             raise FileNotFoundError(
                 f"Missing frozen dev-trained adapter cache required for v5_eval: {adapter_cache_path}"
             )
+        adapters_sha = _sha256_file(adapter_cache_path)
         saved_adapters = torch.load(adapter_cache_path, map_location="cpu", weights_only=True)
         if (saved_adapters.get("manifest_sha256") != manifest_sha
                 or saved_adapters.get("model_key") != mk
                 or saved_adapters.get("best_1layer_key") != dev_sel["best_1layer_key"]
                 or saved_adapters.get("best_decoder_arm") != dev_sel["best_decoder_arm"]):
             raise ValueError("Frozen adapter cache metadata mismatch against dev_selection.json")
-    needed = (train_entries + dev_entries) if split_mode == "dev" else eval_entries
-    sig_loaded = {e["child_id"]: torch.load(sig_dir / f"{e['child_id']}.pt", map_location="cpu", weights_only=True) for e in needed}
 
     with gpu_lock(label="v5_study"):
         model, processor, snap = _load_vl_model(mk, model_dir)
@@ -2335,6 +2558,16 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         n_layers = int(model.config.text_config.num_hidden_layers)
         layer_indices = [n_layers // 4, n_layers // 2, (3 * n_layers) // 4, n_layers]
         d_dim = int(model.config.text_config.hidden_size)
+        if snap["revision"] != expected_rev or snap["sha256"] != expected_model_sha:
+            raise ValueError("Loaded model metadata mismatch against models.json")
+        sig_loaded = {
+            e["child_id"]: _load_and_validate_signal_pt(
+                sig_dir / f"{e['child_id']}.pt",
+                _expected_signal_meta(e, mk, snap["revision"], layer_indices),
+                expected_d_dim=d_dim,
+            )
+            for e in needed
+        }
         tok = processor.tokenizer
         t_te = time.perf_counter()
         try:
@@ -2384,7 +2617,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                     for feat in FEATURES:
                         gold = e["oracles"][feat]["argmax"]
                         shifts = [per_q[cid, feat][p] for p in range(4)]
-                        deb = score_cyclic_shifts([s[0] for s in shifts], gold)
+                        deb = score_cyclic_shifts([s[0] for s in shifts], gold, shift_top1_valid=[s[1] for s in shifts])
                         recs.append({
                             "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
                             "feature": feat, "gold_quadrant": gold,
@@ -2402,7 +2635,16 @@ def _run_train_and_eval(args) -> dict[str, Any]:
 
             ckpt_dir = args.cache_dir / mk / f"arm_ckpts_{split_mode}"
             ckpt_dir.mkdir(parents=True, exist_ok=True)
-            ckpt_meta = {"manifest_sha256": manifest_sha, "model_key": mk, "split_mode": split_mode, "gen_format_version": GEN_FORMAT_VERSION}
+            ckpt_meta = {
+                "manifest_sha256": manifest_sha,
+                "model_key": mk,
+                "model_sha256": snap["sha256"],
+                "split_mode": split_mode,
+                "gen_format_version": GEN_FORMAT_VERSION,
+                "prereg_sha256": prereg_sha,
+            }
+            if split_mode == "v5_eval":
+                ckpt_meta["adapters_sha256"] = adapters_sha
 
             def _load_ckpt_pt(stem: str):
                 cp = ckpt_dir / f"{stem}.pt"
@@ -2588,6 +2830,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                         "mean_wire_bits": sum(v["wire_bits"] for v in m_map.values()) / len(m_map),
                         "max_utf8_bytes": max(v["utf8_bytes"] for v in m_map.values()),
                         "truncated_rate": sum(v["receiver_truncated"] for v in m_map.values()) / len(m_map),
+                        "eos_stop_rate": sum(v["stop_reason"] == "eos" for v in m_map.values()) / len(m_map),
+                        "limit_stop_rate": sum(v["stop_reason"] in ("max_new_tokens", "byte_limit") for v in m_map.values()) / len(m_map),
                         "mean_sender_forward_calls": sum(v["sender_forward_calls"] for v in m_map.values()) / len(m_map),
                     }
                     fact_audits[name] = {
@@ -2798,7 +3042,9 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     for name, recs in arm_records.items():
         arm_summaries[name] = _summarize_arm_records(recs, entries_by_id, diff_medians)
         pmap = _parent_scores_from_records(recs)
+        pmap_strict = _parent_scores_from_records(recs, strict_valid=True)
         arm_summaries[name]["parent_mean_accuracy"] = sum(v["mean_score"] for v in pmap.values()) / len(pmap)
+        arm_summaries[name]["strict_valid_parent_mean_accuracy"] = sum(v["mean_score"] for v in pmap_strict.values()) / len(pmap_strict)
 
     if split_mode == "dev":
         dev_selection = {
@@ -2839,6 +3085,24 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     }
     boot = stratified_paired_bootstrap_bonferroni(
         diffs, strata,
+        primary_keys=("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"),
+        draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=3,
+    )
+    parent_strict_by_arm = {name: _parent_scores_from_records(recs, strict_valid=True) for name, recs in arm_records.items()}
+    diffs_strict = {
+        "best_decoder_minus_none": [parent_strict_by_arm[best_dec_arm][p]["mean_score"] - parent_strict_by_arm["none_text"][p]["mean_score"] for p in pids],
+        "best_decoder_minus_swapped": [parent_strict_by_arm[best_dec_arm][p]["mean_score"] - parent_strict_by_arm[best_dec_swap][p]["mean_score"] for p in pids],
+        "best_decoder_minus_best_ja": [parent_strict_by_arm[best_dec_arm][p]["mean_score"] - parent_strict_by_arm[best_ja_arm][p]["mean_score"] for p in pids],
+        "best_decoder_minus_vision_merger_linear": [parent_strict_by_arm[best_dec_arm][p]["mean_score"] - parent_strict_by_arm["vision_merger_4x4_linear"][p]["mean_score"] for p in pids],
+        "best_decoder_minus_best_ja_embed_linear": [parent_strict_by_arm[best_dec_arm][p]["mean_score"] - parent_strict_by_arm[best_ja_embed][p]["mean_score"] for p in pids],
+        "free_ja_8192_minus_32": [parent_strict_by_arm["free_ja_8192"][p]["mean_score"] - parent_strict_by_arm["free_ja_32"][p]["mean_score"] for p in pids],
+        "quant_32_minus_free_ja_bytes_520": [parent_strict_by_arm["quant_32_linear"][p]["mean_score"] - parent_strict_by_arm["free_ja_bytes_520"][p]["mean_score"] for p in pids],
+        "quant_128_minus_free_ja_bytes_2056": [parent_strict_by_arm["quant_128_linear"][p]["mean_score"] - parent_strict_by_arm["free_ja_bytes_2056"][p]["mean_score"] for p in pids],
+        "quant_32_minus_structured_ja_bytes_520": [parent_strict_by_arm["quant_32_linear"][p]["mean_score"] - parent_strict_by_arm["structured_ja_bytes_520"][p]["mean_score"] for p in pids],
+        "quant_128_minus_structured_ja_bytes_2056": [parent_strict_by_arm["quant_128_linear"][p]["mean_score"] - parent_strict_by_arm["structured_ja_bytes_2056"][p]["mean_score"] for p in pids],
+    }
+    strict_boot = stratified_paired_bootstrap_bonferroni(
+        diffs_strict, strata,
         primary_keys=("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"),
         draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=3,
     )
@@ -2890,6 +3154,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         "train_metas": train_metas,
         "arms": arm_summaries,
         "bootstrap": boot,
+        "strict_valid_bootstrap": strict_boot,
         "peak_reserved_bytes": peak_vram,
         "limit_bytes": limit_bytes,
     }
@@ -2983,10 +3248,47 @@ def verify_v5_summary(
     arms_meta = meta.get("arms")
     if isinstance(arms_meta, dict):
         for aname, ainfo in arms_meta.items():
-            if isinstance(ainfo, dict) and "parent_mean_accuracy" in ainfo:
+            if not isinstance(ainfo, dict):
+                continue
+            if "parent_mean_accuracy" in ainfo:
                 exp_mean = sum(col(aname)) / len(rows)
                 if not math.isclose(float(ainfo["parent_mean_accuracy"]), exp_mean, rel_tol=0.0, abs_tol=1e-9):
                     raise ValueError(f"Arm parent_mean_accuracy mismatch for {aname!r}")
+            if "strict_valid_accuracy" in ainfo:
+                acc = float(ainfo["accuracy"])
+                s_acc = float(ainfo["strict_valid_accuracy"])
+                if not (0.0 <= s_acc <= acc + 1e-12):
+                    raise ValueError(f"Invalid strict_valid_accuracy bounds for {aname!r}: {s_acc} vs {acc}")
+                if math.isclose(float(ainfo["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0):
+                    if not math.isclose(s_acc, acc, rel_tol=0.0, abs_tol=1e-12):
+                        raise ValueError(f"strict_valid_accuracy != accuracy for 100%-valid arm {aname!r}")
+            if "strict_valid_parent_mean_accuracy" in ainfo:
+                p_acc = float(ainfo["parent_mean_accuracy"])
+                sp_acc = float(ainfo["strict_valid_parent_mean_accuracy"])
+                if not (0.0 <= sp_acc <= p_acc + 1e-12):
+                    raise ValueError(f"Invalid strict_valid_parent_mean_accuracy bounds for {aname!r}: {sp_acc} vs {p_acc}")
+                if math.isclose(float(ainfo["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0):
+                    if not math.isclose(sp_acc, p_acc, rel_tol=0.0, abs_tol=1e-12):
+                        raise ValueError(f"strict_valid_parent_mean_accuracy != parent_mean_accuracy for 100%-valid arm {aname!r}")
+        if "strict_valid_bootstrap" not in meta:
+            raise ValueError("Missing strict_valid_bootstrap in v5_summary.json")
+    svb = meta.get("strict_valid_bootstrap")
+    if svb is not None:
+        if not isinstance(svb, dict):
+            raise ValueError("Invalid strict_valid_bootstrap structure")
+        for field in ("parents", "strata", "seed", "draws", "m_bonferroni"):
+            if svb.get(field) != saved_boot.get(field):
+                raise ValueError(f"strict_valid_bootstrap {field} mismatch against bootstrap")
+        if set(svb.get("differences", {})) != set(saved_boot.get("differences", {})):
+            raise ValueError("strict_valid_bootstrap difference keys mismatch against bootstrap")
+        primary_arms = (best_dec, "none_text", best_swap, best_ja)
+        if isinstance(arms_meta, dict) and all(
+            a in arms_meta and math.isclose(float(arms_meta[a]["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0)
+            for a in primary_arms
+        ):
+            for pk in ("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"):
+                if svb["differences"][pk] != saved_boot["differences"][pk]:
+                    raise ValueError(f"strict_valid_bootstrap primary contrast mismatch for {pk!r}")
     return {
         "verified": True,
         "protocol": "v5_study_v1",
@@ -2997,10 +3299,222 @@ def verify_v5_summary(
     }
 
 
+def recompute_cached_eval_summaries(
+    *,
+    model_key: str,
+    manifest_path: Path,
+    cache_dir: Path,
+    out_dir: Path,
+    model_dir: Path | None = None,
+) -> dict[str, Any]:
+    """Recompute v5_summary.json and v5_message_stats.json purely on CPU from cached v5_eval outputs."""
+    import torch
+    from transformers import AutoTokenizer
+
+    _, entries, manifest_sha = load_manifest(manifest_path)
+    by_split: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in entries:
+        by_split[e["split"]].append(e)
+    dev_entries = sorted(by_split["dev"], key=lambda x: x["child_id"])
+    eval_entries = sorted(by_split["v5_eval"], key=lambda x: x["child_id"])
+    entries_by_id = {e["child_id"]: e for e in entries}
+    diff_medians = _feature_difficulty_medians(dev_entries)
+
+    catalog = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
+    if model_key not in catalog:
+        raise ValueError(f"Unknown model_key: {model_key!r}")
+    expected_rev = catalog[model_key]["revision"]
+    expected_model_sha = catalog[model_key]["sha256"]
+    resolved_model_dir = Path(model_dir) if model_dir is not None else DEFAULT_MODEL_DIRS[model_key]
+
+    summary_path = out_dir / "v5_summary.json"
+    old_summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    if old_summary.get("manifest_sha256") != manifest_sha or old_summary.get("model_key") != model_key:
+        raise ValueError("Existing v5_summary.json metadata mismatch")
+    if old_summary.get("model_sha256") != expected_model_sha:
+        raise ValueError("Existing v5_summary.json model_sha256 mismatch against models.json")
+    csv_path = out_dir / old_summary["parents_csv"]
+    csv_sha = _sha256_file(csv_path)
+    if csv_sha != old_summary["parents_csv_sha256"]:
+        raise ValueError(f"v5_eval_parents.csv SHA-256 mismatch: {csv_sha} vs {old_summary['parents_csv_sha256']}")
+
+    gen_path = cache_dir / model_key / "generations" / "messages.jsonl"
+    raw_gens = {
+        json.loads(ln)["child_id"]: json.loads(ln)
+        for ln in gen_path.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    }
+    for e in eval_entries:
+        if e["child_id"] not in raw_gens:
+            raise KeyError(f"Missing cached generation for {e['child_id']}")
+        _validate_gen_row_meta(raw_gens[e["child_id"]], e, model_key, expected_rev, label="messages.jsonl")
+
+    tok = AutoTokenizer.from_pretrained(resolved_model_dir, local_files_only=True, trust_remote_code=False)
+    ckpt_dir = cache_dir / model_key / "arm_ckpts_v5_eval"
+
+    def _check_legacy_ckpt_meta(meta_obj: Mapping[str, Any], label: str) -> None:
+        if (meta_obj.get("manifest_sha256") != manifest_sha
+                or meta_obj.get("model_key") != model_key
+                or meta_obj.get("split_mode") != "v5_eval"
+                or meta_obj.get("gen_format_version") != GEN_FORMAT_VERSION):
+            raise ValueError(f"Checkpoint metadata mismatch in {label}: {meta_obj!r}")
+        if "model_sha256" in meta_obj and meta_obj["model_sha256"] != expected_model_sha:
+            raise ValueError(f"Checkpoint model_sha256 mismatch in {label}")
+        if "prereg_sha256" in meta_obj and meta_obj["prereg_sha256"] != old_summary.get("prereg_sha256"):
+            raise ValueError(f"Checkpoint prereg_sha256 mismatch in {label}")
+
+    arm_records: dict[str, list[dict[str, Any]]] = {}
+    for label in ("vision_merger_4x4", "decoder_1layer_4x4", "decoder_4layer_2x2", "post_image_tail_4x4"):
+        obj = torch.load(ckpt_dir / f"s2_{label}.pt", map_location="cpu", weights_only=True)
+        _check_legacy_ckpt_meta(obj["ckpt_meta"], f"s2_{label}.pt")
+        arm_records[f"{label}_raw"] = obj["raw"]
+        arm_records[f"{label}_linear"] = obj["linear"]
+        arm_records[f"{label}_swapped"] = obj["swapped"]
+    obj_zn = torch.load(ckpt_dir / "s2_zero_none.pt", map_location="cpu", weights_only=True)
+    _check_legacy_ckpt_meta(obj_zn["ckpt_meta"], "s2_zero_none.pt")
+    arm_records["zero_slots"] = obj_zn["zero_slots"]
+    arm_records["none_text"] = obj_zn["none_text"]
+
+    ja_arms: dict[str, dict[str, dict[str, Any]]] = {}
+    for stem in ("free_ja", "structured_ja"):
+        for lim in TOKEN_LIMITS:
+            name = f"{stem}_{lim}"
+            ja_arms[name] = {
+                e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][stem], token_limit=lim)
+                for e in eval_entries
+            }
+        for b_lim in BYTE_BUDGETS:
+            name = f"{stem}_bytes_{b_lim}"
+            ja_arms[name] = {
+                e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][stem], byte_limit=b_lim)
+                for e in eval_entries
+            }
+    for r_name in ("free_ja_regen_32", "free_ja_regen_256"):
+        lim = 32 if r_name.endswith("32") else 256
+        ja_arms[r_name] = {
+            e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][r_name], token_limit=lim)
+            for e in eval_entries
+        }
+
+    msg_stats: dict[str, dict[str, Any]] = {}
+    fact_audits: dict[str, dict[str, Any]] = {}
+    for name, m_map in ja_arms.items():
+        obj_j = json.loads((ckpt_dir / f"s3_{name}.json").read_text(encoding="utf-8"))
+        _check_legacy_ckpt_meta(obj_j["ckpt_meta"], f"s3_{name}.json")
+        arm_records[name] = obj_j["records"]
+        audits = [audit_japanese_text_facts(m_map[e["child_id"]]["text"], e["oracles"]) for e in eval_entries]
+        msg_stats[name] = {
+            "count": len(m_map),
+            "mean_sent_tokens": sum(v["sent_tokens"] for v in m_map.values()) / len(m_map),
+            "mean_utf8_bytes": sum(v["utf8_bytes"] for v in m_map.values()) / len(m_map),
+            "mean_wire_bits": sum(v["wire_bits"] for v in m_map.values()) / len(m_map),
+            "max_utf8_bytes": max(v["utf8_bytes"] for v in m_map.values()),
+            "truncated_rate": sum(v["receiver_truncated"] for v in m_map.values()) / len(m_map),
+            "eos_stop_rate": sum(v["stop_reason"] == "eos" for v in m_map.values()) / len(m_map),
+            "limit_stop_rate": sum(v["stop_reason"] in ("max_new_tokens", "byte_limit") for v in m_map.values()) / len(m_map),
+            "mean_sender_forward_calls": sum(v["sender_forward_calls"] for v in m_map.values()) / len(m_map),
+        }
+        fact_audits[name] = {
+            "reader": "automated_rule_reader_not_human",
+            "mean_extracted_claims": sum(a["extracted_claims"] for a in audits) / len(audits),
+            "mean_fact_recovery_rate": sum(a["fact_recovery_rate"] for a in audits) / len(audits),
+            "claim_accuracy": (
+                sum(a["claim_correct"] for a in audits) / max(1, sum(a["extracted_claims"] for a in audits))
+            ),
+            "unparseable_rate": sum(a["unparseable"] for a in audits) / len(audits),
+        }
+
+    for stem in ("free_ja", "structured_ja"):
+        ctrl_name = f"{stem}_256_embed_linear"
+        obj_e = torch.load(ckpt_dir / f"s4_{ctrl_name}.pt", map_location="cpu", weights_only=True)
+        _check_legacy_ckpt_meta(obj_e["ckpt_meta"], f"s4_{ctrl_name}.pt")
+        arm_records[ctrl_name] = obj_e["records"]
+    for k_dim in QUANT_DIMS:
+        q_name = f"quant_{k_dim}_linear"
+        obj_q = torch.load(ckpt_dir / f"s6_{q_name}.pt", map_location="cpu", weights_only=True)
+        _check_legacy_ckpt_meta(obj_q["ckpt_meta"], f"s6_{q_name}.pt")
+        arm_records[q_name] = obj_q["records"]
+
+    arm_summaries: dict[str, dict[str, Any]] = {}
+    for name, recs in arm_records.items():
+        s = _summarize_arm_records(recs, entries_by_id, diff_medians)
+        pmap = _parent_scores_from_records(recs)
+        pmap_strict = _parent_scores_from_records(recs, strict_valid=True)
+        s["parent_mean_accuracy"] = sum(v["mean_score"] for v in pmap.values()) / len(pmap)
+        s["strict_valid_parent_mean_accuracy"] = sum(v["mean_score"] for v in pmap_strict.values()) / len(pmap_strict)
+        arm_summaries[name] = s
+
+    if set(arm_summaries) != set(old_summary["arms"]):
+        raise ValueError("Arm set mismatch between cached checkpoints and existing v5_summary.json")
+    for aname, s in arm_summaries.items():
+        old_a = old_summary["arms"][aname]
+        if not math.isclose(float(s["accuracy"]), float(old_a["accuracy"]), rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(f"accuracy changed during CPU recompute for {aname!r}")
+        if not math.isclose(float(s["parent_mean_accuracy"]), float(old_a["parent_mean_accuracy"]), rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(f"parent_mean_accuracy changed during CPU recompute for {aname!r}")
+
+    parent_by_arm = {name: _parent_scores_from_records(recs) for name, recs in arm_records.items()}
+    parent_strict_by_arm = {name: _parent_scores_from_records(recs, strict_valid=True) for name, recs in arm_records.items()}
+    pids = sorted(parent_by_arm["none_text"])
+    strata = [parent_by_arm["none_text"][p]["stratum"] for p in pids]
+    best_dec = old_summary["best_decoder_arm"]
+    best_swap = old_summary["best_decoder_swapped_arm"]
+    best_ja = old_summary["best_ja_arm"]
+    best_ja_emb = old_summary["best_ja_embed_arm"]
+
+    def _mk_diffs(p_map):
+        return {
+            "best_decoder_minus_none": [p_map[best_dec][p]["mean_score"] - p_map["none_text"][p]["mean_score"] for p in pids],
+            "best_decoder_minus_swapped": [p_map[best_dec][p]["mean_score"] - p_map[best_swap][p]["mean_score"] for p in pids],
+            "best_decoder_minus_best_ja": [p_map[best_dec][p]["mean_score"] - p_map[best_ja][p]["mean_score"] for p in pids],
+            "best_decoder_minus_vision_merger_linear": [p_map[best_dec][p]["mean_score"] - p_map["vision_merger_4x4_linear"][p]["mean_score"] for p in pids],
+            "best_decoder_minus_best_ja_embed_linear": [p_map[best_dec][p]["mean_score"] - p_map[best_ja_emb][p]["mean_score"] for p in pids],
+            "free_ja_8192_minus_32": [p_map["free_ja_8192"][p]["mean_score"] - p_map["free_ja_32"][p]["mean_score"] for p in pids],
+            "quant_32_minus_free_ja_bytes_520": [p_map["quant_32_linear"][p]["mean_score"] - p_map["free_ja_bytes_520"][p]["mean_score"] for p in pids],
+            "quant_128_minus_free_ja_bytes_2056": [p_map["quant_128_linear"][p]["mean_score"] - p_map["free_ja_bytes_2056"][p]["mean_score"] for p in pids],
+            "quant_32_minus_structured_ja_bytes_520": [p_map["quant_32_linear"][p]["mean_score"] - p_map["structured_ja_bytes_520"][p]["mean_score"] for p in pids],
+            "quant_128_minus_structured_ja_bytes_2056": [p_map["quant_128_linear"][p]["mean_score"] - p_map["structured_ja_bytes_2056"][p]["mean_score"] for p in pids],
+        }
+
+    boot = stratified_paired_bootstrap_bonferroni(
+        _mk_diffs(parent_by_arm), strata,
+        primary_keys=("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"),
+        draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=3,
+    )
+    if boot != old_summary["bootstrap"]:
+        raise ValueError("Recomputed bootstrap differs from existing v5_summary.json")
+    strict_boot = stratified_paired_bootstrap_bonferroni(
+        _mk_diffs(parent_strict_by_arm), strata,
+        primary_keys=("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"),
+        draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=3,
+    )
+
+    new_summary = dict(old_summary)
+    new_summary["arms"] = arm_summaries
+    new_summary["bootstrap"] = boot
+    new_summary["strict_valid_bootstrap"] = strict_boot
+    msg_doc = {
+        "protocol": "v5_message_stats_v1",
+        "gate_verdict_allowed": False,
+        "message_stats": msg_stats,
+        "fact_audits": fact_audits,
+    }
+    msg_sha = _write_json_lf(out_dir / "v5_message_stats.json", msg_doc)
+    sum_sha = _write_json_lf(summary_path, new_summary)
+    verified = verify_v5_summary(summary_path, manifest_path=manifest_path)
+    return {
+        "recomputed": True,
+        "parents_csv_sha256": csv_sha,
+        "v5_summary_sha256": sum_sha,
+        "v5_message_stats_sha256": msg_sha,
+        "verified": verified["verified"],
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--stage", choices=("start-check", "extract-and-generate", "train-and-eval"))
+    mode.add_argument("--stage", choices=("start-check", "extract-and-generate", "train-and-eval", "recompute-eval-summary"))
     mode.add_argument("--verify", type=pf._non_empty_path)
     parser.add_argument("--manifest", type=pf._non_empty_path, default=DEFAULT_MANIFEST)
     parser.add_argument("--image-dir", type=pf._non_empty_path, default=DEFAULT_IMAGE_DIR)
@@ -3019,6 +3533,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         res = _run_start_check(args)
     elif args.stage == "extract-and-generate":
         res = _run_extract_and_generate(args)
+    elif args.stage == "recompute-eval-summary":
+        res = recompute_cached_eval_summaries(
+            model_key=args.model_key,
+            manifest_path=args.manifest,
+            cache_dir=args.cache_dir,
+            out_dir=args.out_dir,
+            model_dir=args.model_dir,
+        )
     else:
         res = _run_train_and_eval(args)
     print(json.dumps(res, indent=2, ensure_ascii=False, allow_nan=False))

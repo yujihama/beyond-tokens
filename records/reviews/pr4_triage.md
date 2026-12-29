@@ -67,16 +67,39 @@
 
 ## 2回目オーナーレビューおよび `V5-02`〜`V5-05` 実施対応記録
 
-2026-12-29〜2026-12-30 に受領した2回目オーナーレビュー（[`pullrequestreview-6540386831`](https://github.com/yujihama/beyond-tokens/pull/4#pullrequestreview-6540386831)、対象 HEAD: `79a9d01`）の全3インライン指摘、内部静的監査（`#115`）の `[P2]` 2件、および範囲拡張コメント（[`issuecomment-8176254212`](https://github.com/yujihama/beyond-tokens/pull/4#issuecomment-8176254212)）への対応を記録します。`records/vision_preflight_{2b_cpu,2b_cuda,4b_cuda}.json`、`docs/Signal_Research_Plan.pdf`、および凍結された PR #1〜#3 のファイルは変更されていません。コミットハッシュおよび外部レビュー（Astra / Fable）スレッドリンクは、コミット・差分レビュー完了後に確定値へ更新します。
+2026-12-29〜2026-12-30 に受領した2回目オーナーレビュー（[`pullrequestreview-6540386831`](https://github.com/yujihama/beyond-tokens/pull/4#pullrequestreview-6540386831)、対象 HEAD: `79a9d01`）の全3インライン指摘、内部静的監査（`#115`）の `[P2]` 2件、および範囲拡張コメント（[`issuecomment-8176254212`](https://github.com/yujihama/beyond-tokens/pull/4#issuecomment-8176254212)）への対応を記録します。`records/vision_preflight_{2b_cpu,2b_cuda,4b_cuda}.json`、`docs/Signal_Research_Plan.pdf`、および凍結された PR #1〜#3 のファイルは変更されていません。これらの変更はローカルコミット `301091b`（`301091b6debf56116ddf6c48c7ea52c3c28445f3`）に反映されました。
 
 | ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
 |---|---|---|---|
-| `5082174562` | `[P2]` 進捗表 `persist` の編集側キー限定更新 | 採択・実装済み（コミット前） | `scripts/build_tracker.py` の `persist(target = "both")` を変更し、`edit()` が `"visual"` / `"plan"` を、旧形式・`visual` なし `v3` 取込が `"plan"` のみを書き込むよう分離し、`Signal_Tracker.html` を再生成。`tests/test_tracker.js` に2タブ逆順・並行編集の回帰テストを追加し通過。 |
-| `5082174571` | `[P3]` `key.visual` と `visualKey` の競合時双方保持 | 採択・実装済み（コミット前） | `scripts/build_tracker.py` に `conflictVisual` と `sameVisual()` を追加し、不一致時は `key.visual` を削除せず双方保持して警告を表示し、`visual` 付き `v3` JSON 取込時のみ解除する挙動を実装。回帰テスト追加・`node tests/test_tracker.js` 通過。 |
-| `5082174579` | 切り詰め／空の埋め込み `icc_profile` の拒否 | 採択・実装済み（コミット前） | `experiments/vision/preflight.py` `_load_resized_rgb` で `exif_transpose` 前後に `"icc_profile" in info` の存在確認と値検証を分離し、`None`・非bytes・空 bytes を `ValueError` で拒否。回転＋切り詰め JPEG・空 `b""` ICC テストを追加し、`beyond-tokens-vision-venv` で `test_vision_preflight.py` `9/9 OK`（スキップ0）。 |
-| `#115` `[P2]` 2件 | `hasUnmigratedVisual` 下での `persist("plan")` 上書きおよび `visualBlocked` 時破損データ書込 | 採択・実装済み（コミット前） | `hasUnmigratedVisual && !visualBlocked` ガードと `existingVis = localStorage.getItem(visualKey)` 事前確認（非 null かつ不一致なら `conflictVisual` へ昇格）を追加し、回帰テスト6・7を追加。`node tests/test_tracker.js` 通過。 |
-| `issuecomment-8176254212` | `V5-02`〜`V5-05` の本PR内実施と事前登録・実測報告・V6候補設定の記録 | 採択・計測完了（コミット前） | [dataset.py](../../experiments/vision/dataset.py)・[v5_manifest.json](../../experiments/vision/v5_manifest.json)（CC0 `384` 親・`576` 枚）・[v5_study.py](../../experiments/vision/v5_study.py) を実装し、Stage A（`V5-03`）・Stage B（`dev` 凍結）・Stage C（[preregistration_V5.md](../preregistration_V5.md)）・Stage D（`v5_eval` 再学習なし評価、全 `gate_verdict_allowed=false`、判定**保留**）を完了。[visual_v5_pr4.md](../visual_v5_pr4.md) と `results/vision/v5_study/*` に記録。`test_vision_v5.py` `13/13 OK`（両仮想環境）、`v5_study --verify` `verified=true`。 |
+| `5082174562` | `[P2]` 進捗表 `persist` の編集側キー限定更新 | 採択・完了 | コミット `301091b`（`scripts/build_tracker.py`、`Signal_Tracker.html`、`tests/test_tracker.js`）で `persist(target = "both")` を変更し、`edit()` が `"visual"` / `"plan"` を、旧形式・`visual` なし `v3` 取込が `"plan"` のみを書き込むよう分離。2タブ逆順・並行編集の回帰テスト通過。 |
+| `5082174571` | `[P3]` `key.visual` と `visualKey` の競合時双方保持 | 採択・完了 | コミット `301091b` で `conflictVisual` と `sameVisual()` を追加し、不一致時は `key.visual` を削除せず双方保持して警告を表示し、`visual` 付き `v3` JSON 取込時のみ解除する挙動を実装。 |
+| `5082174579` | 切り詰め／空の埋め込み `icc_profile` の拒否 | 採択・完了 | コミット `301091b`（`experiments/vision/preflight.py`、`tests/test_vision_preflight.py`）で `exif_transpose` 前後に `"icc_profile" in info` の存在確認と値検証を分離し、`None`・非bytes・空 bytes を `ValueError` で拒否。`vision-venv` で `test_vision_preflight.py` `9/9 OK`（スキップ0）。 |
+| `#115` `[P2]` 2件 | `hasUnmigratedVisual` 下での `persist("plan")` 上書きおよび `visualBlocked` 時破損データ書込 | 採択・完了 | コミット `301091b` で `hasUnmigratedVisual && !visualBlocked` ガードと `existingVis = localStorage.getItem(visualKey)` 事前確認を追加し、回帰テスト6・7通過。 |
+| `issuecomment-8176254212` | `V5-02`〜`V5-05` の本PR内実施と事前登録・実測報告・V6候補設定の記録 | 採択・計測完了 | コミット `301091b` で [dataset.py](../../experiments/vision/dataset.py)・[v5_manifest.json](../../experiments/vision/v5_manifest.json)（CC0 `384` 親・`576` 枚）・[v5_study.py](../../experiments/vision/v5_study.py)・[preregistration_V5.md](../preregistration_V5.md)・[visual_v5_pr4.md](../visual_v5_pr4.md)・`results/vision/v5_study/*` を追加（全 `gate_verdict_allowed=false`、判定**保留**）。 |
 
-### 外部差分レビュー（予定欄）
+## Round 1 外部レビュー（`301091b`、`V5-02`〜`V5-05`）への対応記録
 
-- コミット確定後に実施する外部レビュー（Astra / Fable）のリンクと採否をここに追記します（未実施）。
+2026-12-30 に受領した Round 1 外部レビュー2件（対象 HEAD: `301091b`、GPU再測定なし、凍結10ファイル不変）への対応を記録します。コード・テスト修正および CPU 再集計結果は未コミットの作業ツリーへ反映されており、コミット確定後に Round 2 差分確認を実施します。
+
+- [Review PR4 V5 Study (GPT-6.3-Astra): 6540386831 \& V5-02..V5-05](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:9759f87dbe4fae49f1c100fc62d251ef97b5b2261d7a1d59c2f3bee823857f8d)（`CHANGES_REQUESTED`、`0 [P1]`、`5 [P2]`、`3 [P3]`）
+- [Review PR4 V5 Study (Claude Fable 5.2): 6540386831 \& V5-02..V5-05](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:9bbeced06210138205a18daa06f9359b185e68ab16e3ed15d186f7095cefbd5f)（`CHANGES_REQUESTED`、`0 [P1]`、`4 [P2]`、`4 [P3]`）
+
+| ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+|---|---|---|---|
+| `V5-R1-A1`・`V5-R1-F6b` | `hasUnmigratedVisual` 下で別タブが `visualKey` を作成した後に `V6` 等を編集した場合の両方保持 | 採択・実装済み | `scripts/build_tracker.py` に `visualInPlanKey`・`writePlanVisualOnly()` を追加し、`existingVis !== null && !sameVisual(...)` 時は `visualKey` を上書きせず `conflictVisual` を `key.visual` に保持。`tests/test_tracker.js` 回帰8を追加・通過。 |
+| `V5-R1-A2`・`V5-R1-F2` | 強制選択採点と `A`〜`D` 外誤答扱いの記述差および `strict_valid_*` 感度集計 | 採択・再集計済み | `v5_study.py` で `strict_valid_score` / `strict_valid_accuracy` / `strict_valid_parent_mean_accuracy` / `strict_valid_bootstrap` を追加し、CPU 再集計で `v5_summary.json` を更新（主比較3件の差 `0.000000`）。[visual_v5_pr4.md](../visual_v5_pr4.md) に8条件の表と変化した補助2比較の区間を記録。 |
+| `V5-R1-A3`・`V5-R1-F1` | `results/vision/v5_study/*.csv` の LF 改行属性 | 採択・実装済み | `.gitattributes` 4行目に `results/vision/v5_study/*.csv text eol=lf` を追記（`*.csv text eol=crlf` 維持）。`git check-attr eol` で `eol: lf` を確認。 |
+| `V5-R1-A4`・`V5-R1-F4` | `extract-and-generate` の既定分割と `v5_eval` 事前登録・`dev_selection.json` 検査 | 採択・実装済み | 既定 `target_splits` を `("train", "dev")` に変更し、`"v5_eval"` 含む実行では `gpu_lock` 取得前に `--prereg-path` と `dev_selection.json`（`manifest_sha256`・`model_key` 一致）を必須化、出力に `prereg_sha256` を保存。既存 [extract_summary_4b_v5_eval.json](../../results/vision/v5_study/extract_summary_4b_v5_eval.json) が検査追加前の実行であることを [visual_v5_pr4.md](../visual_v5_pr4.md) に明記。 |
+| `V5-R1-A5` | 信号 `.pt`・`messages.jsonl`・チェックポイントのメタデータ照合 | 採択・実装済み | `_expected_signal_meta` / `_load_and_validate_signal_pt` を追加し、`srgb_448_sha256`・`model_key`・`revision`・`layer_indices` 不一致を拒否。`messages.jsonl` / `partial_*.jsonl` / `ckpt_meta` にも照合項目を保存し、単体テスト通過。 |
+| `V5-R1-A6` | `_message_variant` の上限長ちょうどでの EOS 終了と切断の分離 | 採択・再集計済み | `token_limit` / `byte_limit` の `receiver_truncated`・`stop_reason` 判定を修正し、`eos_stop_rate` / `limit_stop_rate` を追加。CPU 再集計で `free_ja_regen_32` 切断率が `0.8047` → `0.7734`（長さ32で `eos` の `4` 件を分離）に更新された点を [visual_v5_pr4.md](../visual_v5_pr4.md) に反映。 |
+| `V5-R1-A7`・`V5-R1-F7` | `m_bonferroni=1` 時の `lower98_33`/`upper98_33` キー抑制 | 採択・実装済み | `stratified_paired_bootstrap_bonferroni` で `m_bonferroni <= 1` 時は省略、`m_bonferroni != 3` 時は動的キー名へ変更。凍結 `dev_start_check.json` が修正前保存である旨を [visual_v5_pr4.md](../visual_v5_pr4.md) に明記。 |
+| `V5-R1-A8` | `audit_japanese_text_facts` の複数行単一象限見出し追跡 | 採択・再集計済み | `active_quad` 行単位追跡を実装し、`v5_message_stats.json` を再集計（`structured_ja_2048` 読取請求数 `0.375` → `16.3984`、再現率 `0.0273` → `0.5313` 等、依然 `automated_rule_reader_not_human`）。[visual_v5_pr4.md](../visual_v5_pr4.md) に反映。 |
+| `V5-R1-F3` | `docs/plan.md` 28.3節3項の停止規定からの逸脱明記 | 採択・実装済み | `select_start_check_model` の docstring、[plan.md](../../docs/plan.md) 621行、および [visual_v5_pr4.md](../visual_v5_pr4.md) で、両方未達時の課題見直し規定から逸脱した PR #4 診断計測（判定保留）である旨を明記。 |
+| `V5-R1-F5` | 競合時の別側画像記録を書き出すUIボタン | 採択・実装済み | `scripts/build_tracker.py` に `#conflict-save`（`未統合の画像記録を保存する`）と `syncConflictUI()` を追加し、`Signal_Tracker_conflict.json` ダウンロード・再取込解除の回帰10を追加・通過。 |
+| `V5-R1-F6a` | 容量超過中の `V5` 編集内容の保持と回復後移行 | 採択・実装済み | `hasUnmigratedVisual && !visualBlocked && writeVisual` 時に `unmigratedVisual` を更新して `key.visual` へ保持し、回復後の `persist("plan")` で移行する回帰9を追加・通過。 |
+| `V5-R1-F8a` | `visual_v5_pr4.md` の保留条件重複の整理 | 採択・完了 | 冒頭と最終節の重複を削除し、`## 要約` と `## V5-03` の各1回に整理。 |
+| `V5-R1-F8b` | `experiments/vision/README.md` 15行の述語終了 | 採択・完了 | [README.md](../../experiments/vision/README.md) 15行の括弧内を述語止めへ修正。 |
+
+### Round 2 差分レビュー（予定欄）
+
+- 上記修正のコミット確定後に実施する Round 2 差分レビューのリンクと採否をここに追記します（未実施）。

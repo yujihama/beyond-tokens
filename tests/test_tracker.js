@@ -292,6 +292,9 @@ const importJSON = async obj=>{
   let setItemHook = (k,v)=>storage.set(k,v);
   function createTab() {
     const tabNodes = new Map();
+    const downloads = [];
+    const blobs = new Map();
+    let blobSeq = 0;
     for (const match of html.matchAll(/<[^>]*?\sid="([^"]+)"[^>]*>/g)) {
       const [, id] = match;
       const attrs = {};
@@ -310,8 +313,21 @@ const importJSON = async obj=>{
       assert(tabNodes.has(id), 'Missing element: '+id);
       return tabNodes.get(id);
     };
+    class MockBlob {
+      constructor(parts, opts) { this.text = parts.join(''); this.type = opts?.type || ''; }
+    }
     const ctx = vm.createContext({
-      document: {getElementById:el, querySelectorAll:()=>[], documentElement:{classList:{add(){}}}},
+      document: {
+        getElementById:el, querySelectorAll:()=>[], documentElement:{classList:{add(){}}},
+        createElement:()=>({href:'', download:'', click(){ downloads.push({name:this.download, text:blobs.get(this.href).text}); }, remove(){}}),
+        body:{append(){}}
+      },
+      Blob: MockBlob,
+      URL: {
+        createObjectURL: b=>{ const u='blob:'+(++blobSeq); blobs.set(u,b); return u; },
+        revokeObjectURL: u=>blobs.delete(u)
+      },
+      setTimeout: ()=>0,
       localStorage: {getItem:k=>storage.get(k)??null, setItem:(k,v)=>setItemHook(k,v)},
       confirm:()=>true
     });
@@ -320,6 +336,7 @@ const importJSON = async obj=>{
     return {
       run: exec,
       element: el,
+      downloads,
       state: ()=>JSON.parse(exec('JSON.stringify(state)')),
       set: (id, value)=>{
         const node = el(id);
@@ -451,5 +468,82 @@ const importJSON = async obj=>{
   assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '破損未移行メモ');
   assert.equal(blockedMigTab.run('hasUnmigratedVisual'), true);
   assert.equal(blockedMigTab.run('visualBlocked'), true);
+  // Regression 8 (V5-R1-A1/F6b): hasUnmigratedVisual + concurrent visualKey + V6 edit preserves both sides and downloads both valid JSONs.
+  storage.clear();
+  const r8Pending = {
+    ...copy.visual,
+    studies: [{id:'V5',note:'未移行側メモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  const r8Other = {
+    ...copy.visual,
+    studies: [{id:'V5',note:'別タブメモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  storage.set(planKey, JSON.stringify({...prior, visual: r8Pending}));
+  setItemHook = (k, v) => {
+    if (k===visKey) throw new Error('QuotaExceededError');
+    return storage.set(k, v);
+  };
+  let r8Tab;
+  try {
+    r8Tab = createTab();
+    assert.equal(r8Tab.run('hasUnmigratedVisual'), true);
+  } finally {
+    setItemHook = (k, v) => storage.set(k, v);
+  }
+  storage.set(visKey, JSON.stringify(r8Other));
+  r8Tab.set('V6-note', 'タブAのV6編集');
+  assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '別タブメモ');
+  assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '未移行側メモ');
+  assert.equal(JSON.parse(storage.get(planKey)).visual.studies[1].note, 'タブAのV6編集');
+  assert.equal(r8Tab.element('conflict-save').hidden, false);
+  r8Tab.element('save').onclick();
+  r8Tab.element('conflict-save').onclick();
+  assert.equal(r8Tab.downloads.length, 2);
+  const r8Main = JSON.parse(r8Tab.downloads[0].text);
+  const r8Alt = JSON.parse(r8Tab.downloads[1].text);
+  assert.equal(r8Tab.downloads[1].name, 'Signal_Tracker_conflict.json');
+  assert.equal(r8Main.visual.studies[0].note, '未移行側メモ');
+  assert.equal(r8Main.visual.studies[1].note, 'タブAのV6編集');
+  assert.equal(r8Alt.visual.studies[0].note, '別タブメモ');
+  r8Tab.run('validate('+JSON.stringify(r8Main)+')');
+  r8Tab.run('validate('+JSON.stringify(r8Alt)+')');
+  // Regression 9 (V5-R1-F6a): quota-blocked V5 edit persists in planKey.visual and migrates when quota recovers.
+  storage.clear();
+  storage.set(planKey, JSON.stringify({...prior, visual: r8Pending}));
+  setItemHook = (k, v) => {
+    if (k===visKey) throw new Error('QuotaExceededError');
+    return storage.set(k, v);
+  };
+  let r9Tab;
+  try {
+    r9Tab = createTab();
+    assert.equal(r9Tab.run('hasUnmigratedVisual'), true);
+    r9Tab.set('V5-note', '制限中V5更新');
+    assert.equal(storage.has(visKey), false);
+    assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '制限中V5更新');
+  } finally {
+    setItemHook = (k, v) => storage.set(k, v);
+  }
+  r9Tab.set('T01-note', '制限解除後T01');
+  assert.equal(r9Tab.run('hasUnmigratedVisual'), false);
+  assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '制限中V5更新');
+  assert(!('visual' in JSON.parse(storage.get(planKey))));
+  assert.equal(JSON.parse(storage.get(planKey)).tasks[0].note, '制限解除後T01');
+  // Regression 10 (V5-R1-F5): conflictTab #conflict-save downloads key.visual side and re-import resolves conflict.
+  storage.clear();
+  storage.set(visKey, JSON.stringify(oldVis));
+  storage.set(planKey, JSON.stringify({...prior, visual: newVis}));
+  const r10Tab = createTab();
+  assert.equal(r10Tab.element('conflict-save').hidden, false);
+  r10Tab.element('conflict-save').onclick();
+  assert.equal(r10Tab.downloads.length, 1);
+  assert.equal(r10Tab.downloads[0].name, 'Signal_Tracker_conflict.json');
+  const r10Alt = JSON.parse(r10Tab.downloads[0].text);
+  assert.equal(r10Alt.visual.studies[0].note, '新メモ');
+  await r10Tab.importJSON(r10Alt);
+  assert.equal(r10Tab.run('conflictVisual'), undefined);
+  assert.equal(r10Tab.element('conflict-save').hidden, true);
+  assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '新メモ');
+  assert(!('visual' in JSON.parse(storage.get(planKey))));
   console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives, v3 import and separate V5/V6 records.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

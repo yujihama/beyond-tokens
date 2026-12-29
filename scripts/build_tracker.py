@@ -281,6 +281,7 @@ a{color:var(--sea)}
   <div><small>LOCAL LLM　/　SIGNAL LAB</small><h1>モデル間通信の実験結果を記録する</h1></div>
   <div class="actions interactive">
     <button class="primary" id="save">JSONを保存する</button>
+    <button id="conflict-save" hidden>未統合の画像記録を保存する</button>
     <button id="load">JSONを読み込む</button>
     <input id="file" type="file" accept=".json,application/json" hidden>
     <button id="csv">CSVを保存する</button>
@@ -479,6 +480,7 @@ let visualBlocked = false;
 let hasUnmigratedVisual = false;
 let unmigratedVisual;
 let conflictVisual;
+let visualInPlanKey = false;
 const visualRows = () => [...state.visual.tasks,...state.visual.studies];
 const byId = id => id.startsWith("V") ? visualRows().find(r => r.id===id)
                 : id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
@@ -492,6 +494,23 @@ function message(text, warn=false) {
 function sameVisual(rawVis, savedText) {
   try { return JSON.stringify(rawVis) === JSON.stringify(JSON.parse(savedText)); }
   catch { return false; }
+}
+
+function syncConflictUI() {
+  $("conflict-save").hidden = conflictVisual===undefined;
+}
+
+function writePlanVisualOnly(visPayload) {
+  if (blocked) return false;
+  try {
+    const raw = localStorage.getItem(key);
+    const base = raw!==null
+      ? validatePlan(JSON.parse(raw))
+      : {version:state.version, archive:state.archive, tasks:state.tasks, gates:state.gates};
+    base.visual = visPayload;
+    localStorage.setItem(key, JSON.stringify(base));
+    return true;
+  } catch { return false; }
 }
 
 function restore() {
@@ -509,6 +528,7 @@ function restore() {
     hasUnmigratedVisual = false;
     unmigratedVisual = undefined;
     conflictVisual = undefined;
+    visualInPlanKey = false;
     message("記録を読み込むには「JSONを読み込む」を選択してください。");
     return;
   }
@@ -517,6 +537,7 @@ function restore() {
   hasUnmigratedVisual = false;
   unmigratedVisual = undefined;
   conflictVisual = undefined;
+  visualInPlanKey = false;
   const next = blank();
   if (savedPlan!==null) {
     try {
@@ -570,31 +591,56 @@ function persist(target = "both") {
   const writePlan = target==="plan" || target==="both";
   const writeVisual = target==="visual" || target==="both";
   let failed = false;
+  let planVisualWritten = false;
+  if (hasUnmigratedVisual && !visualBlocked && writeVisual) {
+    unmigratedVisual = JSON.parse(JSON.stringify(state.visual));
+  }
   if (hasUnmigratedVisual && !visualBlocked) {
-    try {
-      const existingVis = localStorage.getItem(visualKey);
-      if (existingVis!==null) {
-        if (!sameVisual(unmigratedVisual, existingVis)) conflictVisual = unmigratedVisual;
-        hasUnmigratedVisual = false;
-        unmigratedVisual = undefined;
-      } else {
-        localStorage.setItem(visualKey, JSON.stringify(writeVisual ? state.visual : unmigratedVisual));
-        hasUnmigratedVisual = false;
-        unmigratedVisual = undefined;
+    let existingVis = null;
+    let readOk = true;
+    try { existingVis = localStorage.getItem(visualKey); }
+    catch {
+      readOk = false;
+      if (writeVisual) {
+        failed = true;
+        if (!writePlan && !writePlanVisualOnly(unmigratedVisual)) failed = true;
       }
-      if (!hasUnmigratedVisual && !writePlan && !blocked && conflictVisual===undefined) {
-        try {
-          const raw = localStorage.getItem(key);
-          if (raw!==null) {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed==="object" && "visual" in parsed) {
-              delete parsed.visual;
-              localStorage.setItem(key, JSON.stringify(parsed));
-            }
+    }
+    if (readOk && existingVis!==null) {
+      if (!sameVisual(unmigratedVisual, existingVis)) {
+        conflictVisual = unmigratedVisual;
+        visualInPlanKey = true;
+      }
+      hasUnmigratedVisual = false;
+      unmigratedVisual = undefined;
+      if (conflictVisual!==undefined && !writePlan) {
+        if (!writePlanVisualOnly(conflictVisual)) failed = true;
+        else planVisualWritten = true;
+      }
+    } else if (readOk) {
+      try {
+        localStorage.setItem(visualKey, JSON.stringify(unmigratedVisual));
+        hasUnmigratedVisual = false;
+        unmigratedVisual = undefined;
+      } catch {
+        if (writeVisual) {
+          failed = true;
+          if (!writePlan && !writePlanVisualOnly(unmigratedVisual)) failed = true;
+        }
+      }
+    }
+    if (!hasUnmigratedVisual && !writePlan && !blocked && conflictVisual===undefined) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw!==null) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed==="object" && "visual" in parsed) {
+            delete parsed.visual;
+            localStorage.setItem(key, JSON.stringify(parsed));
           }
-        } catch {}
-      }
-    } catch {}
+        }
+      } catch {}
+    }
   }
   if (writePlan && !blocked) {
     try {
@@ -607,9 +653,15 @@ function persist(target = "both") {
     } catch { failed = true; }
   }
   if (writeVisual && !visualBlocked && !hasUnmigratedVisual) {
-    try { localStorage.setItem(visualKey, JSON.stringify(state.visual)); }
-    catch { failed = true; }
+    if (visualInPlanKey) {
+      conflictVisual = JSON.parse(JSON.stringify(state.visual));
+      if (!writePlan && !planVisualWritten && !writePlanVisualOnly(conflictVisual)) failed = true;
+    } else {
+      try { localStorage.setItem(visualKey, JSON.stringify(state.visual)); }
+      catch { failed = true; }
+    }
   }
+  syncConflictUI();
   if (failed)
     message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
   else if (blocked || visualBlocked || hasUnmigratedVisual || conflictVisual!==undefined)
@@ -679,6 +731,7 @@ function update() {
   const shown = work.filter(visible);
   $("selection").textContent = shown.length+"件の作業が表示されています。判定欄は作業の完了状況にかかわらず表示されます。";
   $("next").disabled = !shown.some(t => !byId(t.id).done);
+  syncConflictUI();
   notesLabel();
 }
 
@@ -762,6 +815,7 @@ async function importFile(e) {
       hasUnmigratedVisual = false;
       unmigratedVisual = undefined;
       conflictVisual = undefined;
+      visualInPlanKey = false;
       state = candidate;
       fill();
       persist("both");
@@ -806,6 +860,21 @@ function start() {
   };
   $("print").onclick = () => window.print();
   $("save").onclick = () => download(JSON.stringify(state,null,2),"json");
+  $("conflict-save").onclick = () => {
+    if (conflictVisual===undefined) return;
+    let alt = conflictVisual;
+    if (visualInPlanKey) {
+      try {
+        const raw = localStorage.getItem(visualKey);
+        if (raw!==null) alt = JSON.parse(raw);
+      } catch {}
+    }
+    try {
+      download(JSON.stringify({...state, visual:validateVisual(alt)},null,2),"json","Signal_Tracker_conflict");
+    } catch {
+      message("未統合の画像試験の記録をJSONに保存できません。",true);
+    }
+  };
   $("archive-save").onclick = () => {
     if (state.archive) download(JSON.stringify(state.archive,null,2),"json","Signal_Tracker_previous");
   };
