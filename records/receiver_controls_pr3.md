@@ -20,7 +20,7 @@
 | ⑥ 正しい部品番号のみ | 1.5B | 225 | 235 | 220 | 212 | 242（94.5%） |
 | ⑥ 正しい部品番号のみ | 4B | 151 | 154 | 231 | 140 | 142（55.5%） |
 
-この再集計では2ボタン内積による `logits` 欄が使われます。[diagnostics_v2.json](../results/model_screening/diagnostics_v2.json)には、2ボタン内積と全語彙射影の予測が食い違う件数（`two_button_vs_full_vocab_disagree_count`）が少数記録されています。内訳は `1.5B` で7条件各1〜4件、`4B` で `calibration.orig_h5_explicit` 1件、`h5_explicit_swapped` 2件、`h5_full_swapped` 2件、`h5_single_bridge_shared` 2件、`h6_explicit_isolated_membership` 1件です。
+この再集計では2ボタン内積による `logits` 欄が使われ、`paired.py` 自体は `diagnostics_v2_rows.jsonl` のみを読み、`CASES_SHA256`（`2d8ccccb1783b4572e5c89b3bae6aeadedc050d33a95363ac6fff3424d9ae8bb`）を照合します。[diagnostics_v2.json](../results/model_screening/diagnostics_v2.json)には、2ボタン内積と全語彙射影の予測が食い違う件数（`two_button_vs_full_vocab_disagree_count`）が少数記録されています。内訳は `1.5B` で7条件各1〜4件、`4B` で `calibration.orig_h5_explicit` 1件、`h5_explicit_swapped` 2件、`h5_full_swapped` 2件、`h5_single_bridge_shared` 2件、`h6_explicit_isolated_membership` 1件です。
 
 各配置で「はい」のロジットから「いいえ」のロジットが引かれます。2配置の差の平均が正なら「はい」、負なら「いいえ」と判定されます。同点は0.5点とされ、今回は0件でした。単独配置の採点ではPR #2と同様に、同点時に先頭の記号（`0` または `A`）が選ばれます。層別ブートストラップは10,000回、シードは `20261227` です。
 
@@ -57,14 +57,14 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 
 ### ⑤で回答記号と表示順の影響を分けた結果を示す
 
-質問は「対象区画の両経路に共通する橋は2本以上あるか」です。質問文中に漢数字の本数語（`零本`、`一本`、`二本`）は含まれません。通信なし（`none`）、全経路（`full`）、漢数字で3区画の本数を明記（`explicit`）、同じ本数を算用数字で明記（`arabic`）の4条件で、次の4配置を比較しました。
+質問は「対象区画の両経路に共通する橋は2本以上あるか」です。質問文中に漢数字の本数語（`零本`、`一本`、`二本`）は含まれません。通信なし（`none`）、全経路（`full`）、漢数字で3区画の本数を明記（`explicit`）、同じ本数を算用数字で明記（`arabic`）の4条件で、次の4配置を比較しました。表は元配置が `0: はい`・`1: いいえ`（`yes_button=0`、256問中128問）となる1例を示します。
 
 | 配置名 | 1行目 | 2行目 | 元の配置から変えるもの |
 |---|---|---|---|
 | `01_original` | `0` はい | `1` いいえ | 変更なし |
 | `10_original` | `1` いいえ | `0` はい | 各選択肢の表示位置 |
-| `01_swapped` | `1` はい | `0` いいえ | 各選択肢に対応する回答記号 |
-| `10_swapped` | `0` いいえ | `1` はい | PR #2で同時に変更された2要素 |
+| `01_swapped` | `0` いいえ | `1` はい | PR #2で同時に変更された2要素（表示位置と回答記号） |
+| `10_swapped` | `1` はい | `0` いいえ | 各選択肢に対応する回答記号 |
 
 表示順ごとの2配置（`original` と `swapped`）の採点と統合結果（`delta_vs_mean` は統合正答率から2配置の単純平均を引いた差、95%信頼区間は親事例単位・層別・10,000回・シード `20261227`）を次に示します。
 
@@ -189,7 +189,7 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 | `membership_unchanged`（65） | 4B | `10` | 0.0000 | 0.0000 | 0.0000 | 1.0000 | 0.0000 [0.0000, 0.0000] |
 | `membership_unchanged`（65） | 4B | `11` | 0.0000 | 0.0000 | 0.0000 | 1.0000 | 0.0000 [0.0000, 0.0000] |
 
-両モデルとも、区画から橋への対応表を加えると初回の説明の有無にかかわらず正答率が低下しました。`11` では両モデルとも `true_minus_other_11=0.0000` であり、部品番号の差し替えに対する感度が見られませんでした。部品番号の差し替えで正答率が下がった効果は `00` と `01` に集中し、`membership_changed` では変化したすべての事例で `true` が `other` を上回りました（`other_higher_rate=0.0000`）。一方、1.5Bの `membership_unchanged`（`00`）でも `true_minus_other` の95%信頼区間下限が0を上回りました。
+両モデルとも、区画から橋への対応表を加えると初回の説明の有無にかかわらず正答率が低下しました。`11` では両モデルとも `true_minus_other_11=0.0000` であり、部品番号を差し替えても、両モデルの2配置統合後の判定は256問すべてで変化しませんでした（単独配置では1.5Bで0問、4Bの元配置で1問、入替配置で2問のみ予測が反転し、ロジット差自体は両モデルとも256問すべてで変化しました）。部品番号の差し替えで正答率が下がった効果は `00` と `01` に集中し、`membership_changed` では変化したすべての事例で `true` が `other` を上回りました（`other_higher_rate=0.0000`）。一方、1.5Bの `membership_unchanged`（`00`）でも `true_minus_other` の95%信頼区間下限が0を上回りました。
 
 ### 全語彙の較正指標を確認する
 
@@ -208,7 +208,7 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 
 実験担当者は[recheck.py](../experiments/model_screening/recheck.py)で、`cases.py` および `controls.py` と異なる開発用シード（⑤: `410505`、⑥: `410606`、`eval_pairs=0`、`split_sizes={"dev": 128}`）を用いました。⑤（表示順 `01`）と⑥の `none`、`full`、`explicit` に `original` と `swapped` を組み合わせた計12条件が構成され、両モデルとも1問につき推論2回の統合採点（3,072入力/モデル、総計6,144行）が適用されました。`original` と `swapped` の入力長不一致は両モデルとも0件でした。
 
-入力文の重複を照合すると、`h5_full`、`h6_full`、`h6_explicit` はPR #2および `receiver_controls_v1` と0/256問（256種類）で重複がありませんでした。一方、`h5_explicit` は98種類のみで構成され、PR #2と244/256問、`receiver_controls_v1` と250/256問で同一文面が重複しました。
+入力文の重複を照合すると、`h5_full` および⑥の3条件（`h6_none`、`h6_full`、`h6_explicit`）はPR #2および `receiver_controls_v1` と0/256問（256種類）で重複がありませんでした。一方、`h5_none` は6種類中6種類が既出（PR #2・対照実験とも256/256問一致）、`h5_explicit` は98種類中90種類がPR #2と一致（244/256問）、94種類が `receiver_controls_v1` と一致（250/256問）しました。
 
 | 課題 | モデル | `none` | `full` | `explicit` | `full_minus_none` [95%CI] | `explicit_minus_none` [95%CI] | `full_minus_baseline` [95%CI] | `passes_task_criteria` | `eligible` | `candidate_for_retest` |
 |---|---|---:|---:|---:|---|---|---|---|---|---|
@@ -229,6 +229,7 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 - ⑥で対応表や初回の説明を削除したときの、入力長の変化と情報内容の変化の分離
 - ⑤で算用数字と漢数字を比較したときの、表記の違いと入力トークン数増加（+1〜3トークン）の分離
 - 4Bの `float32` での挙動（実測はBF16のみ）および `Qwen3-8B` での挙動（未測定）
+- ⑤の `explicit` と `none` は入力文の種類が限られ、別シードでも未見文面での独立な再現性の証拠にならない範囲（ただし、`candidate_for_retest=null` は重複のない `full < 0.75` によって独立に決定）
 - `receiver_recheck_v1` に含まれていない表示順 `10` および算用数字条件の独立開発群での再現性
 - 内部状態の送受信（G0・G1・H5・H6・L5・L6）の効果と参加者試験の結果
 
@@ -257,11 +258,11 @@ python -m unittest tests/test_receiver_controls.py tests/test_recheck.py tests/t
 python -m unittest discover -s tests -p test_package.py
 ```
 
-実モデルの再測定では、`--baseline` と `--qwen4b` に固定モデルの保存先を指定し、未使用の `--out` を渡します。次の例は今回の保存先を示しています。既存パス（壊れたシンボリックリンクを含む）および `--out` と `summary_rows.jsonl` の同一パス指定は `gpu_lock` 取得前に拒否されるため、再測定時は `--out` を未使用のパスへ変更してください。集計と明細はLF改行で一時ファイルへ書かれ、ハードリンクで公開されます。保存時の例外ではその実行が作成した明細だけが削除されます。
+実モデルの再測定では、`--baseline` と `--qwen4b` に固定モデルの保存先を指定し、未使用の `--out` を渡します。次の例は今回の保存先を示しています。既存パス（壊れたシンボリックリンクを含む）、`--out` と `summary_rows.jsonl` の同一パス指定、およびハードリンク非対応ディレクトリは `gpu_lock` 取得前に拒否されるため、再測定時はハードリンク対応の未使用パスへ変更してください。集計と明細はLF改行で一時ファイルへ書かれ、`gpu_lock` および一時ディレクトリ上の公開ロックの内側でハードリンクにより公開されます。`out_path` のリンク前に例外が発生した場合はその実行が作成した明細だけが削除され、`out_path` のリンク後に例外が発生した場合は両ファイルが保持されます。
 
 ```sh
 python -m experiments.model_screening.controls --baseline /path/to/Qwen2.5-1.5B-Instruct --qwen4b /path/to/Qwen3-4B-Instruct-2507 --out results/model_screening/receiver_controls_v1/summary.json
 python -m experiments.model_screening.recheck --baseline /path/to/Qwen2.5-1.5B-Instruct --qwen4b /path/to/Qwen3-4B-Instruct-2507 --out results/model_screening/receiver_recheck_v1/summary.json
 ```
 
-保存済みファイルの追跡対象は[対照実験の要約](../results/model_screening/receiver_controls_v1/summary.json)、[対照実験の明細](../results/model_screening/receiver_controls_v1/summary_rows.jsonl)、[再確認の要約](../results/model_screening/receiver_recheck_v1/summary.json)、および[再確認の明細](../results/model_screening/receiver_recheck_v1/summary_rows.jsonl)の4ファイルです。
+保存済みファイルの追跡対象は[対照実験の要約](../results/model_screening/receiver_controls_v1/summary.json)、[対照実験の明細](../results/model_screening/receiver_controls_v1/summary_rows.jsonl)、[再確認の要約](../results/model_screening/receiver_recheck_v1/summary.json)、および[再確認の明細](../results/model_screening/receiver_recheck_v1/summary_rows.jsonl)の4ファイルです。Round 1 外部レビュー9件への対応記録は[PR #3 外部レビュー対応記録](reviews/pr3_triage.md)にまとめられています。
