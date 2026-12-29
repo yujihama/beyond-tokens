@@ -73,3 +73,10 @@
 |---|---|---|---|
 | `5081706219` | `[P2]` `compare_recheck`・`recheck.run()` における `"full"`・`"explicit"` 両条件の異区画対必須化 | 採択・完了 | `recheck.py` に `_area_contrast_pairs`・`_extract_area_contrast_scores` を追加。`area_contrast_scores=None` 時は保存済み `receiver_recheck_v1` との互換性を維持し、非 `None` 時と `recheck.run()` では `"full"` と `"explicit"` の両方に非空対があり平均 `>= min_area_contrast`（既定 `0.5`）であることを必須化（`area_contrast_pairs`・`area_contrast_mean`・`min_area_contrast` を記録し、`verify_saved_recheck` でモデル間の有無不整合を拒否）。`audit_area_blind_shortcut_and_pairs` に `full_only_area_blind_4b`（`full=202/256`、`explicit=246/256`［`16/18`］、無制限 `"4b"`、`full` 欠如／`[0.0]` で `None`）を追加し、`tests/test_recheck.py` で検証。 |
 | `5081706221` | `[P3]` `gpu_lock` 取得前の全候補モデル `model_artifact_sha256` 事前検証 | 採択・完了 | `controls.py` に `_preflight_model_artifacts`（`verify_files` と `compute_model_artifact_sha256 == EXPECTED_MODEL_ARTIFACT_SHA256[name]`）を追加し、`controls.run()` と `recheck.run()` で `gpu_lock` 取得・モデル推論開始前に呼び出し、推論直後かつ公開前に `_validate_model_header` を実行。追加・改変 `generation_config.json` の事前拒否テストと `4b` ヘッダー不一致時の未公開テストを `tests/test_receiver_controls.py`・`tests/test_recheck.py` に追加し通過（`tests` 64/64、`pilot` 16/16、`experiments` 68/68、両 `--verify` 通過）。 |
+
+### オーナー追加レビュー対応の差分確認記録
+
+2026-12-29 に受領した差分確認レビュー2件で、`5081706219` および `5081706221` の解消が確認されました（PR #3 上で `P0=0`、`P1=0`、`P2=0`）。追加の外部レビューラウンドは実施しません。
+
+- [Review PR3 \& PR4 Owner-Feedback Delta (GPT-6.3-Astra)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:3bb2658088a5b1a1a60464a212dad8a0b5540d008906908033becc220ad9fc62)
+- [Review PR3 \& PR4 Owner-Feedback Delta (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:3826353f36de91baefbf66a5e7533e14b5844b20f27b1a56e707578cb1fb0d17)
