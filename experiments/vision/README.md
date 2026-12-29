@@ -40,7 +40,7 @@ Transformers `5.27.1` の `Qwen3VLModel` では、`inputs_embeds` 単独呼び�
 | 2B | `[7, 14, 21, 28]` | `0.0` | `3.1640625` | `1.703125` | `7.9375` | `6.703125` |
 | 4B | `[9, 18, 27, 36]` | `0.0` | `1.875` | `4.8125` | `8.375` | `5.25` |
 
-検査用PNGに対する16節4象限画素特徴オラクル（`quadrant_pixel_features`、NumPy・整数キーによる厳密な順位と同点判定）では、`redness=bottom_right`、`brightness=bottom_right`、`contrast=top_right`、`detail=top_left` が同点なし（`tie=false`）で算出されました。これは前処理検査用PNGに対するオラクル動作確認であり、実写真データセットでの識別正答率ではありません。
+検査用PNGに対する16節4象限画素特徴オラクル（`quadrant_pixel_features`、NumPy・整数キーによる厳密な順位と同点判定）では、`redness=bottom_right`、`brightness=bottom_right`、`contrast=top_right`、`detail=top_left` が同点なし（`tie=false`）で算出されました。保存済み `vision_preflight_{2b,4b}_cuda.json` の `input_image_quadrant_features_preflight_only` における浮動小数点値は `R1-A1` の整数和除算順序へ変更される前に記録された値であり、現行実装との差は `1.2e-16` 以内（実測最大差 `1.110e-16`）で、4特徴すべての `argmax` と `tie=false` が一致しています。これは前処理検査用PNGに対するオラクル動作確認であり、実写真データセットでの識別正答率ではありません。
 
 ## 実行環境を用意する
 
@@ -69,11 +69,12 @@ python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --vram-by
 ### 画像1枚から内部状態を取り出し、`V5-01` を検査する
 
 ```sh
+mkdir -p runs
 python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --image input.png --out runs/vision_preflight_2b_cuda.json
 python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --cpu-image input.png
 ```
 
-保存済みの実測記録は[2B CUDA記録](../../records/vision_preflight_2b_cuda.json)と[4B CUDA記録](../../records/vision_preflight_4b_cuda.json)にあります。最初のコマンドではCUDAで実行します。画像は `ImageOps.exif_transpose` 後にRGB `448×448` へ変換され、モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後に `single_image_peak_reserved_bytes` が85%上限を超えた場合は `V5-01` 検証前に停止します。`V5-01` 検証後にも最大予約VRAMが85%上限を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。結果は常に標準出力へJSON（`ensure_ascii=False, allow_nan=False`）として出力されます。`--out` を指定した場合は、`image_smoke` および `gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）、およびハードリンク非対応保存先（`OSError`）が拒否されます。ハードリンク非対応の保存先では部分ファイルを残さず事前停止し、保存時には標準出力の後に一時ファイルから `os.link` だけでLF改行のJSONが原子的に公開されます。
+`--out` は親ディレクトリが存在していることを要求するため、Windows 環境を含め事前に `runs` ディレクトリを作成してください（PowerShell では `New-Item -ItemType Directory -Force runs`）。保存済みの実測記録は[2B CUDA記録](../../records/vision_preflight_2b_cuda.json)と[4B CUDA記録](../../records/vision_preflight_4b_cuda.json)にあります。最初のコマンドではCUDAで実行します。画像は `ImageOps.exif_transpose` 後にRGB `448×448` へ変換され、モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後に `single_image_peak_reserved_bytes` が85%上限を超えた場合は `V5-01` 検証前に停止します。`V5-01` 検証後にも最大予約VRAMが85%上限を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。結果は常に標準出力へJSON（`ensure_ascii=False, allow_nan=False`）として出力されます。`--out` を指定した場合は、`image_smoke` および `gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）、およびハードリンク非対応保存先（`OSError`）が拒否されます。ハードリンク非対応の保存先では部分ファイルを残さず事前停止し、保存時には標準出力の後に一時ファイルから `os.link` だけでLF改行のJSONが原子的に公開されます。
 
 ### 検査用画像を再現する
 
