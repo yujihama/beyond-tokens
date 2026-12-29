@@ -267,10 +267,29 @@ class PreflightTests(unittest.TestCase):
             [{f: o[f]["argmax"] for f in pf.FEATURES} for o in conf_oracles],
         )
         self.assertEqual(c_eval["single_feature_shortcut_accuracy"]["brightness"], 1.0)
+        self.assertEqual(c_eval["best_question_blind_accuracy"], 1.0)
         self.assertEqual(c_eval["total_decoupled_pairs"], 0)
         self.assertFalse(c_eval["has_decoupled_pairs"])
         self.assertIsNone(c_eval["single_feature_shortcut_pair_accuracy"])
         self.assertIsNone(c_eval["decoupled_pair_both_correct_rate"])
+
+        # D-F4: per-image majority-quadrant upper bound exceeds fixed single-feature and constant shortcuts.
+        def mk_oracle(r, b, c, d):
+            return {
+                feat: {"argmax": quad, "tie": False}
+                for feat, quad in zip(pf.FEATURES, (r, b, c, d))
+            }
+
+        mixed = [
+            mk_oracle("top_right", "top_left", "top_left", "top_left"),
+            mk_oracle("top_left", "bottom_left", "top_left", "top_left"),
+            mk_oracle("top_left", "top_left", "bottom_right", "top_left"),
+            mk_oracle("top_right", "top_right", "top_right", "top_left"),
+        ]
+        m_eval = pf.evaluate_same_image_feature_contrasts(mixed)
+        self.assertEqual(max(m_eval["single_feature_shortcut_accuracy"].values()), 0.625)
+        self.assertEqual(max(m_eval["constant_quadrant_accuracy"].values()), 0.625)
+        self.assertEqual(m_eval["best_question_blind_accuracy"], 0.75)
 
         with self.assertRaises(ValueError):
             pf.evaluate_same_image_feature_contrasts([])
@@ -430,8 +449,37 @@ class PreflightTests(unittest.TestCase):
             pf._load_resized_rgb(rgba)
         i16 = self.root.parent / "i16.png"
         Image.fromarray(np.zeros((64, 64), dtype=np.uint16)).save(i16)
-        with self.assertRaisesRegex(ValueError, "mode or transparency"):
+        with self.assertRaisesRegex(ValueError, "bit depth|mode or transparency"):
             pf._load_resized_rgb(i16)
+
+        # D-A2 / D-F3: pure-Python 16-bit RGB PNG (Pillow opens as mode="RGB" with tile raw mode "RGB;16B").
+        import struct
+        import zlib
+
+        def png_chunk(chunk_type: bytes, data: bytes) -> bytes:
+            crc = zlib.crc32(chunk_type + data) & 0xFFFFFFFF
+            return struct.pack(">I", len(data)) + chunk_type + data + struct.pack(">I", crc)
+
+        ihdr = struct.pack(">IIBBBBB", 4, 4, 16, 2, 0, 0, 0)
+        raw_scan = b"".join(b"\x00" + b"\x80\x00" * (4 * 3) for _ in range(4))
+        rgb16_png = self.root.parent / "rgb16.png"
+        rgb16_png.write_bytes(
+            b"\x89PNG\r\n\x1a\n"
+            + png_chunk(b"IHDR", ihdr)
+            + png_chunk(b"IDAT", zlib.compress(raw_scan))
+            + png_chunk(b"IEND", b"")
+        )
+        with Image.open(rgb16_png) as probe:
+            self.assertEqual(probe.mode, "RGB")
+            self.assertEqual(probe.tile[0][3], "RGB;16B")
+        with self.assertRaisesRegex(ValueError, "bit depth"):
+            pf._load_resized_rgb(rgb16_png)
+
+        # D-A2 / D-F3: ICC-less CMYK TIFF rejected.
+        cmyk_tif = self.root.parent / "cmyk_no_icc.tif"
+        Image.fromarray(np.zeros((16, 16, 4), dtype=np.uint8), mode="CMYK").save(cmyk_tif)
+        with self.assertRaisesRegex(ValueError, "CMYK"):
+            pf._load_resized_rgb(cmyk_tif)
 
     @unittest.skipUnless(HAS_QWEN and importlib.util.find_spec("torchvision"),
                          "Requires PyTorch, torchvision and Transformers 5.27.1")

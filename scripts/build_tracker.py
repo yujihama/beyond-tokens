@@ -476,6 +476,8 @@ function makeCSV(data, getText=id => $(id).textContent) {
 let state = blank();
 let blocked = false;
 let visualBlocked = false;
+let hasUnmigratedVisual = false;
+let unmigratedVisual;
 const visualRows = () => [...state.visual.tasks,...state.visual.studies];
 const byId = id => id.startsWith("V") ? visualRows().find(r => r.id===id)
                 : id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
@@ -498,11 +500,15 @@ function restore() {
   if (savedPlan===null && savedVisual===null) {
     blocked = false;
     visualBlocked = false;
+    hasUnmigratedVisual = false;
+    unmigratedVisual = undefined;
     message("記録を読み込むには「JSONを読み込む」を選択してください。");
     return;
   }
   blocked = false;
   visualBlocked = false;
+  hasUnmigratedVisual = false;
+  unmigratedVisual = undefined;
   const next = blank();
   if (savedPlan!==null) {
     try {
@@ -510,7 +516,12 @@ function restore() {
       let visualSaved = true;
       if (savedVisual===null && rawPlan && typeof rawPlan==="object" && "visual" in rawPlan) {
         savedVisual = JSON.stringify(rawPlan.visual);
-        try { localStorage.setItem(visualKey, savedVisual); } catch { visualSaved = false; }
+        try { localStorage.setItem(visualKey, savedVisual); }
+        catch {
+          visualSaved = false;
+          hasUnmigratedVisual = true;
+          unmigratedVisual = rawPlan.visual;
+        }
       }
       const plan = validatePlan(rawPlan);
       Object.assign(next, plan);
@@ -534,20 +545,29 @@ function restore() {
 
 function persist() {
   let failed = false;
+  if (hasUnmigratedVisual) {
+    try {
+      localStorage.setItem(visualKey, JSON.stringify(unmigratedVisual));
+      hasUnmigratedVisual = false;
+      unmigratedVisual = undefined;
+    } catch {}
+  }
   if (!blocked) {
     try {
-      localStorage.setItem(key,JSON.stringify({
+      const planObj = {
         version:state.version, archive:state.archive, tasks:state.tasks, gates:state.gates
-      }));
+      };
+      if (hasUnmigratedVisual) planObj.visual = unmigratedVisual;
+      localStorage.setItem(key, JSON.stringify(planObj));
     } catch { failed = true; }
   }
-  if (!visualBlocked) {
+  if (!visualBlocked && !hasUnmigratedVisual) {
     try { localStorage.setItem(visualKey,JSON.stringify(state.visual)); }
     catch { failed = true; }
   }
   if (failed)
     message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
-  else if (blocked || visualBlocked)
+  else if (blocked || visualBlocked || hasUnmigratedVisual)
     message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
   else
     message("このブラウザーに記録が保存されました。");
@@ -685,6 +705,8 @@ async function importFile(e) {
     } else {
       blocked = false;
       visualBlocked = false;
+      hasUnmigratedVisual = false;
+      unmigratedVisual = undefined;
     }
     state = candidate;
     fill();

@@ -260,5 +260,33 @@ const importJSON = async obj=>{
     assert.equal(run('visualBlocked'), false, mode);
     assert.deepEqual(JSON.parse(storage.get(visKey)), copy.visual, mode);
   }
+  // Regression 4 (D-A1): quota failure on local.signal-visual keeps unmigrated visual inside key until writable.
+  const origSetItem = context.localStorage.setItem;
+  const unmigrated = {
+    ...copy.visual,
+    studies: [{id:'V5',note:'未移行メモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  storage.clear();
+  storage.set(planKey, JSON.stringify({...prior, visual: unmigrated}));
+  context.localStorage.setItem = (k, v) => {
+    if (k===visKey) throw new Error('QuotaExceededError');
+    return origSetItem(k, v);
+  };
+  try {
+    run('state=blank(); restore(); fill()');
+    assert.equal(run('hasUnmigratedVisual'), true);
+    assert.equal(storage.has(visKey), false);
+    assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '未移行メモ');
+    set('T01-done', !state().tasks[0].done);
+    assert.equal(storage.has(visKey), false);
+    assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '未移行メモ');
+    assert.equal(JSON.parse(storage.get(planKey)).tasks[0].done, state().tasks[0].done);
+  } finally {
+    context.localStorage.setItem = origSetItem;
+  }
+  run('state=blank(); restore(); fill()');
+  assert.equal(run('hasUnmigratedVisual'), false);
+  assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '未移行メモ');
+  assert(!('visual' in JSON.parse(storage.get(planKey))));
   console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives, v3 import and separate V5/V6 records.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

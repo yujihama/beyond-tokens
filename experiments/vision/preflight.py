@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import nullcontext
 import errno
 import hashlib
@@ -255,16 +256,18 @@ def evaluate_same_image_feature_contrasts(
         for quad in QUADRANTS
     }
     has_decoupled = total_decoupled_pairs > 0
+    best_question_blind_accuracy = (
+        sum(max(Counter(o[feat]["argmax"] for feat in FEATURES).values()) for o in oracle_list)
+        / n_questions
+    )
     result = {
         "images": len(oracle_list),
         "total_decoupled_pairs": total_decoupled_pairs,
         "has_decoupled_pairs": has_decoupled,
         "single_feature_shortcut_accuracy": single_feature_shortcut_accuracy,
+        "constant_quadrant_accuracy": constant_quadrant_accuracy,
         "single_feature_shortcut_pair_accuracy": 0.0 if has_decoupled else None,
-        "best_question_blind_accuracy": max(
-            *single_feature_shortcut_accuracy.values(),
-            *constant_quadrant_accuracy.values(),
-        ),
+        "best_question_blind_accuracy": best_question_blind_accuracy,
     }
     if pred_list is not None:
         correct = sum(
@@ -350,6 +353,24 @@ def _load_resized_rgb(image: Path):
     from PIL import Image, ImageCms, ImageOps
 
     with Image.open(image) as src:
+        raw_modes = [
+            t[3] if isinstance(t[3], str) else t[3][0]
+            for t in getattr(src, "tile", ())
+            if len(t) >= 4
+            and (
+                isinstance(t[3], str)
+                or (isinstance(t[3], tuple) and t[3] and isinstance(t[3][0], str))
+            )
+        ]
+        if any(tok in rm for rm in raw_modes for tok in ("16", "32", "F")):
+            raise ValueError(f"Unsupported bit depth in raw image mode: {raw_modes!r}")
+        tag_v2 = getattr(src, "tag_v2", None)
+        if tag_v2 is not None:
+            bps = tag_v2.get(258)
+            if bps is not None:
+                depths = bps if isinstance(bps, (tuple, list)) else (bps,)
+                if any(d != 8 for d in depths):
+                    raise ValueError(f"Unsupported TIFF BitsPerSample: {depths!r}")
         exif = src.getexif()
         cs = exif.get(0xA001)
         if cs is None:
@@ -368,6 +389,8 @@ def _load_resized_rgb(image: Path):
             raise ValueError(
                 f"Unsupported image mode or transparency: mode={transposed.mode!r}"
             )
+        if transposed.mode == "CMYK" and not icc:
+            raise ValueError("CMYK image without embedded ICC profile")
         if icc:
             if not isinstance(icc, (bytes, bytearray)):
                 raise ValueError("Invalid embedded ICC profile")
