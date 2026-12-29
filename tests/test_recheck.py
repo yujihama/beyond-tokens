@@ -128,6 +128,39 @@ class RecheckTests(unittest.TestCase):
                 self.assertFalse(failed[study]["models"]["4b"]["passes_task_criteria"])
                 self.assertIsNone(failed[study]["candidate_for_retest"])
 
+        # area_contrast_scores supports both ("full", "explicit") and non-empty subset ("explicit",)
+        good_scores = build_scores("constant", "good")
+        pass_both = recheck.compare_recheck(
+            good_scores, self.strata,
+            area_contrast_scores={
+                "baseline": {"full": [0.0], "explicit": [0.0]},
+                "4b": {"full": [0.5, 1.0], "explicit": [0.5]},
+            },
+        )
+        self.assertTrue(pass_both["H5"]["models"]["4b"]["passes_task_criteria"])
+        self.assertTrue(pass_both["H5"]["models"]["4b"]["eligible"])
+        self.assertEqual(pass_both["H5"]["models"]["4b"]["area_contrast_mean"], {"full": 0.75, "explicit": 0.5})
+        for area_4b in ({"full": [0.49], "explicit": [1.0]}, {"full": [1.0], "explicit": [0.49]}):
+            fail_one = recheck.compare_recheck(
+                good_scores, self.strata,
+                area_contrast_scores={"baseline": {"full": [0.0], "explicit": [0.0]}, "4b": area_4b},
+            )
+            self.assertFalse(fail_one["H5"]["models"]["4b"]["passes_task_criteria"])
+            self.assertFalse(fail_one["H5"]["models"]["4b"]["eligible"])
+            self.assertIsNone(fail_one["H5"]["candidate_for_retest"])
+        pass_sub = recheck.compare_recheck(
+            good_scores, self.strata,
+            area_contrast_scores={"baseline": {"explicit": [0.0]}, "4b": {"explicit": [1.0]}},
+        )
+        self.assertTrue(pass_sub["H5"]["models"]["4b"]["eligible"])
+        self.assertEqual(pass_sub["H5"]["models"]["4b"]["area_contrast_mean"], {"explicit": 1.0})
+        for bad_area in ({}, {"unknown": [1.0]}, {"explicit": []}, {"full": [1.0], "explicit": ()}):
+            with self.assertRaises(ValueError):
+                recheck.compare_recheck(
+                    good_scores, self.strata,
+                    area_contrast_scores={"baseline": {"explicit": [0.0]}, "4b": bad_area},
+                )
+
     def test_reject_mismatched_rows_and_token_lengths(self):
         rows = [simulated_row(c, "baseline", "constant") for arm in self.arms.values() for c in arm]
         for bad in (rows[1:], rows + rows[:1], [*rows[:-1], dict(rows[-1], tokens=97)]):
@@ -288,6 +321,8 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(audit["explicit_token_length_equivalence"]["baseline"]["target_tokens"], 149)
         self.assertTrue(audit["explicit_token_length_equivalence"]["4b"]["exact_match_no_one_bridge"])
         self.assertEqual(audit["explicit_token_length_equivalence"]["4b"]["target_tokens"], 128)
+        self.assertEqual(audit["unique_full_body_count"], 256)
+        self.assertEqual(audit["same_full_map_pair_count"], 0)
         self.assertEqual(audit["dedup_pair_count"], 18)
         self.assertEqual(audit["pair_both_correct"], {"baseline": 11, "4b": 16, "rule": 0})
         ungated_4b = audit["ungated_h5"]["models"]["4b"]
@@ -299,6 +334,7 @@ class RecheckTests(unittest.TestCase):
                 {"mean": 0.2890625, "lower95": 0.25390625, "upper95": 0.32421875},
             )
         gated_4b = audit["gated_h5"]["models"]["4b"]
+        self.assertEqual(gated_4b["area_contrast_mean"], {"explicit": 0.0})
         self.assertFalse(gated_4b["passes_task_criteria"])
         self.assertFalse(gated_4b["eligible"])
         self.assertIsNone(audit["gated_h5"]["candidate_for_retest"])

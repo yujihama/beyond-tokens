@@ -142,9 +142,10 @@ def compare_recheck(
     """Evaluate PR #2 task criteria and model-switch eligibility using averaged-margin scores.
 
     When area_contrast_scores is provided, H5 also requires mean same-map
-    different-area opposite-truth pair accuracy >= min_area_contrast for both
-    full and explicit. Leaving area_contrast_scores=None preserves exact
-    compatibility with saved receiver_recheck_v1 summaries.
+    different-area opposite-truth pair accuracy >= min_area_contrast for each
+    condition supplied in the non-empty subset of ("full", "explicit"). Leaving
+    area_contrast_scores=None preserves exact compatibility with saved
+    receiver_recheck_v1 summaries.
     """
     if "baseline" not in scores_by_model:
         raise ValueError("Missing baseline")
@@ -152,12 +153,13 @@ def compare_recheck(
         if not (0.0 < min_area_contrast <= 1.0):
             raise ValueError(f"Invalid min_area_contrast: {min_area_contrast!r}")
         for name in scores_by_model:
-            if name not in area_contrast_scores:
-                raise ValueError(f"Missing area_contrast_scores for model {name!r}")
-            for cond in ("full", "explicit"):
-                vals = area_contrast_scores[name].get(cond)
-                if not vals:
-                    raise ValueError(f"Missing area_contrast_scores[{name!r}][{cond!r}]")
+            model_area = area_contrast_scores.get(name)
+            if (not isinstance(model_area, dict) or not model_area
+                    or (set(model_area) - {"full", "explicit"})):
+                raise ValueError(f"Invalid area_contrast_scores for model {name!r}: {model_area!r}")
+            for cond, vals in model_area.items():
+                if not isinstance(vals, (list, tuple)) or len(vals) == 0:
+                    raise ValueError(f"Invalid area_contrast_scores[{name!r}][{cond!r}]")
     report = {}
     for study in ("H5", "H6"):
         prefix = study.lower()
@@ -183,8 +185,9 @@ def compare_recheck(
                 "bootstrap": stats,
             }
             if area_contrast_scores is not None and study == "H5":
+                model_area = area_contrast_scores[name]
                 area_means = {
-                    cond: mean(area_contrast_scores[name][cond]) for cond in ("full", "explicit")
+                    cond: mean(model_area[cond]) for cond in ("full", "explicit") if cond in model_area
                 }
                 passes_task_criteria = passes_task_criteria and all(
                     v >= min_area_contrast for v in area_means.values()
@@ -201,7 +204,12 @@ def compare_recheck(
 
 
 def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
-    """Audit the H5 area-blind rule and deduplicated same-body opposite-truth pairs on CPU."""
+    """Audit the H5 area-blind rule and explicit-only 18 same-body opposite-truth pairs on CPU.
+
+    The 18 deduplicated opposite-truth different-area pairs are built from
+    h5_explicit prompt bodies only; h5_full has 256 unique map prompts and 0
+    same-map pairs.
+    """
     meta = ctl._load_strict_json(summary_path)
     arms, strata = build_recheck()
     by_model, _, _ = ctl._read_verified_rows(summary_path, meta, arms)
@@ -243,6 +251,9 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
     exp_cases = arms["h5_explicit_original"]
     body_of = lambda prompt: prompt.split("質問:")[0]
     area_of = lambda prompt: prompt.split("質問: ")[1].split("区画について")[0]
+    full_bodies = [body_of(c.prompt) for c in arms["h5_full_original"]]
+    if len(set(full_bodies)) != 256:
+        raise ValueError(f"Expected 256 unique h5_full bodies, got {len(set(full_bodies))}")
     for c in exp_cases:
         has_no_one = ("一本" not in body_of(c.prompt))
         if has_no_one != no_one_bridge_by_q[c.parent, c.question]:
@@ -290,29 +301,29 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
                 if ci.true_is_yes != cj.true_is_yes:
                     dedup_pairs.append((ci, cj))
 
-    def pair_vec(model_name: str, cond: str) -> list[float]:
+    def pair_vec(model_name: str) -> list[float]:
         out = []
         for ci, cj in dedup_pairs:
             if model_name == "rule":
-                ok_i = rule_q_pred_yes[f"h5_{cond}"][ci.parent, ci.question] == ci.true_is_yes
-                ok_j = rule_q_pred_yes[f"h5_{cond}"][cj.parent, cj.question] == cj.true_is_yes
+                ok_i = rule_q_pred_yes["h5_explicit"][ci.parent, ci.question] == ci.true_is_yes
+                ok_j = rule_q_pred_yes["h5_explicit"][cj.parent, cj.question] == cj.true_is_yes
                 out.append(float(ok_i and ok_j))
             else:
                 si = averaged_score(
-                    row_idx[model_name, f"h5_{cond}_original", ci.parent, ci.question],
-                    row_idx[model_name, f"h5_{cond}_swapped", ci.parent, ci.question],
+                    row_idx[model_name, "h5_explicit_original", ci.parent, ci.question],
+                    row_idx[model_name, "h5_explicit_swapped", ci.parent, ci.question],
                 )
                 sj = averaged_score(
-                    row_idx[model_name, f"h5_{cond}_original", cj.parent, cj.question],
-                    row_idx[model_name, f"h5_{cond}_swapped", cj.parent, cj.question],
+                    row_idx[model_name, "h5_explicit_original", cj.parent, cj.question],
+                    row_idx[model_name, "h5_explicit_swapped", cj.parent, cj.question],
                 )
                 out.append(float(si == 1.0 and sj == 1.0))
         return out
 
     pair_both_correct = {
-        "baseline": int(sum(pair_vec("baseline", "explicit"))),
-        "4b": int(sum(pair_vec("4b", "explicit"))),
-        "rule": int(sum(pair_vec("rule", "explicit"))),
+        "baseline": int(sum(pair_vec("baseline"))),
+        "4b": int(sum(pair_vec("4b"))),
+        "rule": int(sum(pair_vec("rule"))),
     }
 
     rule_scores = {
@@ -321,8 +332,8 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
     }
     ungated = compare_recheck({"baseline": scores_by_model["baseline"], "4b": rule_scores}, strata)
     area_scores = {
-        "baseline": {cond: pair_vec("baseline", cond) for cond in ("full", "explicit")},
-        "4b": {cond: pair_vec("rule", cond) for cond in ("full", "explicit")},
+        "baseline": {"explicit": pair_vec("baseline")},
+        "4b": {"explicit": pair_vec("rule")},
     }
     gated = compare_recheck(
         {"baseline": scores_by_model["baseline"], "4b": rule_scores},
@@ -335,6 +346,8 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
             for cond in CONDITIONS
         },
         "explicit_token_length_equivalence": token_equiv,
+        "unique_full_body_count": len(set(full_bodies)),
+        "same_full_map_pair_count": 0,
         "dedup_pair_count": len(dedup_pairs),
         "pair_both_correct": pair_both_correct,
         "ungated_h5": ungated["H5"],
