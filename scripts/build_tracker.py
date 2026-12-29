@@ -354,7 +354,7 @@ const number = i => String(i+1).padStart(2, "0");
 const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
                    .map((gid,i) => ({id: "T" + number(i), gid}));
 const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
-// Keep the 80-task plan version, counters and CSV independent of visual studies; incompatible visual.version blocks overwrite until exported.
+// Keep the 80-task plan version, counters and CSV independent of visual studies; incompatible visual.version blocks overwrite until a compatible JSON is imported.
 const visualVersion = "signal-visual-__VISUAL_IDENT__";
 const visualCounts = __VISUAL_COUNTS__;
 const visualWork = Object.entries(visualCounts).flatMap(([id,n]) =>
