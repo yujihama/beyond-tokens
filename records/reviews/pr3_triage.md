@@ -25,7 +25,7 @@
 
 ## Round 2 差分レビュの採否記録
 
-2026-12-29 に受領した Round 2 差分レビュー2件（差分: `9fd8534..4d5cf63`、全5項目）への対応を記録します。両スレッドとも `P0=0`、保存済み開発用ログ34,304行の数値一致、GPU測定の無効化なしと判定されました。コードとテストの修正はコミット `c353c8b`（`c353c8b3dafd1f302f47084b435fd2301e27a4f0`）に反映されました。外部レビューは2ラウンドで収束し、Round 3 は実施しません。
+2026-12-29 に受領した Round 2 差分レビュー2件（差分: `9fd8534..4d5cf63`、全5項目）への対応を記録します。両スレッドとも `P0=0`、保存済み開発用ログ34,304行の数値一致、GPU測定の無効化なしと判定されました。コードとテストの修正はコミット `c353c8b`（`c353c8b3dafd1f302f47084b435fd2301e27a4f0`）に反映されました。初期実装に対する外部レビューは2ラウンドで収束し、Round 3 は `ef83f93` 後のオーナーレビュー対応差分のみを確認しました。
 
 - [Review PR3 R2 (GPT-6.3-Astra): Delta Verification](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:fda5a1b570304cc9b250d0e9936425c2e9975b1ba8fc170eca6ed2f047acb759)
 - [Review PR3 R2 (Claude Fable 5.2): Delta Verification](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:442a90dc6652ea6fb6650684671ad39ded5461498285e693ab995aab644d6e4f)
@@ -46,9 +46,21 @@
 
 | ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
 |---|---|---|---|
-| `5081020103` | `[P2]` ⑤の対象区画無視規則による選定基準通過例と異区画対検査 | 採択・完了 | `recheck.py` に任意の `area_contrast_scores`・`min_area_contrast=0.5`（既定 `None` で後方互換維持）と `audit_area_blind_shortcut_and_pairs` を追加。`full`・`explicit` 各 `202/256`（`78.91%`）、`explicit` トークン長同値（1.5B: `149`、4B: `128`）、無制限時 `+0.2891 [0.2539, 0.3242]`（`eligible=true`）、重複除外18組（4B: `16/18`、1.5B: `11/18`、規則: `0/18`）、制限有効時 `eligible=false` を `tests/test_recheck.py` で検証。[receiver_controls_pr3.md](../receiver_controls_pr3.md) と [README.md](../../experiments/model_screening/README.md) に検査例としての限定と次回⑤確認条件を追記。 |
+| `5081020103` | `[P2]` ⑤の対象区画無視規則による選定基準通過例と異区画対検査 | 採択・完了 | `recheck.py` に任意の `area_contrast_scores`・`min_area_contrast=0.5`（既定 `None` で後方互換維持、Round 3 の `2b7b153` で `("full", "explicit")` の非空部分集合へ限定）と `audit_area_blind_shortcut_and_pairs` を追加。`full`・`explicit` 各 `202/256`（`78.91%`）、`explicit` トークン長同値（1.5B: `149`、4B: `128`）、無制限時 `+0.2891 [0.2539, 0.3242]`（`eligible=true`）、`explicit` 同一本文18組（4B: `16/18`、1.5B: `11/18`、規則: `0/18`）、`full` は256種類すべて異なり同一地図対 `0` 組で未測定、`explicit` のみ制限有効時 `eligible=false` を `tests/test_recheck.py` で検証。[receiver_controls_pr3.md](../receiver_controls_pr3.md) と [README.md](../../experiments/model_screening/README.md) に検査例としての限定と次回⑤確認条件を追記。 |
 | `5081020107` | `[P3]` PR #2と⑤ `full` の地図構造一致と除外後正答率 | 採択・完了 | `tests/test_recheck.py` で `d5.unlabeled_incidence_signature` 一致 `2/256`（`PC8DECAC6`↔`PB44151B9` 対応含む、対照実験とは `0/256`）、`d5.coarse_labeled_signature` 一致 `12` 親事例、除外後4B `full` = `144/232`（`62.07%`）を検証。両文書に入力文一致と地図構造一致を分けて明記し、`candidate_for_retest=null` 不変を追記。 |
 | `5081020112` | `[P3]` ⑥ `other` 条件の提示部品番号一致率の併記 | 採択・完了 | `tests/test_receiver_controls.py` で提示番号一致数（1.5B: `234, 202, 128, 128/256`、`00` 変化126問は `7/126` 対 `119/126`、4B: `143, 175, 129, 128/256`、`00` 変化126問は `59/126` 対 `67/126`）を検証。[receiver_controls_pr3.md](../receiver_controls_pr3.md) に元番号基準の明記と一致率表を追加。 |
 | `5081020117` | `[P3]` 同点0件の主採点限定と `full_vocab_btn_logits` 同点件数 | 採択・完了 | `tests/test_receiver_controls.py`・`tests/test_recheck.py` で全語彙ボタン同点件数（`receiver_controls_v1`: 1.5B `158`・4B `29` 計 `187`、`receiver_recheck_v1`: 1.5B `5`・4B `10` 計 `15`）および非同点不一致 `0` 件を検証。[receiver_controls_pr3.md](../receiver_controls_pr3.md) の「同点0件」を主採点・統合判定へ限定し、較正表へ同点列を追記。 |
 | `5081020121` | `[P3]` `--verify` の `template_sha256` / `model_artifact_sha256` 期待値固定 | 採択・完了 | `controls.py` `_validate_model_header` に `EXPECTED_TEMPLATE_SHA256` と `EXPECTED_MODEL_ARTIFACT_SHA256` を固定し、`baseline`・`4b` 入れ替えを拒否する負例テストを `tests/test_receiver_controls.py`・`tests/test_recheck.py` に追加し通過。 |
 | 本文 | ⑥の再確認における「はい」偏り内訳の明記 | 採択・完了 | `tests/test_recheck.py` で `receiver_recheck_v1` の `H6` 全3条件・両モデルとも2配置統合回答が `256/256` 問「はい」（「はい」正解 `128/128`、「いいえ」正解 `0/128`）を検証し、[receiver_controls_pr3.md](../receiver_controls_pr3.md) と [README.md](../../experiments/model_screening/README.md) に追記。 |
+
+## Round 3 オーナーレビュー対応差分の確認記録
+
+2026-12-29 に受領した Round 3 差分確認レビュー2件（差分: `ef83f93..67ad547`）への対応を記録します。コードとテストの修正はコミット `2b7b153`（`2b7b153d35102a575854c6a1d2acf1c6902a9143`）に反映されました。GPU再測定および `results/model_screening/*` の変更は行っていません。
+
+- [Review PR3 R3 (GPT-6.3-Astra): Owner Review Feedback Delta](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:1ea6953af607a12ae03a26ce855a94373776c6fadc5925eec1719643506382a2)
+- [Review PR3 R3 (Claude Fable 5.2): Owner Review Feedback Delta](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:e19fbfd94bdf14a41392b37d71f9cc23b1d230227444e3bc1a57e9f2056bddb6)
+
+| ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+|---|---|---|---|
+| `R3-A1`・`R3-F1` | `explicit` 同一本文18組の `h5_full` への誤適用防止と `area_contrast_scores` の部分集合対応 | 採択・完了 | `recheck.py` `compare_recheck` で `area_contrast_scores` を `("full", "explicit")` の非空部分集合に検証・限定し、`audit_area_blind_shortcut_and_pairs` で `unique_full_body_count=256` と `same_full_map_pair_count=0` を検証・返却して `area_scores` を `"explicit"` のみに限定。`tests/test_recheck.py` に部分集合・異常系テストを追加し通過（`tests` 62/62、`pilot` 16/16、`experiments` 68/68、両 `--verify` 通過）。両文書に `full` の同一地図・異区画感度は未測定である旨を明記。 |
+| `R3-F2` | `h6_*_other` 提示部品番号一致率表の `—` 6セル補完 | 採択・完了 | `receiver_controls_v1/summary_rows.jsonl` から全4文脈×2モデルの所属変化126問内訳を再計算し、[receiver_controls_pr3.md](../receiver_controls_pr3.md) に記入（1.5B: `01` `23/126 / 103/126`、`10` `63/126 / 63/126`、`11` `63/126 / 63/126`、4B: `01` `44/126 / 82/126`、`10` `62/126 / 64/126`、`11` `63/126 / 63/126`）。 |

@@ -158,13 +158,13 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 | 条件 | モデル | 提示番号一致数 / 256 | 一致率 | 所属変化126問の内訳（元番号基準 / 提示番号一致） |
 |---|---|---:|---:|---|
 | `h6_00_other` | 1.5B | 234 / 256 | 0.9141 | 7/126 / 119/126 |
-| `h6_01_other` | 1.5B | 202 / 256 | 0.7891 | — |
-| `h6_10_other` | 1.5B | 128 / 256 | 0.5000 | — |
-| `h6_11_other` | 1.5B | 128 / 256 | 0.5000 | — |
+| `h6_01_other` | 1.5B | 202 / 256 | 0.7891 | 23/126 / 103/126 |
+| `h6_10_other` | 1.5B | 128 / 256 | 0.5000 | 63/126 / 63/126 |
+| `h6_11_other` | 1.5B | 128 / 256 | 0.5000 | 63/126 / 63/126 |
 | `h6_00_other` | 4B | 143 / 256 | 0.5586 | 59/126 / 67/126 |
-| `h6_01_other` | 4B | 175 / 256 | 0.6836 | — |
-| `h6_10_other` | 4B | 129 / 256 | 0.5039 | — |
-| `h6_11_other` | 4B | 128 / 256 | 0.5000 | — |
+| `h6_01_other` | 4B | 175 / 256 | 0.6836 | 44/126 / 82/126 |
+| `h6_10_other` | 4B | 129 / 256 | 0.5039 | 62/126 / 64/126 |
+| `h6_11_other` | 4B | 128 / 256 | 0.5000 | 63/126 / 63/126 |
 
 `h6_contrasts` の統合正答率差を次に示します。
 
@@ -232,7 +232,7 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 
 [PR #2の選定基準](../experiments/model_screening/cases.py)（`full >= 0.75`、`explicit >= 0.75`、`full - none >= 0.10` かつ `lower95 > 0`、`explicit - none >= 0.10` かつ `lower95 > 0`、モデル変更時はさらに `full_minus_baseline` の `lower95 > 0`）を適用した結果、両モデル・両課題で `passes_task_criteria=false`、`eligible=false` となり、`candidate_for_retest` は⑤・⑥とも `null` でした。⑤の4Bは `explicit` と両差分基準を満たしましたが、`full` の正答率 `0.6172` が `0.75` に達しませんでした。⑥では両モデルとも `none`・`full`・`explicit` の3条件すべてで2配置統合後の回答が256/256問「はい」であり、正答率 `0.5000` の内訳は「はい」正解 `128/128`、「いいえ」正解 `0/128` でした。
 
-選定基準そのものの検査例として、⑤で対象区画を無視する規則（`none`: 常に「いいえ」、`full`・`explicit`: 3区画のどこかに共通橋がちょうど1本の区画があれば「いいえ」、なければ「はい」）を再確認群へ適用した結果を[audit_area_blind_shortcut_and_pairs](../experiments/model_screening/recheck.py)で算出しました。この規則は `full` と `explicit` の各 `202/256`（`78.91%`）に正答し、`explicit` では入力トークン長（1.5B: `149`、4B: `128`）が「一本」の有無と全件一致しました。1.5Bの実測値を基準に4Bをこの規則へ置き換えると、3差分とも `+0.2891`（`+28.91`ポイント、95%CI `[0.2539, 0.3242]` / `+25.39〜+32.42`ポイント）で `eligible=true` となります。ただし、これは判定基準を検査する例であり、実モデルが同じ規則を使ったとは判断できません。重複を除いた同一本文・異区画・逆正解の18組（同一本文は複数組で再利用される参考値）で両問とも正答した組数は、4Bが `16/18`、1.5Bが `11/18`、対象区画無視規則が `0/18` でした。`compare_recheck` の `area_contrast_scores` 引数（既定閾値 `min_area_contrast=0.5`）を有効にすると、同規則は `0/18` により `eligible=false`・`candidate_for_retest=null` で拒否されます。
+選定基準そのものの検査例として、⑤で対象区画を無視する規則（`none`: 常に「いいえ」、`full`・`explicit`: 3区画のどこかに共通橋がちょうど1本の区画があれば「いいえ」、なければ「はい」）を再確認群へ適用した結果を[audit_area_blind_shortcut_and_pairs](../experiments/model_screening/recheck.py)で算出しました。この規則は `full` と `explicit` の各 `202/256`（`78.91%`）に正答し、`explicit` では入力トークン長（1.5B: `149`、4B: `128`）が「一本」の有無と全件一致しました。1.5Bの実測値を基準に4Bをこの規則へ置き換えると、3差分とも `+0.2891`（`+28.91`ポイント、95%CI `[0.2539, 0.3242]` / `+25.39〜+32.42`ポイント）で `eligible=true` となります。ただし、これは判定基準を検査する例であり、実モデルが同じ規則を使ったとは判断できません。`explicit` 条件の重複を除いた同一本文・異区画・逆正解の18組（同一本文は複数組で再利用される参考値）で両問とも正答した組数は、4Bが `16/18`、1.5Bが `11/18`、対象区画無視規則が `0/18` でした。`h5_full` は256種類すべての地図本文が異なり、同一地図・異区画の対は `0` 組であるため、`full` における同一地図・異区画感度は `receiver_recheck_v1` では未測定です。`compare_recheck` の `area_contrast_scores` 引数（`"full"` と `"explicit"` の非空部分集合を受理、既定閾値 `min_area_contrast=0.5`）を `explicit` に対して有効にすると、同規則は `0/18` により `eligible=false`・`candidate_for_retest=null` で拒否されます。
 
 [ロードマップ](../protocol/roadmap.json)では、`G0` が通過した後に `G1` が開始される順序が定義されています。今回の結果はいずれも `gate_verdict_allowed=false` であり、`G0` と `G1` の公式判定および[報告書](REPORT.md)は更新されません。
 
@@ -245,7 +245,7 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 - ⑤で算用数字と漢数字を比較したときの、表記の違いと入力トークン数増加（+1〜3トークン）の分離
 - 4Bの `float32` での挙動（実測はBF16のみ）および `Qwen3-8B` での挙動（未測定）
 - ⑤の `explicit` と `none` は入力文の種類が限られ、別シードでも未見文面での独立な再現性の証拠にならない範囲（ただし、`candidate_for_retest=null` は入力文重複のない `full < 0.75` によって独立に決定。なお地図構造では `d5.unlabeled_incidence_signature` がPR #2と2/256問一致し、`d5.coarse_labeled_signature` 一致12親事例を除いても `144/232`（`62.07%`）で不変）
-- ⑤の対象区画無視規則は選定基準の検査例であり、実モデルが同じ規則を使ったかは判断できない範囲
+- ⑤の対象区画無視規則は選定基準の検査例であり、実モデルが同じ規則を使ったかは判断できない範囲（また `receiver_recheck_v1` の `h5_full` は256種類すべて異なり同一地図・異区画対は `0` 組のため、`full` における同一地図・異区画感度は未測定）
 - `receiver_recheck_v1` に含まれていない表示順 `10` および算用数字条件の独立開発群での再現性
 - 内部状態の送受信（G0・G1・H5・H6・L5・L6）の効果と参加者試験の結果
 
@@ -281,4 +281,4 @@ python -m experiments.model_screening.controls --baseline /path/to/Qwen2.5-1.5B-
 python -m experiments.model_screening.recheck --baseline /path/to/Qwen2.5-1.5B-Instruct --qwen4b /path/to/Qwen3-4B-Instruct-2507 --out results/model_screening/receiver_recheck_v1/summary.json
 ```
 
-保存済みファイルの追跡対象は[対照実験の要約](../results/model_screening/receiver_controls_v1/summary.json)、[対照実験の明細](../results/model_screening/receiver_controls_v1/summary_rows.jsonl)、[再確認の要約](../results/model_screening/receiver_recheck_v1/summary.json)、および[再確認の明細](../results/model_screening/receiver_recheck_v1/summary_rows.jsonl)の4ファイルです。Round 1・Round 2 外部レビューおよびオーナーレビューへの対応記録は[PR #3 外部レビュー対応記録](reviews/pr3_triage.md)にまとめられています。
+保存済みファイルの追跡対象は[対照実験の要約](../results/model_screening/receiver_controls_v1/summary.json)、[対照実験の明細](../results/model_screening/receiver_controls_v1/summary_rows.jsonl)、[再確認の要約](../results/model_screening/receiver_recheck_v1/summary.json)、および[再確認の明細](../results/model_screening/receiver_recheck_v1/summary_rows.jsonl)の4ファイルです。Round 1〜Round 3 外部レビューおよびオーナーレビューへの対応記録は[PR #3 外部レビュー対応記録](reviews/pr3_triage.md)にまとめられています。
