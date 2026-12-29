@@ -392,6 +392,101 @@ class ScreeningTests(unittest.TestCase):
                     publish({}, [], out, rows)
             self.assertEqual(rows.read_text(), "replacement")
 
+    def test_publish_interrupt_locking_and_hardlink_preflight(self):
+        import errno
+        import json
+        import threading
+        import time
+        from experiments.model_screening import diagnostics
+
+        # (a) KeyboardInterrupt right after out_path is linked preserves both files.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+
+            def interrupt_after_summary(source, target):
+                real_link(source, target)
+                if target == out:
+                    raise KeyboardInterrupt("after summary link")
+
+            with patch.object(diagnostics.os, "link", interrupt_after_summary):
+                with self.assertRaises(KeyboardInterrupt):
+                    diagnostics._publish_diagnostics({"ok": True}, [{"x": 1}], out, rows)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8")), {"ok": True})
+            self.assertEqual(json.loads(rows.read_text(encoding="utf-8")), {"x": 1})
+
+        # (b) KeyboardInterrupt before out_path is linked removes our rows file.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+
+            def interrupt_before_summary(source, target):
+                if target == out:
+                    self.assertTrue(rows.is_file())
+                    raise KeyboardInterrupt("before summary link")
+                real_link(source, target)
+
+            with patch.object(diagnostics.os, "link", interrupt_before_summary):
+                with self.assertRaises(KeyboardInterrupt):
+                    diagnostics._publish_diagnostics({"ok": True}, [{"x": 1}], out, rows)
+            self.assertFalse(out.exists())
+            self.assertFalse(rows.exists())
+
+        # (c) Concurrent calls to _publish_diagnostics are serialized and place no lockfile in output dir.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+            state_lock = threading.Lock()
+            active = 0
+            max_active = 0
+            outcomes = []
+
+            def serialized_link(source, target):
+                nonlocal active, max_active
+                with state_lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                try:
+                    time.sleep(0.05)
+                    real_link(source, target)
+                finally:
+                    with state_lock:
+                        active -= 1
+
+            def worker(idx):
+                try:
+                    diagnostics._publish_diagnostics({"worker": idx}, [{"w": idx}], out, rows)
+                    outcomes.append("ok")
+                except FileExistsError:
+                    outcomes.append("exists")
+
+            with patch.object(diagnostics.os, "link", serialized_link):
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            self.assertEqual(max_active, 1)
+            self.assertEqual(sorted(outcomes), ["exists", "ok"])
+            self.assertEqual({p.name for p in Path(td).iterdir()}, {"summary.json", "rows.jsonl"})
+
+        # (d) Hard-link preflight failure stops run_diagnostics before gpu_lock.
+        if HAS_TORCH:
+            with tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "diag.json"
+                rows = Path(td) / "diag_rows.jsonl"
+                with patch("torch.cuda.is_available", return_value=True), \
+                        patch("torch.cuda.is_bf16_supported", return_value=True), \
+                        patch.object(diagnostics.os, "link",
+                                     side_effect=OSError(errno.ENOTSUP, "unsupported")), \
+                        patch.object(diagnostics, "gpu_lock") as lock:
+                    with self.assertRaisesRegex(OSError, "hard links"):
+                        diagnostics.run_diagnostics({"baseline": Path(".")}, out, 1, rows_out_path=rows)
+                    lock.assert_not_called()
+
     @unittest.skipUnless(HAS_TORCH, "PyTorch is required for calibration stats test")
     def test_diagnostic_calibration_stats_and_guards(self):
         import gc

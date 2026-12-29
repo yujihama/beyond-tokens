@@ -9,6 +9,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 from statistics import mean
 import sys
 
@@ -18,7 +19,17 @@ from experiments.study6 import data_h6_l6 as d6
 from . import diagnostics as diag
 from .__main__ import check_capacity
 from .cases import CONDITIONS, N_PARENTS, _bridge_cases, case_digest
+from .inference import MODELS as INFERENCE_MODELS
 from .paired import _index, analyze_pair, averaged_score
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+_REQUIRED_FULL_VOCAB_FIELDS = (
+    "full_vocab_valid_mass",
+    "full_vocab_top1_id",
+    "full_vocab_top1_is_valid",
+    "full_vocab_btn_logits",
+    "full_vocab_btn_pred",
+)
 
 SEEDS = {"H5": 310505, "H6": 310606}
 CONTEXTS = ("00", "01", "10", "11")  # district-to-bridge table, first message
@@ -141,26 +152,195 @@ def _load_strict_json(path: Path) -> dict:
     return data
 
 
-def _validate_extra_row_fields(row: dict) -> None:
-    if "full_vocab_valid_mass" in row:
-        mass = row["full_vocab_valid_mass"]
-        if type(mass) not in (int, float) or not math.isfinite(mass) or not (0.0 <= mass <= 1.0 + 1e-6):
-            raise ValueError(f"Invalid full_vocab_valid_mass: {mass!r}")
-    if "full_vocab_top1_id" in row:
-        if type(row["full_vocab_top1_id"]) is not int or row["full_vocab_top1_id"] < 0:
-            raise ValueError(f"Invalid full_vocab_top1_id: {row['full_vocab_top1_id']!r}")
-    if "full_vocab_top1_is_valid" in row:
-        if type(row["full_vocab_top1_is_valid"]) is not bool:
-            raise ValueError(f"Invalid full_vocab_top1_is_valid: {row['full_vocab_top1_is_valid']!r}")
-    if "full_vocab_btn_logits" in row:
-        flogits = row["full_vocab_btn_logits"]
-        if (not isinstance(flogits, list) or len(flogits) != 2
-                or not all(type(x) in (int, float) and math.isfinite(x) for x in flogits)):
-            raise ValueError(f"Invalid full_vocab_btn_logits: {flogits!r}")
-        if "full_vocab_btn_pred" in row:
-            fpred = row["full_vocab_btn_pred"]
-            if type(fpred) is not int or fpred != int(flogits[1] > flogits[0]):
-                raise ValueError(f"Inconsistent full_vocab_btn_pred: {fpred!r}")
+def _assert_close(label: str, actual, expected, abs_tol: float = 1e-12) -> None:
+    if type(actual) not in (int, float) or not math.isfinite(actual):
+        raise ValueError(f"Invalid float for {label}: {actual!r}")
+    if not math.isclose(actual, expected, rel_tol=0.0, abs_tol=abs_tol):
+        raise ValueError(f"Mismatch for {label}: expected {expected!r}, got {actual!r}")
+
+
+def _validate_model_header(model: str, info: dict) -> dict[str, list[int]]:
+    if not isinstance(info, dict):
+        raise ValueError(f"Expected dict metadata for model {model!r}")
+    spec = INFERENCE_MODELS[model]
+    if info.get("repo") != spec["repo"]:
+        raise ValueError(f"repo mismatch for {model!r}: {info.get('repo')!r}")
+    if info.get("revision") != spec["revision"]:
+        raise ValueError(f"revision mismatch for {model!r}: {info.get('revision')!r}")
+    for key in ("model_artifact_sha256", "template_sha256"):
+        val = info.get(key)
+        if not isinstance(val, str) or not _SHA256_RE.fullmatch(val):
+            raise ValueError(f"Invalid {key} for {model!r}: {val!r}")
+    if info.get("calibration") != {}:
+        raise ValueError(f"Expected empty calibration dict for {model!r}")
+    if info.get("greedy") != {}:
+        raise ValueError(f"Expected empty greedy dict for {model!r}")
+    button_ids = info.get("button_ids")
+    if not isinstance(button_ids, dict) or set(button_ids) != {"H5", "H6"}:
+        raise ValueError(f"Invalid button_ids for {model!r}: {button_ids!r}")
+    for study, ids in button_ids.items():
+        if (not isinstance(ids, list) or len(ids) != 2
+                or not all(type(x) is int and x >= 0 for x in ids) or ids[0] == ids[1]):
+            raise ValueError(f"Invalid button_ids[{study!r}] for {model!r}: {ids!r}")
+    pad_token_id = info.get("pad_token_id")
+    if type(pad_token_id) is not int or pad_token_id < 0:
+        raise ValueError(f"Invalid pad_token_id for {model!r}: {pad_token_id!r}")
+    total_vram = info.get("total_vram_bytes")
+    peak_vram = info.get("peak_reserved_bytes")
+    if type(total_vram) is not int or total_vram <= 0:
+        raise ValueError(f"Invalid total_vram_bytes for {model!r}: {total_vram!r}")
+    if type(peak_vram) is not int or peak_vram <= 0:
+        raise ValueError(f"Invalid peak_reserved_bytes for {model!r}: {peak_vram!r}")
+    if not (spec["bf16_weight_bytes"] <= peak_vram <= 0.85 * total_vram):
+        raise ValueError(
+            f"peak_reserved_bytes out of bounds for {model!r}: "
+            f"{peak_vram} vs [{spec['bf16_weight_bytes']}, {0.85 * total_vram}]"
+        )
+    elapsed = info.get("elapsed_seconds")
+    if type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed <= 0:
+        raise ValueError(f"Invalid elapsed_seconds for {model!r}: {elapsed!r}")
+    return button_ids
+
+
+def _validate_extra_row_fields(row: dict, model_button_ids: dict[str, list[int]]) -> None:
+    missing = [k for k in _REQUIRED_FULL_VOCAB_FIELDS if k not in row]
+    if missing:
+        raise ValueError(f"Missing required full-vocab row fields: {missing!r}")
+    study = row.get("study")
+    if study not in model_button_ids:
+        raise ValueError(f"Unexpected study in row: {study!r}")
+    mass = row["full_vocab_valid_mass"]
+    if type(mass) not in (int, float) or not math.isfinite(mass) or not (0.0 <= mass <= 1.0 + 1e-6):
+        raise ValueError(f"Invalid full_vocab_valid_mass: {mass!r}")
+    top1_id = row["full_vocab_top1_id"]
+    if type(top1_id) is not int or top1_id < 0:
+        raise ValueError(f"Invalid full_vocab_top1_id: {top1_id!r}")
+    top1_valid = row["full_vocab_top1_is_valid"]
+    if type(top1_valid) is not bool:
+        raise ValueError(f"Invalid full_vocab_top1_is_valid: {top1_valid!r}")
+    if top1_valid != (top1_id in set(model_button_ids[study])):
+        raise ValueError(f"Inconsistent full_vocab_top1_is_valid for top1_id={top1_id}")
+    flogits = row["full_vocab_btn_logits"]
+    if (not isinstance(flogits, list) or len(flogits) != 2
+            or not all(type(x) in (int, float) and math.isfinite(x) for x in flogits)):
+        raise ValueError(f"Invalid full_vocab_btn_logits: {flogits!r}")
+    fpred = row["full_vocab_btn_pred"]
+    if type(fpred) is not int or fpred != int(flogits[1] > flogits[0]):
+        raise ValueError(f"Inconsistent full_vocab_btn_pred: {fpred!r}")
+
+
+def _verify_arm_summary(model: str, arm_name: str, arm_rows: list[dict], cases: list,
+                        valid_ids: list[int], saved_arm: dict) -> None:
+    if not isinstance(saved_arm, dict):
+        raise ValueError(f"Missing or invalid saved arm summary: {model}/{arm_name}")
+    n = len(arm_rows)
+    correct_cnt = sum(r["predicted"] == r["correct_button"] for r in arm_rows)
+    yes_rows = [r for r in arm_rows if r["true_is_yes"]]
+    no_rows = [r for r in arm_rows if not r["true_is_yes"]]
+    yes_corr = sum(r["predicted"] == r["correct_button"] for r in yes_rows)
+    no_corr = sum(r["predicted"] == r["correct_button"] for r in no_rows)
+    disagree_cnt = sum(r["predicted"] != r["full_vocab_btn_pred"] for r in arm_rows)
+    for key, expected in (
+        ("prompts", n),
+        ("unique_prompts", len({c.prompt for c in cases})),
+        ("yes_correct_count", yes_corr),
+        ("no_correct_count", no_corr),
+        ("two_button_vs_full_vocab_disagree_count", disagree_cnt),
+    ):
+        actual = saved_arm.get(key)
+        if type(actual) is not int or actual != expected:
+            raise ValueError(f"{model}/{arm_name} {key} mismatch: expected {expected}, got {actual!r}")
+    for key, expected in (
+        ("accuracy", correct_cnt / n),
+        ("yes_acc", yes_corr / len(yes_rows)),
+        ("no_acc", no_corr / len(no_rows)),
+        ("btn0_or_A_rate", sum(r["predicted"] == 0 for r in arm_rows) / n),
+        ("picked_yes_rate", sum(r["predicted"] == r["yes_button"] for r in arm_rows) / n),
+    ):
+        _assert_close(f"{model}/{arm_name}.{key}", saved_arm.get(key), expected)
+
+    saved_by_yb = saved_arm.get("by_yes_button")
+    if not isinstance(saved_by_yb, dict):
+        raise ValueError(f"{model}/{arm_name} missing by_yes_button")
+    expected_yb_keys = set()
+    for yb in (0, 1):
+        for ty in (False, True):
+            key = f"yes_at_{yb}_true_{'yes' if ty else 'no'}"
+            expected_yb_keys.add(key)
+            sub = [r for r in arm_rows if r["yes_button"] == yb and r["true_is_yes"] == ty]
+            corr = sum(r["predicted"] == r["correct_button"] for r in sub)
+            bucket = saved_by_yb.get(key)
+            if not isinstance(bucket, dict):
+                raise ValueError(f"{model}/{arm_name}.by_yes_button[{key}] missing")
+            if type(bucket.get("correct")) is not int or bucket["correct"] != corr:
+                raise ValueError(f"{model}/{arm_name}.by_yes_button[{key}].correct mismatch")
+            if type(bucket.get("total")) is not int or bucket["total"] != len(sub):
+                raise ValueError(f"{model}/{arm_name}.by_yes_button[{key}].total mismatch")
+            if sub:
+                _assert_close(f"{model}/{arm_name}.by_yes_button[{key}].accuracy",
+                              bucket.get("accuracy"), corr / len(sub))
+            elif bucket.get("accuracy") is not None:
+                raise ValueError(f"{model}/{arm_name}.by_yes_button[{key}].accuracy expected None")
+    if set(saved_by_yb) != expected_yb_keys:
+        raise ValueError(f"{model}/{arm_name}.by_yes_button keys mismatch")
+
+    by_parent: dict[str, list[bool]] = defaultdict(list)
+    for r in arm_rows:
+        by_parent[r["parent"]].append(r["predicted"] == r["correct_button"])
+    pat = {str(k): v for k, v in sorted(Counter(tuple(sorted(v)) for v in by_parent.values()).items())}
+    if saved_arm.get("parent_correct_patterns") != pat:
+        raise ValueError(f"{model}/{arm_name}.parent_correct_patterns mismatch")
+
+    mean_logits = saved_arm.get("mean_logits")
+    if not isinstance(mean_logits, list) or len(mean_logits) != 2:
+        raise ValueError(f"{model}/{arm_name}.mean_logits invalid")
+    for idx in (0, 1):
+        _assert_close(f"{model}/{arm_name}.mean_logits[{idx}]",
+                      mean_logits[idx], sum(r["logits"][idx] for r in arm_rows) / n)
+
+    calib = saved_arm.get("full_vocab_calibration")
+    if not isinstance(calib, dict):
+        raise ValueError(f"{model}/{arm_name}.full_vocab_calibration missing")
+    for key, expected in (
+        ("prompts", n),
+        ("two_button_vs_full_vocab_disagree_count", disagree_cnt),
+    ):
+        actual = calib.get(key)
+        if type(actual) is not int or actual != expected:
+            raise ValueError(f"{model}/{arm_name}.full_vocab_calibration.{key} mismatch")
+    if calib.get("valid_button_ids") != list(valid_ids):
+        raise ValueError(f"{model}/{arm_name}.full_vocab_calibration.valid_button_ids mismatch")
+    vbt = calib.get("valid_button_texts")
+    if not isinstance(vbt, list) or len(vbt) != 2 or not all(isinstance(x, str) and x for x in vbt):
+        raise ValueError(f"{model}/{arm_name}.full_vocab_calibration.valid_button_texts invalid")
+    sorted_mass = sorted(r["full_vocab_valid_mass"] for r in arm_rows)
+    mid = sorted_mass[n // 2] if n % 2 else 0.5 * (sorted_mass[n // 2 - 1] + sorted_mass[n // 2])
+    top1_ids = [r["full_vocab_top1_id"] for r in arm_rows]
+    valid_set = set(valid_ids)
+    for key, expected in (
+        ("mean_valid_button_prob_mass", sum(sorted_mass) / n),
+        ("median_valid_button_prob_mass", mid),
+        ("min_valid_button_prob_mass", sorted_mass[0]),
+        ("max_valid_button_prob_mass", sorted_mass[-1]),
+        ("top1_in_valid_buttons_rate", sum(tid in valid_set for tid in top1_ids) / n),
+    ):
+        _assert_close(f"{model}/{arm_name}.full_vocab_calibration.{key}", calib.get(key), expected)
+    top_tokens = calib.get("top_tokens")
+    if not isinstance(top_tokens, list):
+        raise ValueError(f"{model}/{arm_name}.full_vocab_calibration.top_tokens invalid")
+    for tok_entry in top_tokens:
+        if (not isinstance(tok_entry, dict)
+                or type(tok_entry.get("token_id")) is not int
+                or not isinstance(tok_entry.get("text"), str)
+                or type(tok_entry.get("count")) is not int):
+            raise ValueError(f"{model}/{arm_name}.full_vocab_calibration.top_tokens entry invalid")
+    actual_top = [(t["token_id"], t["count"]) for t in top_tokens]
+    expected_top = Counter(top1_ids).most_common(5)
+    if actual_top != expected_top:
+        raise ValueError(
+            f"{model}/{arm_name}.full_vocab_calibration.top_tokens mismatch: "
+            f"expected {expected_top!r}, got {actual_top!r}"
+        )
 
 
 def _read_verified_rows(summary_path: Path, meta: dict, arms: dict) -> tuple[dict[str, list[dict]], str, bool]:
@@ -179,9 +359,16 @@ def _read_verified_rows(summary_path: Path, meta: dict, arms: dict) -> tuple[dic
     expected_digest = meta.get("rows_sha256")
     if expected_digest is None or digest != expected_digest:
         raise ValueError(f"rows_sha256 mismatch: expected {expected_digest!r}, got {digest!r}")
+    if not isinstance(meta.get("models"), dict):
+        raise ValueError("Expected models dict in summary")
     models = list(meta["models"])
     if set(models) != {"baseline", "4b"}:
         raise ValueError(f"Unexpected models in summary: {models!r}")
+    model_button_ids = {m: _validate_model_header(m, meta["models"][m]) for m in models}
+    for m in models:
+        saved_arms = meta["models"][m].get("arms")
+        if not isinstance(saved_arms, dict) or set(saved_arms) != set(arms):
+            raise ValueError(f"Missing or unexpected arms summary for model {m!r}")
     expected_total = len(models) * sum(map(len, arms.values()))
     if meta.get("prompts_per_model") != sum(map(len, arms.values())):
         raise ValueError("prompts_per_model mismatch")
@@ -191,12 +378,14 @@ def _read_verified_rows(summary_path: Path, meta: dict, arms: dict) -> tuple[dic
         row = json.loads(line, parse_constant=_reject_non_finite_json)
         if not isinstance(row, dict):
             raise ValueError("Expected JSON object row")
-        if row.get("model") not in meta["models"] or row.get("arm") not in arms:
-            raise ValueError(f"Unexpected model or arm in row: {row.get('model')!r}/{row.get('arm')!r}")
+        model = row.get("model")
+        arm = row.get("arm")
+        if model not in meta["models"] or arm not in arms:
+            raise ValueError(f"Unexpected model or arm in row: {model!r}/{arm!r}")
         if type(row.get("tokens")) is not int or row["tokens"] <= 0:
             raise ValueError("Missing or invalid token count")
-        _validate_extra_row_fields(row)
-        grouped[row["model"], row["arm"]].append(row)
+        _validate_extra_row_fields(row, model_button_ids[model])
+        grouped[model, arm].append(row)
         total_rows += 1
     if total_rows != expected_total:
         raise ValueError(f"Unexpected total row count: expected {expected_total}, got {total_rows}")
@@ -212,6 +401,11 @@ def _read_verified_rows(summary_path: Path, meta: dict, arms: dict) -> tuple[dic
             if r is None or (r["study"], r["yes_button"], r["correct_button"], r["true_is_yes"]) != (
                     c.study, c.yes_button, c.correct, c.true_is_yes):
                 raise ValueError(f"Question mismatch: {model}/{arm}/{c.question}")
+        study = arms[arm][0].study
+        _verify_arm_summary(
+            model, arm, arm_rows, arms[arm], model_button_ids[model][study],
+            meta["models"][model]["arms"][arm],
+        )
         by_model[model].extend(arm_rows)
     return by_model, digest, has_crlf
 
@@ -403,7 +597,7 @@ def run(paths, out: Path, arms, strata, manifest):
 
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("A BF16-capable CUDA device is required")
-    out.parent.mkdir(parents=True, exist_ok=True)
+    diag._check_hardlink_support(out.parent, rows_path.parent)
     report = dict(manifest, rows_jsonl=rows_path.name, python=sys.version, torch=torch.__version__,
                   transformers=transformers.__version__, safetensors=safetensors.__version__,
                   numpy=numpy.__version__, device=torch.cuda.get_device_name(0), models={})
@@ -419,8 +613,8 @@ def run(paths, out: Path, arms, strata, manifest):
             info["controls"] = summarize(model_rows, arms, strata)
             report["models"][name] = info
             rows.extend(model_rows)
-    report["rows_sha256"] = _rows_sha256(rows)
-    diag._publish_diagnostics(report, rows, out, rows_path)
+        report["rows_sha256"] = _rows_sha256(rows)
+        diag._publish_diagnostics(report, rows, out, rows_path)
     return report
 
 

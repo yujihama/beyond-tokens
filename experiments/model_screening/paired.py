@@ -14,6 +14,8 @@ from .diagnostics import _build_calib_arms, build_diagnostic_arms
 
 SOURCE = Path(__file__).resolve().parents[2] / "results" / "model_screening"
 ROWS_SHA256 = "135c7a1321e8a0d5f4182f0e48ce0fb395768884077c6f2ab393b6aa3b3c27e9"
+CASES_SHA256 = "2d8ccccb1783b4572e5c89b3bae6aeadedc050d33a95363ac6fff3424d9ae8bb"
+MODELS = ("baseline", "4b")
 PAIRS = ("h5_full", "h5_explicit", "h6_full", "h6_explicit", "h6_explicit_isolated_membership")
 
 
@@ -90,24 +92,21 @@ def analyze_pair(original, swapped, strata=None) -> dict:
 
 def replay(root: Path = SOURCE) -> dict:
     """Check the committed logits and regenerate every dev prompt and label before replay."""
-    meta = json.loads((root / "diagnostics_v2.json").read_text(encoding="utf-8"))
-    if meta["protocol"] != "receiver_dev_v2_diagnostics" or meta["gate_verdict_allowed"] is not False:
-        raise ValueError("Expected development-only diagnostics")
     source = root / "diagnostics_v2_rows.jsonl"
     # Hash the LF bytes of the PR #2 Git blob, including on CRLF checkouts.
     raw = source.read_bytes().replace(b"\r\n", b"\n")
-    if meta["rows_jsonl"] != source.name or hashlib.sha256(raw).hexdigest() != ROWS_SHA256:
+    if hashlib.sha256(raw).hexdigest() != ROWS_SHA256:
         raise ValueError("Expected the PR #2 diagnostics rows")
     base = build_cases()
-    arms, hashes = build_diagnostic_arms()
-    if meta["cases_sha256"] != case_digest(base) or meta["arm_sha256"] != hashes:
+    if case_digest(base) != CASES_SHA256:
         raise ValueError("Development prompt digest mismatch")
+    arms, _ = build_diagnostic_arms()
     arms.update(_build_calib_arms(base))
     groups = defaultdict(list)
     for line in raw.splitlines():
         r = json.loads(line)
         groups[r["model"], r["arm"]].append(r)
-    if set(groups) != {(m, arm) for m in meta["models"] for arm in arms}:
+    if set(groups) != {(m, arm) for m in MODELS for arm in arms}:
         raise ValueError("Unexpected model or arm coverage")
     for (model, arm), rows in groups.items():
         indexed = _index(rows)
@@ -119,7 +118,7 @@ def replay(root: Path = SOURCE) -> dict:
                     c.study, c.yes_button, c.correct, c.true_is_yes):
                 raise ValueError(f"Question mismatch: {model}/{arm}/{c.question}")
     results = {}
-    for model in meta["models"]:
+    for model in MODELS:
         results[model] = {}
         for name in PAIRS:
             original = "orig_" + name if "orig_" + name in arms else name

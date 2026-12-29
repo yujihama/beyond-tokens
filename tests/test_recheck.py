@@ -1,5 +1,6 @@
 """Check fresh dev-only paired recheck prompts, eligibility rules, and verification without a GPU."""
 from contextlib import redirect_stdout
+import errno
 import importlib.util
 import io
 import json
@@ -10,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 from experiments.model_screening import cases, controls as ctl, recheck
+from tests.test_receiver_controls import MOCK_BUTTON_IDS, mock_model_report
 
 
 def simulated_row(c, model: str, mode: str):
@@ -24,6 +26,7 @@ def simulated_row(c, model: str, mode: str):
         pred = c.correct if c.arm.endswith("_original") else 1 - c.correct
     else:
         raise ValueError(mode)
+    valid_ids = MOCK_BUTTON_IDS[c.study]
     return dict(
         model=model,
         arm=c.arm,
@@ -36,6 +39,11 @@ def simulated_row(c, model: str, mode: str):
         correct_button=c.correct,
         predicted=pred,
         logits=[1 - pred, pred],
+        full_vocab_valid_mass=0.9,
+        full_vocab_top1_id=valid_ids[pred],
+        full_vocab_top1_is_valid=True,
+        full_vocab_btn_logits=[1 - pred, pred],
+        full_vocab_btn_pred=pred,
     )
 
 
@@ -134,6 +142,16 @@ class RecheckTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "must differ"):
                     recheck.run({"baseline": Path("a"), "4b": Path("b")}, same, self.arms, self.strata, {})
                 lock.assert_not_called()
+            if all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")):
+                out = Path(temp) / "ok.json"
+                with patch("torch.cuda.is_available", return_value=True), \
+                        patch("torch.cuda.is_bf16_supported", return_value=True), \
+                        patch.object(recheck.diag.os, "link",
+                                     side_effect=OSError(errno.ENOTSUP, "unsupported")), \
+                        patch.object(recheck, "gpu_lock") as lock:
+                    with self.assertRaisesRegex(OSError, "hard links"):
+                        recheck.run({"baseline": Path("a"), "4b": Path("b")}, out, self.arms, self.strata, {})
+                    lock.assert_not_called()
         for bad_args in (
             ["--check", "--verify", "x.json"],
             ["--verify", "x.json", "--baseline", "a"],
@@ -147,7 +165,8 @@ class RecheckTests(unittest.TestCase):
     def test_cli_publication_and_verify(self):
         def diagnose(model, root, calibration, arms, batch_size):
             self.assertEqual((calibration, batch_size), ({}, 1))
-            return {}, [simulated_row(c, model, "constant") for arm in arms.values() for c in arm]
+            model_rows = [simulated_row(c, model, "constant") for arm in arms.values() for c in arm]
+            return mock_model_report(model, arms, model_rows), model_rows
 
         with tempfile.TemporaryDirectory() as temp, patch.object(recheck, "gpu_lock"), \
                 patch("torch.cuda.is_available", return_value=True), \
@@ -181,6 +200,13 @@ class RecheckTests(unittest.TestCase):
             crlf_verified = recheck.verify_saved_recheck(crlf_dir / out.name)
             self.assertTrue(crlf_verified["has_crlf"])
             self.assertEqual(crlf_verified["rows_sha256"], verified["rows_sha256"])
+            # Tampered total_rows_two_models fails verification
+            bad_total = json.loads(raw_json.decode("utf-8"))
+            bad_total["total_rows_two_models"] = 3072
+            bad_total_path = crlf_dir / "bad_total.json"
+            bad_total_path.write_text(json.dumps(bad_total, ensure_ascii=False), encoding="utf-8", newline="\n")
+            with self.assertRaisesRegex(ValueError, "total_rows_two_models"):
+                recheck.verify_saved_recheck(bad_total_path)
             # Tampered rows fail verification
             (crlf_dir / info["rows_jsonl"]).write_bytes(raw_rows.replace(b"96", b"97", 1))
             with self.assertRaisesRegex(ValueError, "rows_sha256"):

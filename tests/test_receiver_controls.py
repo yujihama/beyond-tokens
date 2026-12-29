@@ -1,5 +1,8 @@
 """Check counterfactuals, scoring and the development boundary without a GPU."""
+from collections import Counter, defaultdict
 from contextlib import redirect_stdout
+import errno
+import hashlib
 import importlib.util
 import io
 import json
@@ -11,9 +14,14 @@ import unittest
 from unittest.mock import patch
 
 from experiments.model_screening import cases, controls as ctl
+from experiments.model_screening.inference import MODELS as INFERENCE_MODELS
 
 
-def simulated(c):
+MOCK_BUTTON_IDS = {"H5": [15, 16], "H6": [32, 33]}
+MOCK_HEX = "0" * 64
+
+
+def simulated(c, *, include_full_vocab: bool = False):
     pred = c.correct
     if c.arm.startswith("h5_none"):
         pred = 1  # Always the same symbol.
@@ -23,9 +31,96 @@ def simulated(c):
         pred = c.yes_button
     elif "_other_" in c.arm and c.other_changes_truth:
         pred = 1 - pred
-    return dict(model="fake", arm=c.arm, study=c.study, parent=c.parent, question=c.question,
-                true_is_yes=c.true_is_yes, yes_button=c.yes_button, correct_button=c.correct,
-                tokens=128, predicted=pred, logits=[1 - pred, pred])
+    row = dict(model="fake", arm=c.arm, study=c.study, parent=c.parent, question=c.question,
+               true_is_yes=c.true_is_yes, yes_button=c.yes_button, correct_button=c.correct,
+               tokens=128, predicted=pred, logits=[1 - pred, pred])
+    if include_full_vocab:
+        valid_ids = MOCK_BUTTON_IDS[c.study]
+        row.update(
+            full_vocab_valid_mass=0.9,
+            full_vocab_top1_id=valid_ids[pred],
+            full_vocab_top1_is_valid=True,
+            full_vocab_btn_logits=[1 - pred, pred],
+            full_vocab_btn_pred=pred,
+        )
+    return row
+
+
+def mock_model_report(model: str, arms: dict, rows: list[dict]) -> dict:
+    spec = INFERENCE_MODELS[model]
+    total_vram = 16 * 2**30
+    by_arm = defaultdict(list)
+    for r in rows:
+        by_arm[r["arm"]].append(r)
+    arm_summaries = {}
+    for arm_name, items in arms.items():
+        arm_rows = by_arm[arm_name]
+        n = len(arm_rows)
+        study = items[0].study
+        valid_ids = MOCK_BUTTON_IDS[study]
+        yes_rows = [r for r in arm_rows if r["true_is_yes"]]
+        no_rows = [r for r in arm_rows if not r["true_is_yes"]]
+        yes_corr = sum(r["predicted"] == r["correct_button"] for r in yes_rows)
+        no_corr = sum(r["predicted"] == r["correct_button"] for r in no_rows)
+        by_yb = {}
+        for yb in (0, 1):
+            for ty in (False, True):
+                sub = [r for r in arm_rows if r["yes_button"] == yb and r["true_is_yes"] == ty]
+                corr = sum(r["predicted"] == r["correct_button"] for r in sub)
+                by_yb[f"yes_at_{yb}_true_{'yes' if ty else 'no'}"] = {
+                    "correct": corr, "total": len(sub), "accuracy": (corr / len(sub)) if sub else None
+                }
+        by_parent = defaultdict(list)
+        for r in arm_rows:
+            by_parent[r["parent"]].append(r["predicted"] == r["correct_button"])
+        pat = {str(k): v for k, v in sorted(Counter(tuple(sorted(v)) for v in by_parent.values()).items())}
+        sorted_mass = sorted(r["full_vocab_valid_mass"] for r in arm_rows)
+        mid = sorted_mass[n // 2] if n % 2 else 0.5 * (sorted_mass[n // 2 - 1] + sorted_mass[n // 2])
+        top1_ids = [r["full_vocab_top1_id"] for r in arm_rows]
+        disagree = sum(r["predicted"] != r["full_vocab_btn_pred"] for r in arm_rows)
+        arm_summaries[arm_name] = {
+            "prompts": n,
+            "unique_prompts": len({c.prompt for c in items}),
+            "accuracy": sum(r["predicted"] == r["correct_button"] for r in arm_rows) / n,
+            "yes_acc": yes_corr / len(yes_rows),
+            "no_acc": no_corr / len(no_rows),
+            "yes_correct_count": yes_corr,
+            "no_correct_count": no_corr,
+            "btn0_or_A_rate": sum(r["predicted"] == 0 for r in arm_rows) / n,
+            "picked_yes_rate": sum(r["predicted"] == r["yes_button"] for r in arm_rows) / n,
+            "by_yes_button": by_yb,
+            "parent_correct_patterns": pat,
+            "mean_logits": [sum(r["logits"][0] for r in arm_rows) / n,
+                            sum(r["logits"][1] for r in arm_rows) / n],
+            "full_vocab_calibration": {
+                "prompts": n,
+                "valid_button_ids": list(valid_ids),
+                "valid_button_texts": ["0", "1"] if study == "H5" else ["A", "B"],
+                "mean_valid_button_prob_mass": sum(sorted_mass) / n,
+                "median_valid_button_prob_mass": mid,
+                "min_valid_button_prob_mass": sorted_mass[0],
+                "max_valid_button_prob_mass": sorted_mass[-1],
+                "top1_in_valid_buttons_rate": sum(t in set(valid_ids) for t in top1_ids) / n,
+                "top_tokens": [{"token_id": tid, "text": str(tid), "count": cnt}
+                               for tid, cnt in Counter(top1_ids).most_common(5)],
+                "two_button_vs_full_vocab_disagree_count": disagree,
+            },
+            "two_button_vs_full_vocab_disagree_count": disagree,
+        }
+    return {
+        "repo": spec["repo"],
+        "revision": spec["revision"],
+        "model_artifact_sha256": MOCK_HEX,
+        "template_sha256": MOCK_HEX,
+        "button_ids": {k: list(v) for k, v in MOCK_BUTTON_IDS.items()},
+        "pad_token_id": 0,
+        "calibration": {},
+        "greedy": {},
+        "arms": arm_summaries,
+        "total_vram_bytes": total_vram,
+        "peak_reserved_bytes": spec["bf16_weight_bytes"],
+        "elapsed_seconds": 1.0,
+    }
 
 
 class ControlTests(unittest.TestCase):
@@ -145,9 +240,12 @@ class ControlTests(unittest.TestCase):
     @unittest.skipUnless(all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")),
                          "Requires local inference dependencies")
     def test_cli_publication_with_simulated_inference(self):
+        full_rows = [simulated(c, include_full_vocab=True) for arm in self.arms.values() for c in arm]
+
         def diagnose(model, root, calibration, arms, batch_size):
             self.assertEqual((calibration, batch_size), ({}, 1))
-            return {}, [dict(r, model=model) for r in self.rows]
+            model_rows = [dict(r, model=model) for r in full_rows]
+            return mock_model_report(model, arms, model_rows), model_rows
 
         with tempfile.TemporaryDirectory() as temp, patch.object(ctl, "gpu_lock"), \
                 patch("torch.cuda.is_available", return_value=True), \
@@ -186,6 +284,39 @@ class ControlTests(unittest.TestCase):
             (crlf_dir / info["rows_jsonl"]).write_bytes(raw_rows.replace(b"128", b"129", 1))
             with self.assertRaisesRegex(ValueError, "rows_sha256"):
                 ctl.verify_saved_controls(crlf_dir / out.name)
+
+            # Negative verification checks for header, arm summaries, calibration, and full_vocab_* fields
+            def write_mutated(mutate_meta=None, mutate_row=None):
+                m = json.loads(raw_json.decode("utf-8"))
+                rlist = [json.loads(ln) for ln in raw_rows.splitlines()]
+                if mutate_row:
+                    mutate_row(rlist[0])
+                payload = "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in rlist)
+                m["rows_sha256"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
+                if mutate_meta:
+                    mutate_meta(m)
+                bad_dir = Path(tempfile.mkdtemp(dir=temp))
+                bad_out = bad_dir / out.name
+                bad_out.write_text(json.dumps(m, ensure_ascii=False), encoding="utf-8", newline="\n")
+                (bad_dir / info["rows_jsonl"]).write_bytes(payload.encode("utf-8"))
+                return bad_out
+
+            cases_bad = [
+                ("accuracy", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"].__setitem__("accuracy", 0.99), None),
+                ("calibration", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"]["full_vocab_calibration"].__setitem__("mean_valid_button_prob_mass", 0.1), None),
+                ("top_tokens", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"]["full_vocab_calibration"].__setitem__("top_tokens", []), None),
+                ("missing_arms", lambda m: m["models"]["baseline"].pop("arms"), None),
+                ("repo", lambda m: m["models"]["baseline"].__setitem__("repo", "other/repo"), None),
+                ("revision", lambda m: m["models"]["4b"].__setitem__("revision", "deadbeef"), None),
+                ("peak_vram_low", lambda m: m["models"]["baseline"].__setitem__("peak_reserved_bytes", 1024), None),
+                ("peak_vram_high", lambda m: m["models"]["4b"].__setitem__("peak_reserved_bytes", m["models"]["4b"]["total_vram_bytes"]), None),
+                ("missing_fv", None, lambda r: r.pop("full_vocab_valid_mass")),
+                ("bad_top1_valid", None, lambda r: r.__setitem__("full_vocab_top1_is_valid", False)),
+            ]
+            for label, mm, mr in cases_bad:
+                with self.subTest(case=label), self.assertRaises(ValueError):
+                    ctl.verify_saved_controls(write_mutated(mm, mr))
+
             with self.assertRaises(FileExistsError):
                 ctl.main(args)
 
@@ -197,6 +328,16 @@ class ControlTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "must differ"):
                     ctl.run({"baseline": Path("a"), "4b": Path("b")}, same, self.arms, self.strata, {})
                 lock.assert_not_called()
+            if all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")):
+                out = Path(temp) / "ok.json"
+                with patch("torch.cuda.is_available", return_value=True), \
+                        patch("torch.cuda.is_bf16_supported", return_value=True), \
+                        patch.object(ctl.diag.os, "link",
+                                     side_effect=OSError(errno.ENOTSUP, "unsupported")), \
+                        patch.object(ctl, "gpu_lock") as lock:
+                    with self.assertRaisesRegex(OSError, "hard links"):
+                        ctl.run({"baseline": Path("a"), "4b": Path("b")}, out, self.arms, self.strata, {})
+                    lock.assert_not_called()
         for bad_args in (
             ["--check", "--verify", "x.json"],
             ["--verify", "x.json", "--baseline", "a"],

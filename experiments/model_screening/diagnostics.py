@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 import errno
 import gc
@@ -19,9 +20,10 @@ from pathlib import Path
 import random
 import sys
 import tempfile
+import threading
 import time
 
-from experiments.common.gpu_lock import gpu_lock
+from experiments.common.gpu_lock import _acquire_os_lock, _release_os_lock, gpu_lock
 from experiments.common.models import load_causal_lm, load_tokenizer
 from experiments.study5 import data_h5_l5 as d5, l5_text
 from experiments.study6 import data_h6_l6 as d6
@@ -728,13 +730,12 @@ def run_diagnostics(
             raise FileExistsError(target)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("A BF16-capable CUDA device is required for diagnostics")
+    _check_hardlink_support(out_path.parent, resolved_rows_out.parent)
 
     base_cases = build_cases()
     arms, arm_digests = build_diagnostic_arms()
     calib_arms = _build_calib_arms(base_cases)
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    resolved_rows_out.parent.mkdir(parents=True, exist_ok=True)
     report = {
         "protocol": "receiver_dev_v2_diagnostics",
         "gate_verdict_allowed": False,
@@ -762,9 +763,55 @@ def run_diagnostics(
                 torch.cuda.empty_cache()
             report["models"][name] = model_report
             all_rows.extend(model_rows)
-
-    _publish_diagnostics(report, all_rows, out_path, resolved_rows_out)
+        _publish_diagnostics(report, all_rows, out_path, resolved_rows_out)
     return report
+
+
+_PUBLISH_THREAD_LOCK = threading.RLock()
+
+
+def _check_hardlink_support(*dirs: Path) -> None:
+    seen: set[Path] = set()
+    for raw_dir in dirs:
+        resolved = raw_dir.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        resolved.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=resolved) as td:
+            probe = Path(td) / "probe"
+            probe.write_bytes(b"")
+            _link_diagnostic(probe, Path(td) / "probe_link")
+
+
+@contextmanager
+def _publish_lock(out_path: Path, rows_path: Path, timeout_seconds: float = 60.0):
+    key = "\0".join(sorted({str(out_path.resolve()), str(rows_path.resolve())}))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    lock_path = Path(tempfile.gettempdir()) / f"beyond_tokens_pub_{digest}.lock"
+    with _PUBLISH_THREAD_LOCK:
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o666)
+        acquired = False
+        try:
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\n")
+            start = time.monotonic()
+            while True:
+                try:
+                    _acquire_os_lock(fd)
+                    acquired = True
+                    break
+                except OSError:
+                    if (time.monotonic() - start) >= timeout_seconds:
+                        raise TimeoutError(f"Timed out waiting for publish lock {lock_path}")
+                    time.sleep(0.05)
+            yield
+        finally:
+            try:
+                if acquired:
+                    _release_os_lock(fd)
+            finally:
+                os.close(fd)
 
 
 def _link_diagnostic(source: Path, target: Path) -> None:
@@ -777,7 +824,7 @@ def _link_diagnostic(source: Path, target: Path) -> None:
 
 
 def _publish_diagnostics(report: dict, rows: list[dict], out_path: Path, rows_path: Path) -> None:
-    """Publish rows before the summary, rolling back our rows on failure."""
+    """Publish rows before the summary, rolling back our rows only if summary wasn't linked."""
     with tempfile.TemporaryDirectory(dir=out_path.parent) as json_dir, \
             tempfile.TemporaryDirectory(dir=rows_path.parent) as rows_dir:
         tmp_json = Path(json_dir) / "summary.json"
@@ -792,16 +839,22 @@ def _publish_diagnostics(report: dict, rows: list[dict], out_path: Path, rows_pa
                 stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
         # Each temporary file is on its destination's filesystem. link() fails
         # if another run published that path while inference was running.
-        _link_diagnostic(tmp_rows, rows_path)
-        try:
-            _link_diagnostic(tmp_json, out_path)
-        except BaseException:
+        with _publish_lock(out_path, rows_path):
+            _link_diagnostic(tmp_rows, rows_path)
             try:
-                if os.path.samestat(tmp_rows.stat(), rows_path.lstat()):
-                    rows_path.unlink()
-            except FileNotFoundError:
-                pass
-            raise
+                _link_diagnostic(tmp_json, out_path)
+            except BaseException:
+                try:
+                    summary_published = os.path.samestat(tmp_json.stat(), out_path.lstat())
+                except FileNotFoundError:
+                    summary_published = False
+                if not summary_published:
+                    try:
+                        if os.path.samestat(tmp_rows.stat(), rows_path.lstat()):
+                            rows_path.unlink()
+                    except FileNotFoundError:
+                        pass
+                raise
 
 
 def _non_empty_path(value: str) -> Path:

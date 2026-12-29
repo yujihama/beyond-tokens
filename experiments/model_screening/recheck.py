@@ -175,6 +175,12 @@ def verify_saved_recheck(summary_path: Path) -> dict:
     if meta.get("seeds") != SEEDS or meta.get("parents_per_study") != N_PARENTS or meta.get("batch_size") != 1:
         raise ValueError("Summary protocol metadata mismatch")
     arms, strata = build_recheck()
+    expected_total_rows = 2 * sum(map(len, arms.values()))
+    total_rows_meta = meta.get("total_rows_two_models")
+    if type(total_rows_meta) is not int or total_rows_meta != expected_total_rows:
+        raise ValueError(
+            f"total_rows_two_models mismatch: expected {expected_total_rows}, got {total_rows_meta!r}"
+        )
     expected_digests = {k: case_digest(v) for k, v in arms.items()}
     if meta.get("arm_sha256") != expected_digests:
         raise ValueError("arm_sha256 mismatch")
@@ -222,7 +228,7 @@ def run(paths, out: Path, arms, strata, manifest):
 
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("A BF16-capable CUDA device is required")
-    out.parent.mkdir(parents=True, exist_ok=True)
+    diag._check_hardlink_support(out.parent, rows_path.parent)
     report = dict(manifest, rows_jsonl=rows_path.name, python=sys.version, torch=torch.__version__,
                   transformers=transformers.__version__, safetensors=safetensors.__version__,
                   numpy=numpy.__version__, device=torch.cuda.get_device_name(0), models={})
@@ -241,9 +247,9 @@ def run(paths, out: Path, arms, strata, manifest):
             report["models"][name] = info
             scores_by_model[name] = scores
             rows.extend(model_rows)
-    report["results"] = compare_recheck(scores_by_model, strata)
-    report["rows_sha256"] = ctl._rows_sha256(rows)
-    diag._publish_diagnostics(report, rows, out, rows_path)
+        report["results"] = compare_recheck(scores_by_model, strata)
+        report["rows_sha256"] = ctl._rows_sha256(rows)
+        diag._publish_diagnostics(report, rows, out, rows_path)
     return report
 
 

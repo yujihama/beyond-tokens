@@ -40,8 +40,6 @@ class PairedTests(unittest.TestCase):
     def test_rejects_altered_source(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            meta = "diagnostics_v2.json"
-            (root / meta).write_bytes((paired.SOURCE / meta).read_bytes())
             (root / "diagnostics_v2_rows.jsonl").write_bytes(b"{}\n")
             with self.assertRaisesRegex(ValueError, "diagnostics rows"):
                 paired.replay(root)
@@ -49,9 +47,9 @@ class PairedTests(unittest.TestCase):
     def test_replay_committed_rows_with_windows_line_endings(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            for name in ("diagnostics_v2.json", "diagnostics_v2_rows.jsonl"):
-                data = (paired.SOURCE / name).read_bytes().replace(b"\r\n", b"\n")
-                (root / name).write_bytes(data.replace(b"\n", b"\r\n"))
+            name = "diagnostics_v2_rows.jsonl"
+            data = (paired.SOURCE / name).read_bytes().replace(b"\r\n", b"\n")
+            (root / name).write_bytes(data.replace(b"\n", b"\r\n"))
             report = paired.replay(root)
         self.assertFalse(report["gate_verdict_allowed"])
         self.assertEqual(report["rows"], 9728)
