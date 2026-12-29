@@ -30,7 +30,8 @@ def _index(rows):
         if r["true_is_yes"] is not truth:
             raise ValueError(f"Inconsistent label: {key}")
         logits = r["logits"]
-        if len(logits) != 2 or not all(type(x) in (int, float) and math.isfinite(x) for x in logits):
+        if (not isinstance(logits, (list, tuple)) or len(logits) != 2
+                or not all(type(x) in (int, float) and math.isfinite(x) for x in logits)):
             raise ValueError(f"Invalid button logits: {key}")
         if r["predicted"] != int(logits[1] > logits[0]):
             raise ValueError(f"Inconsistent prediction: {key}")

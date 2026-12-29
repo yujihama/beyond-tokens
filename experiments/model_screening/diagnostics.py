@@ -785,8 +785,9 @@ def _publish_diagnostics(report: dict, rows: list[dict], out_path: Path, rows_pa
         tmp_json.write_text(
             json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
             encoding="utf-8",
+            newline="\n",
         )
-        with tmp_rows.open("w", encoding="utf-8") as stream:
+        with tmp_rows.open("w", encoding="utf-8", newline="\n") as stream:
             for row in rows:
                 stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
         # Each temporary file is on its destination's filesystem. link() fails
