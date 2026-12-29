@@ -14,6 +14,7 @@ import sys
 
 from experiments.common.gpu_lock import gpu_lock
 from experiments.common.power import paired_bootstrap_ci
+from experiments.study5 import data_h5_l5 as d5
 from experiments.study6 import data_h6_l6 as d6
 from . import controls as ctl
 from . import diagnostics as diag
@@ -132,10 +133,31 @@ def summarize_model(rows, arms, strata):
     return {"pairs": pairs}, scores
 
 
-def compare_recheck(scores_by_model: dict[str, dict[str, dict[str, float]]], strata: dict) -> dict:
-    """Evaluate PR #2 task criteria and model-switch eligibility using averaged-margin scores."""
+def compare_recheck(
+    scores_by_model: dict[str, dict[str, dict[str, float]]],
+    strata: dict,
+    area_contrast_scores: dict[str, dict[str, list[float]]] | None = None,
+    min_area_contrast: float = 0.5,
+) -> dict:
+    """Evaluate PR #2 task criteria and model-switch eligibility using averaged-margin scores.
+
+    When area_contrast_scores is provided, H5 also requires mean same-map
+    different-area opposite-truth pair accuracy >= min_area_contrast for both
+    full and explicit. Leaving area_contrast_scores=None preserves exact
+    compatibility with saved receiver_recheck_v1 summaries.
+    """
     if "baseline" not in scores_by_model:
         raise ValueError("Missing baseline")
+    if area_contrast_scores is not None:
+        if not (0.0 < min_area_contrast <= 1.0):
+            raise ValueError(f"Invalid min_area_contrast: {min_area_contrast!r}")
+        for name in scores_by_model:
+            if name not in area_contrast_scores:
+                raise ValueError(f"Missing area_contrast_scores for model {name!r}")
+            for cond in ("full", "explicit"):
+                vals = area_contrast_scores[name].get(cond)
+                if not vals:
+                    raise ValueError(f"Missing area_contrast_scores[{name!r}][{cond!r}]")
     report = {}
     for study in ("H5", "H6"):
         prefix = study.lower()
@@ -156,16 +178,168 @@ def compare_recheck(scores_by_model: dict[str, dict[str, dict[str, float]]], str
                 and ci[f"{cond}_minus_none"]["lower95"] > 0
                 for cond in ("full", "explicit")
             )
-            results[name] = {
+            entry = {
                 "accuracy": {cond: mean(vals) for cond, vals in acc.items()},
                 "bootstrap": stats,
-                "passes_task_criteria": passes_task_criteria,
-                "eligible": passes_task_criteria and ci["full_minus_baseline"]["lower95"] > 0,
             }
+            if area_contrast_scores is not None and study == "H5":
+                area_means = {
+                    cond: mean(area_contrast_scores[name][cond]) for cond in ("full", "explicit")
+                }
+                passes_task_criteria = passes_task_criteria and all(
+                    v >= min_area_contrast for v in area_means.values()
+                )
+                entry["area_contrast_mean"] = area_means
+                entry["min_area_contrast"] = min_area_contrast
+            entry["passes_task_criteria"] = passes_task_criteria
+            entry["eligible"] = passes_task_criteria and ci["full_minus_baseline"]["lower95"] > 0
+            results[name] = entry
         eligible = [n for n in results if results[n]["eligible"]]
         pick = max(eligible, key=lambda n: (results[n]["accuracy"]["full"], n == "4b"), default=None)
         report[study] = {"models": results, "candidate_for_retest": pick}
     return report
+
+
+def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
+    """Audit the H5 area-blind rule and deduplicated same-body opposite-truth pairs on CPU."""
+    meta = ctl._load_strict_json(summary_path)
+    arms, strata = build_recheck()
+    by_model, _, _ = ctl._read_verified_rows(summary_path, meta, arms)
+    row_idx = {
+        (r["model"], r["arm"], r["parent"], r["question"]): r
+        for model_rows in by_model.values()
+        for r in model_rows
+    }
+    scores_by_model = {}
+    for model, model_rows in by_model.items():
+        _, scores_by_model[model] = summarize_model(model_rows, arms, strata)
+
+    cfg = dict(train_per_pattern=0, dev_basic_per_pattern=0, probe_train_pairs=0,
+               dev_pairs=N_PARENTS, eval_pairs=0)
+    sp = d5.generate_dataset(seed=SEEDS["H5"], config=cfg)["splits"]["dev_pairs"]
+    roads_by_world = {s["world_id"]: s["roads"] for s in sp["sender_A"]}
+    keys_by_world = {k["world_id"]: k for k in sp["answer_key"]}
+    rule_correct: dict[str, dict[str, list[float]]] = {
+        f"h5_{cond}": defaultdict(list) for cond in CONDITIONS
+    }
+    rule_q_pred_yes: dict[str, dict[tuple[str, str], bool]] = {
+        f"h5_{cond}": {} for cond in CONDITIONS
+    }
+    no_one_bridge_by_q: dict[tuple[str, str], bool] = {}
+    for q in sp["receiver_B"]:
+        if q["question_type"] != "extra":
+            continue
+        key = keys_by_world[q["world_id"]]
+        pid, qid = key["parent_id"], q["question_id"]
+        ans = next(a for a in key["answers"] if a["question_id"] == qid)
+        true_is_yes = (q["buttons"][int(ans["button"])] == "はい")
+        layout = d5.canonical_roads_by_area(roads_by_world[q["world_id"]])
+        pred_yes_map = all(d5.shared_bridge_count(pair) != 1 for pair in layout.values())
+        no_one_bridge_by_q[pid, qid] = pred_yes_map
+        for cond, pred_yes in (("none", False), ("full", pred_yes_map), ("explicit", pred_yes_map)):
+            rule_q_pred_yes[f"h5_{cond}"][pid, qid] = pred_yes
+            rule_correct[f"h5_{cond}"][pid].append(float(pred_yes == true_is_yes))
+
+    exp_cases = arms["h5_explicit_original"]
+    body_of = lambda prompt: prompt.split("質問:")[0]
+    area_of = lambda prompt: prompt.split("質問: ")[1].split("区画について")[0]
+    for c in exp_cases:
+        has_no_one = ("一本" not in body_of(c.prompt))
+        if has_no_one != no_one_bridge_by_q[c.parent, c.question]:
+            raise ValueError("Mismatch between explicit text check and canonical layout check")
+
+    # Verify token-length equivalence to presence/absence of "一本" in explicit body.
+    token_equiv = {}
+    for model, target_len in (("baseline", 149), ("4b", 128)):
+        matches = all(
+            (row_idx[model, "h5_explicit_original", c.parent, c.question]["tokens"] == target_len)
+            == ("一本" not in body_of(c.prompt))
+            for c in exp_cases
+        )
+        token_equiv[model] = {"target_tokens": target_len, "exact_match_no_one_bridge": matches}
+
+    # Build deduplicated same-body, different-area, opposite-truth pairs.
+    by_body: dict[str, list] = defaultdict(list)
+    by_body_area: dict[tuple[str, str], list] = defaultdict(list)
+    for c in exp_cases:
+        b, a = body_of(c.prompt), area_of(c.prompt)
+        by_body[b].append(c)
+        by_body_area[b, a].append(c)
+
+    for model in ("baseline", "4b"):
+        for (b, a), group in by_body_area.items():
+            scores = {
+                averaged_score(
+                    row_idx[model, "h5_explicit_original", c.parent, c.question],
+                    row_idx[model, "h5_explicit_swapped", c.parent, c.question],
+                )
+                for c in group
+            }
+            if len(scores) != 1:
+                raise ValueError(f"Non-identical averaged_score inside same (body, area) for {model}")
+
+    dedup_pairs = []
+    for b, items in sorted(by_body.items()):
+        first_by_area = {}
+        for c in items:
+            first_by_area.setdefault(area_of(c.prompt), c)
+        areas = sorted(first_by_area)
+        for i in range(len(areas)):
+            for j in range(i + 1, len(areas)):
+                ci, cj = first_by_area[areas[i]], first_by_area[areas[j]]
+                if ci.true_is_yes != cj.true_is_yes:
+                    dedup_pairs.append((ci, cj))
+
+    def pair_vec(model_name: str, cond: str) -> list[float]:
+        out = []
+        for ci, cj in dedup_pairs:
+            if model_name == "rule":
+                ok_i = rule_q_pred_yes[f"h5_{cond}"][ci.parent, ci.question] == ci.true_is_yes
+                ok_j = rule_q_pred_yes[f"h5_{cond}"][cj.parent, cj.question] == cj.true_is_yes
+                out.append(float(ok_i and ok_j))
+            else:
+                si = averaged_score(
+                    row_idx[model_name, f"h5_{cond}_original", ci.parent, ci.question],
+                    row_idx[model_name, f"h5_{cond}_swapped", ci.parent, ci.question],
+                )
+                sj = averaged_score(
+                    row_idx[model_name, f"h5_{cond}_original", cj.parent, cj.question],
+                    row_idx[model_name, f"h5_{cond}_swapped", cj.parent, cj.question],
+                )
+                out.append(float(si == 1.0 and sj == 1.0))
+        return out
+
+    pair_both_correct = {
+        "baseline": int(sum(pair_vec("baseline", "explicit"))),
+        "4b": int(sum(pair_vec("4b", "explicit"))),
+        "rule": int(sum(pair_vec("rule", "explicit"))),
+    }
+
+    rule_scores = {
+        **{k: {p: mean(v) for p, v in by_p.items()} for k, by_p in rule_correct.items()},
+        **{k: scores_by_model["baseline"][k] for k in ("h6_none", "h6_full", "h6_explicit")},
+    }
+    ungated = compare_recheck({"baseline": scores_by_model["baseline"], "4b": rule_scores}, strata)
+    area_scores = {
+        "baseline": {cond: pair_vec("baseline", cond) for cond in ("full", "explicit")},
+        "4b": {cond: pair_vec("rule", cond) for cond in ("full", "explicit")},
+    }
+    gated = compare_recheck(
+        {"baseline": scores_by_model["baseline"], "4b": rule_scores},
+        strata,
+        area_contrast_scores=area_scores,
+    )
+    return {
+        "rule_correct_counts": {
+            cond: int(sum(sum(v) for v in rule_correct[f"h5_{cond}"].values()))
+            for cond in CONDITIONS
+        },
+        "explicit_token_length_equivalence": token_equiv,
+        "dedup_pair_count": len(dedup_pairs),
+        "pair_both_correct": pair_both_correct,
+        "ungated_h5": ungated["H5"],
+        "gated_h5": gated["H5"],
+    }
 
 
 def verify_saved_recheck(summary_path: Path) -> dict:

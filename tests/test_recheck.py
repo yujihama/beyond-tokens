@@ -230,6 +230,18 @@ class RecheckTests(unittest.TestCase):
             (bad_top_dir / info["rows_jsonl"]).write_bytes(bad_payload.encode("utf-8"))
             with self.assertRaisesRegex(ValueError, "contradicts full_vocab_btn_logits"):
                 recheck.verify_saved_recheck(bad_top_out)
+            # Item 5: swapped template_sha256 / model_artifact_sha256 rejected by recheck --verify
+            for field, table in (
+                ("template_sha256", ctl.EXPECTED_TEMPLATE_SHA256),
+                ("model_artifact_sha256", ctl.EXPECTED_MODEL_ARTIFACT_SHA256),
+            ):
+                swapped = json.loads(raw_json.decode("utf-8"))
+                swapped["models"]["baseline"][field] = table["4b"]
+                swapped["models"]["4b"][field] = table["baseline"]
+                swapped_path = crlf_dir / f"swapped_{field}.json"
+                swapped_path.write_text(json.dumps(swapped, ensure_ascii=False), encoding="utf-8", newline="\n")
+                with self.assertRaisesRegex(ValueError, field):
+                    recheck.verify_saved_recheck(swapped_path)
             # Tampered rows fail verification
             (crlf_dir / info["rows_jsonl"]).write_bytes(raw_rows.replace(b"96", b"97", 1))
             with self.assertRaisesRegex(ValueError, "rows_sha256"):
@@ -267,6 +279,100 @@ class RecheckTests(unittest.TestCase):
         self.assertEqual(saved["results"]["H5"]["models"]["4b"]["accuracy"]["full"], 0.6171875)
         self.assertEqual(saved["results"]["H5"]["models"]["4b"]["accuracy"]["explicit"], 0.9609375)
         self.assertEqual(saved["results"]["H6"]["models"]["4b"]["accuracy"]["explicit"], 0.5)
+
+        # Item 1: area-blind rule audit, token equivalence, 18 deduplicated pairs, and gating
+        audit = recheck.audit_area_blind_shortcut_and_pairs(summary_path)
+        self.assertEqual(audit["rule_correct_counts"]["full"], 202)
+        self.assertEqual(audit["rule_correct_counts"]["explicit"], 202)
+        self.assertTrue(audit["explicit_token_length_equivalence"]["baseline"]["exact_match_no_one_bridge"])
+        self.assertEqual(audit["explicit_token_length_equivalence"]["baseline"]["target_tokens"], 149)
+        self.assertTrue(audit["explicit_token_length_equivalence"]["4b"]["exact_match_no_one_bridge"])
+        self.assertEqual(audit["explicit_token_length_equivalence"]["4b"]["target_tokens"], 128)
+        self.assertEqual(audit["dedup_pair_count"], 18)
+        self.assertEqual(audit["pair_both_correct"], {"baseline": 11, "4b": 16, "rule": 0})
+        ungated_4b = audit["ungated_h5"]["models"]["4b"]
+        self.assertTrue(ungated_4b["eligible"])
+        self.assertEqual(audit["ungated_h5"]["candidate_for_retest"], "4b")
+        for key in ("full_minus_baseline", "full_minus_none", "explicit_minus_none"):
+            self.assertEqual(
+                ungated_4b["bootstrap"]["differences"][key],
+                {"mean": 0.2890625, "lower95": 0.25390625, "upper95": 0.32421875},
+            )
+        gated_4b = audit["gated_h5"]["models"]["4b"]
+        self.assertFalse(gated_4b["passes_task_criteria"])
+        self.assertFalse(gated_4b["eligible"])
+        self.assertIsNone(audit["gated_h5"]["candidate_for_retest"])
+
+        # Item 2: H5 structural signatures (unlabeled_incidence_signature & coarse_labeled_signature)
+        from experiments.model_screening.paired import averaged_score
+        from experiments.study5 import data_h5_l5 as d5
+
+        def h5_worlds(seed):
+            cfg = dict(train_per_pattern=0, dev_basic_per_pattern=0, probe_train_pairs=0,
+                       dev_pairs=cases.N_PARENTS, eval_pairs=0)
+            sp = d5.generate_dataset(seed=seed, config=cfg)["splits"]["dev_pairs"]
+            roads = {s["world_id"]: s["roads"] for s in sp["sender_A"]}
+            keys = {k["world_id"]: k for k in sp["answer_key"]}
+            out = []
+            for q in sp["receiver_B"]:
+                if q["question_type"] == "extra":
+                    k = keys[q["world_id"]]
+                    out.append((k["parent_id"], q["question_id"], roads[q["world_id"]]))
+            return out
+
+        w_re = h5_worlds(recheck.SEEDS["H5"])
+        w_pr2 = h5_worlds(cases.SEEDS["H5"])
+        w_ctl = h5_worlds(ctl.SEEDS["H5"])
+        pr2_unlab = {}
+        for pid, _, w in w_pr2:
+            pr2_unlab.setdefault(d5.unlabeled_incidence_signature(w), set()).add(pid)
+        re_pr2_unlab = [(pid, pr2_unlab[d5.unlabeled_incidence_signature(w)])
+                        for pid, _, w in w_re if d5.unlabeled_incidence_signature(w) in pr2_unlab]
+        self.assertEqual(len(re_pr2_unlab), 2)
+        self.assertTrue(any(pid == "PC8DECAC6" and "PB44151B9" in hits for pid, hits in re_pr2_unlab))
+        ctl_unlab = {d5.unlabeled_incidence_signature(w) for _, _, w in w_ctl}
+        self.assertEqual(sum(d5.unlabeled_incidence_signature(w) in ctl_unlab for _, _, w in w_re), 0)
+        pr2_coarse = {d5.coarse_labeled_signature(w) for _, _, w in w_pr2}
+        coarse_parents = {pid for pid, _, w in w_re if d5.coarse_labeled_signature(w) in pr2_coarse}
+        self.assertEqual(len(coarse_parents), 12)
+        rr_rows = [json.loads(ln) for ln in rows_path.read_text(encoding="utf-8").splitlines()]
+        rr_idx = {(r["model"], r["arm"], r["parent"], r["question"]): r for r in rr_rows}
+        excl_scores = [
+            averaged_score(
+                rr_idx["4b", "h5_full_original", c.parent, c.question],
+                rr_idx["4b", "h5_full_swapped", c.parent, c.question],
+            )
+            for c in self.arms["h5_full_original"] if c.parent not in coarse_parents
+        ]
+        self.assertEqual(len(excl_scores), 232)
+        self.assertEqual(sum(excl_scores), 144.0)
+        self.assertAlmostEqual(sum(excl_scores) / len(excl_scores), 144 / 232, places=6)
+
+        # Item 4: full_vocab_btn_logits ties and 0 non-tie disagreements
+        expected_ties = {"baseline": (5, 5), "4b": (10, 6)}
+        for model, (exp_t, exp_d) in expected_ties.items():
+            mr = [r for r in rr_rows if r["model"] == model]
+            ties = sum(r["full_vocab_btn_logits"][0] == r["full_vocab_btn_logits"][1] for r in mr)
+            dis = sum(r["predicted"] != r["full_vocab_btn_pred"] for r in mr)
+            nontie_dis = sum(
+                r["predicted"] != r["full_vocab_btn_pred"]
+                and r["full_vocab_btn_logits"][0] != r["full_vocab_btn_logits"][1]
+                for r in mr
+            )
+            self.assertEqual((ties, dis, nontie_dis), (exp_t, exp_d, 0))
+
+        # Item 6: H6 recheck 256/256 paired "はい" across all 3 conditions x 2 models
+        for model in ("baseline", "4b"):
+            for cond in cases.CONDITIONS:
+                yes_cnt = 0
+                for c in self.arms[f"h6_{cond}_original"]:
+                    a = rr_idx[model, f"h6_{cond}_original", c.parent, c.question]
+                    b = rr_idx[model, f"h6_{cond}_swapped", c.parent, c.question]
+                    comb = ((a["logits"][a["yes_button"]] - a["logits"][1 - a["yes_button"]])
+                            + (b["logits"][b["yes_button"]] - b["logits"][1 - b["yes_button"]])) / 2
+                    if comb > 0:
+                        yes_cnt += 1
+                self.assertEqual(yes_cnt, 256)
 
 
 if __name__ == "__main__":

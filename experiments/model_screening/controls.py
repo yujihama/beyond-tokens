@@ -23,6 +23,14 @@ from .inference import MODELS as INFERENCE_MODELS
 from .paired import _index, analyze_pair, averaged_score
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+EXPECTED_TEMPLATE_SHA256 = {
+    "baseline": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+    "4b": "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326",
+}
+EXPECTED_MODEL_ARTIFACT_SHA256 = {
+    "baseline": "4f8652adc59a00e0ff7ed439b7059a87d0f91eaa69695aa812dd3721dbf57c2c",
+    "4b": "79a02fa4b04bd8bcf48599c8339b6e55620e2bc6cb892bd427ee18c64c2e232e",
+}
 _REQUIRED_FULL_VOCAB_FIELDS = (
     "full_vocab_valid_mass",
     "full_vocab_top1_id",
@@ -171,6 +179,14 @@ def _validate_model_header(model: str, info: dict) -> dict[str, list[int]]:
         val = info.get(key)
         if not isinstance(val, str) or not _SHA256_RE.fullmatch(val):
             raise ValueError(f"Invalid {key} for {model!r}: {val!r}")
+    if info["model_artifact_sha256"] != EXPECTED_MODEL_ARTIFACT_SHA256[model]:
+        raise ValueError(
+            f"model_artifact_sha256 mismatch for {model!r}: {info['model_artifact_sha256']!r}"
+        )
+    if info["template_sha256"] != EXPECTED_TEMPLATE_SHA256[model]:
+        raise ValueError(
+            f"template_sha256 mismatch for {model!r}: {info['template_sha256']!r}"
+        )
     if info.get("calibration") != {}:
         raise ValueError(f"Expected empty calibration dict for {model!r}")
     if info.get("greedy") != {}:

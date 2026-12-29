@@ -110,8 +110,8 @@ def mock_model_report(model: str, arms: dict, rows: list[dict]) -> dict:
     return {
         "repo": spec["repo"],
         "revision": spec["revision"],
-        "model_artifact_sha256": MOCK_HEX,
-        "template_sha256": MOCK_HEX,
+        "model_artifact_sha256": ctl.EXPECTED_MODEL_ARTIFACT_SHA256[model],
+        "template_sha256": ctl.EXPECTED_TEMPLATE_SHA256[model],
         "button_ids": {k: list(v) for k, v in MOCK_BUTTON_IDS.items()},
         "pad_token_id": 0,
         "calibration": {},
@@ -326,6 +326,14 @@ class ControlTests(unittest.TestCase):
                 ("missing_fv", None, lambda r: r.pop("full_vocab_valid_mass"), None),
                 ("bad_top1_valid", None, lambda r: r.__setitem__("full_vocab_top1_is_valid", False), None),
                 ("inferior_top1_id", None, None, flip_top1_to_inferior),
+                ("swapped_template_sha256", lambda m: (
+                    m["models"]["baseline"].__setitem__("template_sha256", ctl.EXPECTED_TEMPLATE_SHA256["4b"]),
+                    m["models"]["4b"].__setitem__("template_sha256", ctl.EXPECTED_TEMPLATE_SHA256["baseline"]),
+                ), None, None),
+                ("swapped_model_artifact_sha256", lambda m: (
+                    m["models"]["baseline"].__setitem__("model_artifact_sha256", ctl.EXPECTED_MODEL_ARTIFACT_SHA256["4b"]),
+                    m["models"]["4b"].__setitem__("model_artifact_sha256", ctl.EXPECTED_MODEL_ARTIFACT_SHA256["baseline"]),
+                ), None, None),
             ]
             for label, mm, mr, mb in cases_bad:
                 with self.subTest(case=label), self.assertRaises(ValueError):
@@ -396,6 +404,44 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(saved["models"]["4b"]["controls"]["h5_sensitivity"]["arabic"]["four_way_margin_accuracy"], 1.0)
         self.assertEqual(saved["models"]["4b"]["controls"]["h6_contrasts"]["differences"]["true_minus_other_11"]["mean"], 0.0)
         self.assertEqual(saved["models"]["baseline"]["controls"]["h6_contrasts"]["differences"]["true_minus_other_11"]["mean"], 0.0)
+
+        # Item 3: H6 other presented-part consistency (4 contexts x 2 models + 126 changed questions)
+        from experiments.model_screening.paired import averaged_score
+        rc_rows = [json.loads(ln) for ln in rows_path.read_text(encoding="utf-8").splitlines()]
+        rc_idx = {(r["model"], r["arm"], r["parent"], r["question"]): r for r in rc_rows}
+        expected_pres = {
+            "baseline": {"00": (234, 7, 119), "01": (202, 23, 103), "10": (128, 63, 63), "11": (128, 63, 63)},
+            "4b": {"00": (143, 59, 67), "01": (175, 44, 82), "10": (129, 62, 64), "11": (128, 63, 63)},
+        }
+        for model, by_ctx in expected_pres.items():
+            for ctx, (exp_pres, exp_chg_orig, exp_chg_pres) in by_ctx.items():
+                pres = chg_orig = chg_pres = chg_n = 0.0
+                for c in self.arms[f"h6_{ctx}_other_original"]:
+                    sc = averaged_score(
+                        rc_idx[model, f"h6_{ctx}_other_original", c.parent, c.question],
+                        rc_idx[model, f"h6_{ctx}_other_swapped", c.parent, c.question],
+                    )
+                    p_sc = (1.0 - sc) if c.other_changes_truth else sc
+                    pres += p_sc
+                    if c.other_changes_truth:
+                        chg_n += 1
+                        chg_orig += sc
+                        chg_pres += p_sc
+                self.assertEqual((pres, chg_n, chg_orig, chg_pres),
+                                 (exp_pres, 126, exp_chg_orig, exp_chg_pres))
+
+        # Item 4: full_vocab_btn_logits ties and 0 non-tie disagreements
+        expected_ties = {"baseline": (158, 89), "4b": (29, 10)}
+        for model, (exp_t, exp_d) in expected_ties.items():
+            mr = [r for r in rc_rows if r["model"] == model]
+            ties = sum(r["full_vocab_btn_logits"][0] == r["full_vocab_btn_logits"][1] for r in mr)
+            dis = sum(r["predicted"] != r["full_vocab_btn_pred"] for r in mr)
+            nontie_dis = sum(
+                r["predicted"] != r["full_vocab_btn_pred"]
+                and r["full_vocab_btn_logits"][0] != r["full_vocab_btn_logits"][1]
+                for r in mr
+            )
+            self.assertEqual((ties, dis, nontie_dis), (exp_t, exp_d, 0))
 
 
 if __name__ == "__main__":
