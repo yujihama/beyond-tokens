@@ -20,11 +20,11 @@ RTX 5060 Ti の総容量は `17,102,864,384` B、85%上限（`limit_bytes`）は
 
 `14×14` の統合グリッドは `cuts=(0, 3, 7, 10, 14)` で `4×4`（16スロット）へ平均プーリングされ、信号サイズは2Bで `65,536` B（`64 KiB`、`[16, 2048]`）、4Bで `81,920` B（`80 KiB`、`[16, 2560]`）となります。
 
-Transformers `5.27.1` の `Qwen3VLModel` では、送信側Aの画像推論後に `model.model.rope_deltas = tensor([[-2]])` が残存し、続く受信側Bの `inputs_embeds` 呼び出しへ漏れる不具合（`--tiny` CPUで `identity_max_abs_logit_diff=5.96e-8`）が確認されました。受信側Bの各呼び出し前に `model.model.rope_deltas = None` を設定し、テキスト専用の3次元 `position_ids` を明示的に渡す修正により、`--tiny`、2B CUDA、4B CUDA のすべてで `identity_max_abs_logit_diff=0.0` が達成されました。
+Transformers `5.27.1` の `Qwen3VLModel` では、`inputs_embeds` 単独呼び出しで直前の画像推論の `model.model.rope_deltas`（`tensor([[-2]])`）が再利用される仕様上の持ち越しが確認されました（`--tiny` CPUで `identity_max_abs_logit_diff=5.96e-8`）。受信側Bの各呼び出し前に `model.model.rope_deltas = None` を設定し、テキスト専用の3次元 `position_ids` を明示的に渡すことで、`--tiny`、2B CUDA、4B CUDA のすべてで `identity_max_abs_logit_diff=0.0` が確認されました。
 
 ### 空間配置の対応を確認する
 
-`--image` に依存しない合成テクスチャ（`8×8` チェッカーボードに輝度勾配を加え、四隅へ `96×96` の赤ブロックを配置）で `raw_pixel_values`、`deepstack_features[0]`、`vision_merger` の `pooler_output` のL2差分最大ビンが `[0, 3, 12, 15]` と厳密一致することが確認されました。一様黒背景に白ブロックを置いた診断では、2Bの `vision_merger` のみが `[7, 9, 4, 15]` へ再配分されました（参考記録として保存）。
+`--image` に依存しない合成テクスチャ（`8×8` チェッカーボードに輝度勾配を加え、四隅へ `96×96` の赤ブロックを配置）で `raw_pixel_values`、`deepstack_features[0]`、`vision_merger` の `pooler_output` のL2差分最大ビンが `[0, 3, 12, 15]` と厳密一致することが確認されました。一様黒背景に白ブロックを置いた診断では、2Bの `vision_merger` は `[7, 9, 4, 15]`（首位と次点の差 `0.0064〜0.3403`）であり、期待値 `[0, 3, 12, 15]` と3か所で一致しませんでした（参考記録として保存）。模様の少ない一様背景における 2B 結合後出力の位置対応の仕組みは、この検査から判断できません。
 
 | モデル | 合成テクスチャ `raw` / `ds0` / `merger` 最大ビン（`merger` 差） | 一様黒背景 `raw` / `ds0` / `merger` 最大ビン（`merger` 差） |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ Transformers `5.27.1` の `Qwen3VLModel` では、送信側Aの画像推論後�
 | 2B | `[7, 14, 21, 28]` | `0.0` | `3.1640625` | `1.703125` | `7.9375` | `6.703125` |
 | 4B | `[9, 18, 27, 36]` | `0.0` | `1.875` | `4.8125` | `8.375` | `5.25` |
 
-検査用PNGに対する16節4象限画素特徴オラクル（`quadrant_pixel_features`、NumPy実装）では、`redness=bottom_right`、`brightness=bottom_right`、`contrast=top_right`、`detail=top_left` が同点なし（`tie=false`）で算出されました。これは前処理検査用PNGに対するオラクル動作確認であり、実写真データセットでの識別正答率ではありません。
+検査用PNGに対する16節4象限画素特徴オラクル（`quadrant_pixel_features`、NumPy・整数キーによる厳密な順位と同点判定）では、`redness=bottom_right`、`brightness=bottom_right`、`contrast=top_right`、`detail=top_left` が同点なし（`tie=false`）で算出されました。これは前処理検査用PNGに対するオラクル動作確認であり、実写真データセットでの識別正答率ではありません。
 
 ## 実行環境を用意する
 
@@ -69,11 +69,11 @@ python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --vram-by
 ### 画像1枚から内部状態を取り出し、`V5-01` を検査する
 
 ```sh
-python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --image input.png --out records/vision_preflight_2b_cuda.json
+python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --image input.png --out runs/vision_preflight_2b_cuda.json
 python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --cpu-image input.png
 ```
 
-最初のコマンドではCUDAで実行します。画像は `ImageOps.exif_transpose` 後にRGB `448×448` へ変換され、モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後と `V5-01` 検証後にも最大予約VRAMが85%を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。`--out` を指定した場合、`gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）が拒否され、一時ファイルからハードリンクでLF改行のJSONが原子的に保存されます。`--out` を省略すると標準出力へJSON（`ensure_ascii=False, allow_nan=False`）が出力されます。
+保存済みの実測記録は[2B CUDA記録](../../records/vision_preflight_2b_cuda.json)と[4B CUDA記録](../../records/vision_preflight_4b_cuda.json)にあります。最初のコマンドではCUDAで実行します。画像は `ImageOps.exif_transpose` 後にRGB `448×448` へ変換され、モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後に `single_image_peak_reserved_bytes` が85%上限を超えた場合は `V5-01` 検証前に停止します。`V5-01` 検証後にも最大予約VRAMが85%上限を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。結果は常に標準出力へJSON（`ensure_ascii=False, allow_nan=False`）として出力されます。`--out` を指定した場合は、`image_smoke` および `gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）、およびハードリンク非対応保存先（`OSError`）が拒否されます。ハードリンク非対応の保存先では部分ファイルを残さず事前停止し、保存時には標準出力の後に一時ファイルから `os.link` だけでLF改行のJSONが原子的に公開されます。
 
 ### 検査用画像を再現する
 
@@ -92,4 +92,4 @@ with fitz.open(stream=data, filetype="pdf") as doc:
         out.write(pixels.tobytes("png"))
 ```
 
-[TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)と[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)を参照してください。
+[TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、および[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)を参照してください。
