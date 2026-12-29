@@ -8,6 +8,7 @@ import argparse
 from collections import defaultdict
 import gc
 import json
+import math
 from pathlib import Path
 from statistics import mean
 import sys
@@ -133,6 +134,78 @@ def summarize_model(rows, arms, strata):
     return {"pairs": pairs}, scores
 
 
+def _area_contrast_pairs(cases: list) -> list[tuple]:
+    body_of = lambda prompt: prompt.split("質問:")[0]
+    area_of = lambda prompt: prompt.split("質問: ")[1].split("区画について")[0]
+    by_body: dict[str, list] = defaultdict(list)
+    for c in cases:
+        by_body[body_of(c.prompt)].append(c)
+    dedup_pairs = []
+    for _, items in sorted(by_body.items()):
+        first_by_area = {}
+        for c in items:
+            first_by_area.setdefault(area_of(c.prompt), c)
+        areas = sorted(first_by_area)
+        for i in range(len(areas)):
+            for j in range(i + 1, len(areas)):
+                ci, cj = first_by_area[areas[i]], first_by_area[areas[j]]
+                if ci.true_is_yes != cj.true_is_yes:
+                    dedup_pairs.append((ci, cj))
+    return dedup_pairs
+
+
+def _extract_area_contrast_scores(
+    by_model: dict[str, list[dict]],
+    arms: dict,
+) -> dict[str, dict[str, list[float]]]:
+    """Extract deduplicated same-body different-area opposite-truth scores for full and explicit."""
+    body_of = lambda prompt: prompt.split("質問:")[0]
+    area_of = lambda prompt: prompt.split("質問: ")[1].split("区画について")[0]
+    row_idx = {
+        (r["model"], r["arm"], r["parent"], r["question"]): r
+        for model_rows in by_model.values()
+        for r in model_rows
+    }
+    pairs_by_cond: dict[str, list[tuple]] = {}
+    for cond in ("full", "explicit"):
+        cases = arms[f"h5_{cond}_original"]
+        if cond == "explicit":
+            by_body_area: dict[tuple[str, str], list] = defaultdict(list)
+            for c in cases:
+                by_body_area[body_of(c.prompt), area_of(c.prompt)].append(c)
+            for model in by_model:
+                for group in by_body_area.values():
+                    scores = {
+                        averaged_score(
+                            row_idx[model, f"h5_{cond}_original", c.parent, c.question],
+                            row_idx[model, f"h5_{cond}_swapped", c.parent, c.question],
+                        )
+                        for c in group
+                    }
+                    if len(scores) != 1:
+                        raise ValueError(
+                            f"Non-identical averaged_score inside same (body, area) for {model}"
+                        )
+        pairs_by_cond[cond] = _area_contrast_pairs(cases)
+    out: dict[str, dict[str, list[float]]] = {}
+    for model in by_model:
+        out[model] = {}
+        for cond in ("full", "explicit"):
+            cond_scores = []
+            for ci, cj in pairs_by_cond[cond]:
+                si = averaged_score(
+                    row_idx[model, f"h5_{cond}_original", ci.parent, ci.question],
+                    row_idx[model, f"h5_{cond}_swapped", ci.parent, ci.question],
+                )
+                sj = averaged_score(
+                    row_idx[model, f"h5_{cond}_original", cj.parent, cj.question],
+                    row_idx[model, f"h5_{cond}_swapped", cj.parent, cj.question],
+                )
+                cond_scores.append(float(si == 1.0 and sj == 1.0))
+            out[model][cond] = cond_scores
+    return out
+
+
 def compare_recheck(
     scores_by_model: dict[str, dict[str, dict[str, float]]],
     strata: dict,
@@ -141,24 +214,25 @@ def compare_recheck(
 ) -> dict:
     """Evaluate PR #2 task criteria and model-switch eligibility using averaged-margin scores.
 
-    When area_contrast_scores is provided, H5 also requires mean same-map
-    different-area opposite-truth pair accuracy >= min_area_contrast for each
-    condition supplied in the non-empty subset of ("full", "explicit"). Leaving
-    area_contrast_scores=None preserves exact compatibility with saved
-    receiver_recheck_v1 summaries.
+    When area_contrast_scores is provided, H5 also requires non-empty same-body
+    different-area opposite-truth pairs with mean accuracy >= min_area_contrast
+    for BOTH "full" and "explicit". Leaving area_contrast_scores=None preserves
+    exact compatibility with saved receiver_recheck_v1 summaries.
     """
     if "baseline" not in scores_by_model:
         raise ValueError("Missing baseline")
     if area_contrast_scores is not None:
-        if not (0.0 < min_area_contrast <= 1.0):
+        if (type(min_area_contrast) not in (int, float)
+                or not math.isfinite(min_area_contrast)
+                or not (0.0 < min_area_contrast <= 1.0)):
             raise ValueError(f"Invalid min_area_contrast: {min_area_contrast!r}")
         for name in scores_by_model:
             model_area = area_contrast_scores.get(name)
-            if (not isinstance(model_area, dict) or not model_area
-                    or (set(model_area) - {"full", "explicit"})):
+            if not isinstance(model_area, dict) or (set(model_area) - {"full", "explicit"}):
                 raise ValueError(f"Invalid area_contrast_scores for model {name!r}: {model_area!r}")
             for cond, vals in model_area.items():
-                if not isinstance(vals, (list, tuple)) or len(vals) == 0:
+                if (not isinstance(vals, (list, tuple))
+                        or not all(type(v) in (int, float) and math.isfinite(v) for v in vals)):
                     raise ValueError(f"Invalid area_contrast_scores[{name!r}][{cond!r}]")
     report = {}
     for study in ("H5", "H6"):
@@ -186,12 +260,16 @@ def compare_recheck(
             }
             if area_contrast_scores is not None and study == "H5":
                 model_area = area_contrast_scores[name]
+                area_pair_counts = {cond: len(model_area.get(cond, ())) for cond in ("full", "explicit")}
                 area_means = {
-                    cond: mean(model_area[cond]) for cond in ("full", "explicit") if cond in model_area
+                    cond: (mean(model_area[cond]) if model_area.get(cond) else None)
+                    for cond in ("full", "explicit")
                 }
                 passes_task_criteria = passes_task_criteria and all(
-                    v >= min_area_contrast for v in area_means.values()
+                    area_means[cond] is not None and area_means[cond] >= min_area_contrast
+                    for cond in ("full", "explicit")
                 )
+                entry["area_contrast_pairs"] = area_pair_counts
                 entry["area_contrast_mean"] = area_means
                 entry["min_area_contrast"] = min_area_contrast
             entry["passes_task_criteria"] = passes_task_criteria
@@ -250,7 +328,6 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
 
     exp_cases = arms["h5_explicit_original"]
     body_of = lambda prompt: prompt.split("質問:")[0]
-    area_of = lambda prompt: prompt.split("質問: ")[1].split("区画について")[0]
     full_bodies = [body_of(c.prompt) for c in arms["h5_full_original"]]
     if len(set(full_bodies)) != 256:
         raise ValueError(f"Expected 256 unique h5_full bodies, got {len(set(full_bodies))}")
@@ -269,56 +346,19 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
         )
         token_equiv[model] = {"target_tokens": target_len, "exact_match_no_one_bridge": matches}
 
-    # Build deduplicated same-body, different-area, opposite-truth pairs.
-    by_body: dict[str, list] = defaultdict(list)
-    by_body_area: dict[tuple[str, str], list] = defaultdict(list)
-    for c in exp_cases:
-        b, a = body_of(c.prompt), area_of(c.prompt)
-        by_body[b].append(c)
-        by_body_area[b, a].append(c)
-
-    for model in ("baseline", "4b"):
-        for (b, a), group in by_body_area.items():
-            scores = {
-                averaged_score(
-                    row_idx[model, "h5_explicit_original", c.parent, c.question],
-                    row_idx[model, "h5_explicit_swapped", c.parent, c.question],
-                )
-                for c in group
-            }
-            if len(scores) != 1:
-                raise ValueError(f"Non-identical averaged_score inside same (body, area) for {model}")
-
-    dedup_pairs = []
-    for b, items in sorted(by_body.items()):
-        first_by_area = {}
-        for c in items:
-            first_by_area.setdefault(area_of(c.prompt), c)
-        areas = sorted(first_by_area)
-        for i in range(len(areas)):
-            for j in range(i + 1, len(areas)):
-                ci, cj = first_by_area[areas[i]], first_by_area[areas[j]]
-                if ci.true_is_yes != cj.true_is_yes:
-                    dedup_pairs.append((ci, cj))
+    # Build deduplicated same-body, different-area, opposite-truth pairs (and verify explicit uniqueness).
+    extracted_scores = _extract_area_contrast_scores(by_model, arms)
+    dedup_pairs = _area_contrast_pairs(exp_cases)
 
     def pair_vec(model_name: str) -> list[float]:
-        out = []
-        for ci, cj in dedup_pairs:
-            if model_name == "rule":
+        if model_name == "rule":
+            out = []
+            for ci, cj in dedup_pairs:
                 ok_i = rule_q_pred_yes["h5_explicit"][ci.parent, ci.question] == ci.true_is_yes
                 ok_j = rule_q_pred_yes["h5_explicit"][cj.parent, cj.question] == cj.true_is_yes
                 out.append(float(ok_i and ok_j))
-            else:
-                si = averaged_score(
-                    row_idx[model_name, "h5_explicit_original", ci.parent, ci.question],
-                    row_idx[model_name, "h5_explicit_swapped", ci.parent, ci.question],
-                )
-                sj = averaged_score(
-                    row_idx[model_name, "h5_explicit_original", cj.parent, cj.question],
-                    row_idx[model_name, "h5_explicit_swapped", cj.parent, cj.question],
-                )
-                out.append(float(si == 1.0 and sj == 1.0))
-        return out
+            return out
+        return extracted_scores[model_name]["explicit"]
 
     pair_both_correct = {
         "baseline": int(sum(pair_vec("baseline"))),
@@ -340,6 +380,30 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
         strata,
         area_contrast_scores=area_scores,
     )
+    full_only_scores = {
+        **scores_by_model["4b"],
+        "h5_full": {p: mean(v) for p, v in rule_correct["h5_full"].items()},
+    }
+    fo_ungated = compare_recheck(
+        {"baseline": scores_by_model["baseline"], "4b": full_only_scores},
+        strata,
+    )
+    fo_explicit_only = compare_recheck(
+        {"baseline": scores_by_model["baseline"], "4b": full_only_scores},
+        strata,
+        area_contrast_scores={
+            "baseline": {"explicit": pair_vec("baseline")},
+            "4b": {"explicit": pair_vec("4b")},
+        },
+    )
+    fo_full_failed = compare_recheck(
+        {"baseline": scores_by_model["baseline"], "4b": full_only_scores},
+        strata,
+        area_contrast_scores={
+            "baseline": {"full": [1.0], "explicit": pair_vec("baseline")},
+            "4b": {"full": [0.0], "explicit": pair_vec("4b")},
+        },
+    )
     return {
         "rule_correct_counts": {
             cond: int(sum(sum(v) for v in rule_correct[f"h5_{cond}"].values()))
@@ -352,6 +416,11 @@ def audit_area_blind_shortcut_and_pairs(summary_path: Path) -> dict:
         "pair_both_correct": pair_both_correct,
         "ungated_h5": ungated["H5"],
         "gated_h5": gated["H5"],
+        "full_only_area_blind_4b": {
+            "ungated": fo_ungated["H5"],
+            "explicit_only_gated": fo_explicit_only["H5"],
+            "full_failed_gated": fo_full_failed["H5"],
+        },
     }
 
 
@@ -380,8 +449,30 @@ def verify_saved_recheck(summary_path: Path) -> dict:
         if saved != recomputed:
             raise ValueError(f"Saved recheck summary mismatch for model {model!r}")
         scores_by_model[model] = scores
-    recomputed_results = json.loads(json.dumps(compare_recheck(scores_by_model, strata), allow_nan=False))
-    if meta.get("results") != recomputed_results:
+    results_meta = meta.get("results")
+    if not isinstance(results_meta, dict) or not isinstance(results_meta.get("H5"), dict):
+        raise ValueError("Invalid H5 results metadata in saved recheck summary")
+    h5_models = results_meta["H5"].get("models")
+    if not isinstance(h5_models, dict):
+        raise ValueError("Invalid H5 models metadata in saved recheck summary")
+    has_area = [
+        isinstance(h5_models.get(m), dict) and "area_contrast_mean" in h5_models[m]
+        for m in by_model
+    ]
+    if any(has_area) and not all(has_area):
+        raise ValueError("Inconsistent area_contrast_mean presence across models")
+    if all(has_area):
+        recomputed_results = json.loads(json.dumps(
+            compare_recheck(
+                scores_by_model,
+                strata,
+                area_contrast_scores=_extract_area_contrast_scores(by_model, arms),
+            ),
+            allow_nan=False,
+        ))
+    else:
+        recomputed_results = json.loads(json.dumps(compare_recheck(scores_by_model, strata), allow_nan=False))
+    if results_meta != recomputed_results:
         raise ValueError("Saved recheck comparison results mismatch")
     return {
         "verified": True,
@@ -408,6 +499,7 @@ def run(paths, out: Path, arms, strata, manifest):
     for dest in (out, rows_path):
         if dest.exists() or dest.is_symlink():
             raise FileExistsError(dest)
+    ctl._preflight_model_artifacts(paths)
     import numpy
     import safetensors
     import torch
@@ -429,12 +521,15 @@ def run(paths, out: Path, arms, strata, manifest):
             finally:
                 gc.collect()
                 torch.cuda.empty_cache()
+            ctl._validate_model_header(name, info)
             recheck_summary, scores = summarize_model(model_rows, arms, strata)
             info["recheck"] = recheck_summary
             report["models"][name] = info
             scores_by_model[name] = scores
             rows.extend(model_rows)
-        report["results"] = compare_recheck(scores_by_model, strata)
+        by_model = {m: [r for r in rows if r["model"] == m] for m in paths}
+        area_scores = _extract_area_contrast_scores(by_model, arms)
+        report["results"] = compare_recheck(scores_by_model, strata, area_contrast_scores=area_scores)
         report["rows_sha256"] = ctl._rows_sha256(rows)
         diag._publish_diagnostics(report, rows, out, rows_path)
     return report

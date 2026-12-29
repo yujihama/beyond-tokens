@@ -14,12 +14,13 @@ from statistics import mean
 import sys
 
 from experiments.common.gpu_lock import gpu_lock
+from experiments.common.models import compute_model_artifact_sha256
 from experiments.common.power import paired_bootstrap_ci
 from experiments.study6 import data_h6_l6 as d6
 from . import diagnostics as diag
 from .__main__ import check_capacity
 from .cases import CONDITIONS, N_PARENTS, _bridge_cases, case_digest
-from .inference import MODELS as INFERENCE_MODELS
+from .inference import MODELS as INFERENCE_MODELS, verify_files
 from .paired import _index, analyze_pair, averaged_score
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -606,6 +607,18 @@ def verify_saved_controls(summary_path: Path) -> dict:
     }
 
 
+def _preflight_model_artifacts(paths: dict[str, Path]) -> None:
+    for name, root in paths.items():
+        if name not in INFERENCE_MODELS or name not in EXPECTED_MODEL_ARTIFACT_SHA256:
+            raise ValueError(f"Unknown model key: {name!r}")
+        verify_files(root, INFERENCE_MODELS[name]["sha256"])
+        actual = compute_model_artifact_sha256(root)
+        if actual != EXPECTED_MODEL_ARTIFACT_SHA256[name]:
+            raise ValueError(
+                f"model_artifact_sha256 mismatch for {name!r}: {actual!r}"
+            )
+
+
 def run(paths, out: Path, arms, strata, manifest):
     rows_path = diag._default_rows_out(out)
     if out.resolve() == rows_path.resolve():
@@ -613,6 +626,7 @@ def run(paths, out: Path, arms, strata, manifest):
     for dest in (out, rows_path):
         if dest.exists() or dest.is_symlink():
             raise FileExistsError(dest)
+    _preflight_model_artifacts(paths)
     import numpy
     import safetensors
     import torch
@@ -633,6 +647,7 @@ def run(paths, out: Path, arms, strata, manifest):
             finally:
                 gc.collect()
                 torch.cuda.empty_cache()
+            _validate_model_header(name, info)
             info["controls"] = summarize(model_rows, arms, strata)
             report["models"][name] = info
             rows.extend(model_rows)

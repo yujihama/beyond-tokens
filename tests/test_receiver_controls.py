@@ -248,6 +248,7 @@ class ControlTests(unittest.TestCase):
             return mock_model_report(model, arms, model_rows), model_rows
 
         with tempfile.TemporaryDirectory() as temp, patch.object(ctl, "gpu_lock"), \
+                patch.object(ctl, "_preflight_model_artifacts"), \
                 patch("torch.cuda.is_available", return_value=True), \
                 patch("torch.cuda.is_bf16_supported", return_value=True), \
                 patch("torch.cuda.get_device_name", return_value="mock"), \
@@ -352,7 +353,8 @@ class ControlTests(unittest.TestCase):
                 lock.assert_not_called()
             if all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")):
                 out = Path(temp) / "ok.json"
-                with patch("torch.cuda.is_available", return_value=True), \
+                with patch.object(ctl, "_preflight_model_artifacts"), \
+                        patch("torch.cuda.is_available", return_value=True), \
                         patch("torch.cuda.is_bf16_supported", return_value=True), \
                         patch.object(ctl.diag.os, "link",
                                      side_effect=OSError(errno.ENOTSUP, "unsupported")), \
@@ -367,6 +369,72 @@ class ControlTests(unittest.TestCase):
         ):
             with self.assertRaises(SystemExit):
                 ctl.main(bad_args)
+
+    def test_preflight_model_artifact_sha256_and_header_validation(self):
+        from experiments.common.models import compute_model_artifact_sha256
+
+        with tempfile.TemporaryDirectory() as temp:
+            base_dir = Path(temp) / "baseline"
+            four_dir = Path(temp) / "4b"
+            pinned = {}
+            expected_art = {}
+            for name, d in (("baseline", base_dir), ("4b", four_dir)):
+                d.mkdir()
+                cfg = d / "config.json"
+                cfg.write_text('{"model_type": "qwen"}\n', encoding="utf-8", newline="\n")
+                wt = d / "model.safetensors"
+                wt.write_bytes(name.encode("utf-8"))
+                pinned[name] = {
+                    "sha256": {
+                        "config.json": hashlib.sha256(cfg.read_bytes()).hexdigest(),
+                        "model.safetensors": hashlib.sha256(wt.read_bytes()).hexdigest(),
+                    },
+                    "repo": INFERENCE_MODELS[name]["repo"],
+                    "revision": INFERENCE_MODELS[name]["revision"],
+                    "bf16_weight_bytes": INFERENCE_MODELS[name]["bf16_weight_bytes"],
+                }
+                expected_art[name] = compute_model_artifact_sha256(d)
+            out = Path(temp) / "summary.json"
+            rows_path = ctl.diag._default_rows_out(out)
+            with patch.object(ctl, "INFERENCE_MODELS", pinned), \
+                    patch.object(ctl, "EXPECTED_MODEL_ARTIFACT_SHA256", expected_art):
+                ctl._preflight_model_artifacts({"baseline": base_dir, "4b": four_dir})
+                # Extra generation_config.json passes verify_files but changes model_artifact_sha256.
+                (four_dir / "generation_config.json").write_text('{"temperature": 0.7}\n', encoding="utf-8", newline="\n")
+                ctl.verify_files(four_dir, pinned["4b"]["sha256"])
+                with self.assertRaisesRegex(ValueError, "model_artifact_sha256"):
+                    ctl._preflight_model_artifacts({"baseline": base_dir, "4b": four_dir})
+                with patch.object(ctl, "gpu_lock") as lock, \
+                        patch.object(ctl.diag, "_diagnose_single_model") as diagnose:
+                    with self.assertRaisesRegex(ValueError, "model_artifact_sha256"):
+                        ctl.run({"baseline": base_dir, "4b": four_dir}, out, self.arms, self.strata, {})
+                    lock.assert_not_called()
+                    diagnose.assert_not_called()
+                self.assertFalse(out.exists())
+                self.assertFalse(rows_path.exists())
+
+            if all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")):
+                full_rows = [simulated(c, include_full_vocab=True) for arm in self.arms.values() for c in arm]
+
+                def bad_diagnose(model, root, calibration, arms, batch_size):
+                    model_rows = [dict(r, model=model) for r in full_rows]
+                    info = mock_model_report(model, arms, model_rows)
+                    if model == "4b":
+                        info["model_artifact_sha256"] = "f" * 64
+                    return info, model_rows
+
+                with patch.object(ctl, "_preflight_model_artifacts"), \
+                        patch.object(ctl, "gpu_lock"), \
+                        patch("torch.cuda.is_available", return_value=True), \
+                        patch("torch.cuda.is_bf16_supported", return_value=True), \
+                        patch("torch.cuda.get_device_name", return_value="mock"), \
+                        patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=16 * 2**30)), \
+                        patch("torch.cuda.empty_cache"), \
+                        patch.object(ctl.diag, "_diagnose_single_model", bad_diagnose):
+                    with self.assertRaisesRegex(ValueError, "model_artifact_sha256"):
+                        ctl.run({"baseline": Path("a"), "4b": Path("b")}, out, self.arms, self.strata, {"batch_size": 1})
+                self.assertFalse(out.exists())
+                self.assertFalse(rows_path.exists())
 
     def test_reject_unmatched_rows_or_token_lengths(self):
         for rows in (self.rows[1:], self.rows + self.rows[:1],

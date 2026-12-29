@@ -128,7 +128,7 @@ class RecheckTests(unittest.TestCase):
                 self.assertFalse(failed[study]["models"]["4b"]["passes_task_criteria"])
                 self.assertIsNone(failed[study]["candidate_for_retest"])
 
-        # area_contrast_scores supports both ("full", "explicit") and non-empty subset ("explicit",)
+        # area_contrast_scores requires non-empty pairs >= 0.5 on BOTH "full" and "explicit"
         good_scores = build_scores("constant", "good")
         pass_both = recheck.compare_recheck(
             good_scores, self.strata,
@@ -139,26 +139,49 @@ class RecheckTests(unittest.TestCase):
         )
         self.assertTrue(pass_both["H5"]["models"]["4b"]["passes_task_criteria"])
         self.assertTrue(pass_both["H5"]["models"]["4b"]["eligible"])
+        self.assertEqual(pass_both["H5"]["models"]["4b"]["area_contrast_pairs"], {"full": 2, "explicit": 1})
         self.assertEqual(pass_both["H5"]["models"]["4b"]["area_contrast_mean"], {"full": 0.75, "explicit": 0.5})
-        for area_4b in ({"full": [0.49], "explicit": [1.0]}, {"full": [1.0], "explicit": [0.49]}):
+        self.assertEqual(pass_both["H5"]["candidate_for_retest"], "4b")
+        for area_4b, expected_pairs, expected_means in (
+            ({"full": [0.49], "explicit": [1.0]}, {"full": 1, "explicit": 1}, {"full": 0.49, "explicit": 1.0}),
+            ({"full": [1.0], "explicit": [0.49]}, {"full": 1, "explicit": 1}, {"full": 1.0, "explicit": 0.49}),
+            ({"explicit": [1.0]}, {"full": 0, "explicit": 1}, {"full": None, "explicit": 1.0}),
+            ({"full": [], "explicit": [1.0]}, {"full": 0, "explicit": 1}, {"full": None, "explicit": 1.0}),
+            ({"full": (), "explicit": [1.0]}, {"full": 0, "explicit": 1}, {"full": None, "explicit": 1.0}),
+            ({}, {"full": 0, "explicit": 0}, {"full": None, "explicit": None}),
+        ):
             fail_one = recheck.compare_recheck(
                 good_scores, self.strata,
                 area_contrast_scores={"baseline": {"full": [0.0], "explicit": [0.0]}, "4b": area_4b},
             )
             self.assertFalse(fail_one["H5"]["models"]["4b"]["passes_task_criteria"])
             self.assertFalse(fail_one["H5"]["models"]["4b"]["eligible"])
+            self.assertEqual(fail_one["H5"]["models"]["4b"]["area_contrast_pairs"], expected_pairs)
+            self.assertEqual(fail_one["H5"]["models"]["4b"]["area_contrast_mean"], expected_means)
             self.assertIsNone(fail_one["H5"]["candidate_for_retest"])
-        pass_sub = recheck.compare_recheck(
-            good_scores, self.strata,
-            area_contrast_scores={"baseline": {"explicit": [0.0]}, "4b": {"explicit": [1.0]}},
-        )
-        self.assertTrue(pass_sub["H5"]["models"]["4b"]["eligible"])
-        self.assertEqual(pass_sub["H5"]["models"]["4b"]["area_contrast_mean"], {"explicit": 1.0})
-        for bad_area in ({}, {"unknown": [1.0]}, {"explicit": []}, {"full": [1.0], "explicit": ()}):
+        for bad_area in (
+            None,
+            [],
+            {"unknown": [1.0]},
+            {"explicit": [True]},
+            {"full": [1.0], "explicit": ["1.0"]},
+            {"full": [float("nan")], "explicit": [1.0]},
+            {"full": [float("inf")], "explicit": [1.0]},
+            {"full": [None], "explicit": [1.0]},
+            {"full": "1.0", "explicit": [1.0]},
+        ):
             with self.assertRaises(ValueError):
                 recheck.compare_recheck(
                     good_scores, self.strata,
                     area_contrast_scores={"baseline": {"explicit": [0.0]}, "4b": bad_area},
+                )
+        for bad_min in (True, 0.0, 1.5, float("nan")):
+            with self.assertRaises(ValueError):
+                recheck.compare_recheck(
+                    good_scores, self.strata,
+                    area_contrast_scores={"baseline": {"full": [0.0], "explicit": [0.0]},
+                                          "4b": {"full": [1.0], "explicit": [1.0]}},
+                    min_area_contrast=bad_min,
                 )
 
     def test_reject_mismatched_rows_and_token_lengths(self):
@@ -177,7 +200,8 @@ class RecheckTests(unittest.TestCase):
                 lock.assert_not_called()
             if all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")):
                 out = Path(temp) / "ok.json"
-                with patch("torch.cuda.is_available", return_value=True), \
+                with patch.object(ctl, "_preflight_model_artifacts"), \
+                        patch("torch.cuda.is_available", return_value=True), \
                         patch("torch.cuda.is_bf16_supported", return_value=True), \
                         patch.object(recheck.diag.os, "link",
                                      side_effect=OSError(errno.ENOTSUP, "unsupported")), \
@@ -193,6 +217,67 @@ class RecheckTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 recheck.main(bad_args)
 
+    def test_preflight_model_artifact_sha256_and_header_validation(self):
+        import hashlib
+        from experiments.common.models import compute_model_artifact_sha256
+
+        with tempfile.TemporaryDirectory() as temp:
+            base_dir = Path(temp) / "baseline"
+            four_dir = Path(temp) / "4b"
+            pinned = {}
+            expected_art = {}
+            for name, d in (("baseline", base_dir), ("4b", four_dir)):
+                d.mkdir()
+                cfg = d / "config.json"
+                cfg.write_text('{"model_type": "qwen"}\n', encoding="utf-8", newline="\n")
+                wt = d / "model.safetensors"
+                wt.write_bytes(name.encode("utf-8"))
+                pinned[name] = {
+                    "sha256": {
+                        "config.json": hashlib.sha256(cfg.read_bytes()).hexdigest(),
+                        "model.safetensors": hashlib.sha256(wt.read_bytes()).hexdigest(),
+                    },
+                    "repo": ctl.INFERENCE_MODELS[name]["repo"],
+                    "revision": ctl.INFERENCE_MODELS[name]["revision"],
+                    "bf16_weight_bytes": ctl.INFERENCE_MODELS[name]["bf16_weight_bytes"],
+                }
+                expected_art[name] = compute_model_artifact_sha256(d)
+            out = Path(temp) / "summary.json"
+            rows_path = recheck.diag._default_rows_out(out)
+            (four_dir / "generation_config.json").write_text('{"temperature": 0.7}\n', encoding="utf-8", newline="\n")
+            with patch.object(ctl, "INFERENCE_MODELS", pinned), \
+                    patch.object(ctl, "EXPECTED_MODEL_ARTIFACT_SHA256", expected_art):
+                ctl.verify_files(four_dir, pinned["4b"]["sha256"])
+                with patch.object(recheck, "gpu_lock") as lock, \
+                        patch.object(recheck.diag, "_diagnose_single_model") as diagnose:
+                    with self.assertRaisesRegex(ValueError, "model_artifact_sha256"):
+                        recheck.run({"baseline": base_dir, "4b": four_dir}, out, self.arms, self.strata, {})
+                    lock.assert_not_called()
+                    diagnose.assert_not_called()
+                self.assertFalse(out.exists())
+                self.assertFalse(rows_path.exists())
+
+            if all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")):
+                def bad_diagnose(model, root, calibration, arms, batch_size):
+                    model_rows = [simulated_row(c, model, "constant") for arm in arms.values() for c in arm]
+                    info = mock_model_report(model, arms, model_rows)
+                    if model == "4b":
+                        info["model_artifact_sha256"] = "f" * 64
+                    return info, model_rows
+
+                with patch.object(ctl, "_preflight_model_artifacts"), \
+                        patch.object(recheck, "gpu_lock"), \
+                        patch("torch.cuda.is_available", return_value=True), \
+                        patch("torch.cuda.is_bf16_supported", return_value=True), \
+                        patch("torch.cuda.get_device_name", return_value="mock"), \
+                        patch("torch.cuda.get_device_properties", return_value=SimpleNamespace(total_memory=16 * 2**30)), \
+                        patch("torch.cuda.empty_cache"), \
+                        patch.object(recheck.diag, "_diagnose_single_model", bad_diagnose):
+                    with self.assertRaisesRegex(ValueError, "model_artifact_sha256"):
+                        recheck.run({"baseline": Path("a"), "4b": Path("b")}, out, self.arms, self.strata, {"batch_size": 1})
+                self.assertFalse(out.exists())
+                self.assertFalse(rows_path.exists())
+
     @unittest.skipUnless(all(importlib.util.find_spec(x) for x in ("torch", "transformers", "safetensors")),
                          "Requires local inference dependencies")
     def test_cli_publication_and_verify(self):
@@ -202,6 +287,7 @@ class RecheckTests(unittest.TestCase):
             return mock_model_report(model, arms, model_rows), model_rows
 
         with tempfile.TemporaryDirectory() as temp, patch.object(recheck, "gpu_lock"), \
+                patch.object(ctl, "_preflight_model_artifacts"), \
                 patch("torch.cuda.is_available", return_value=True), \
                 patch("torch.cuda.is_bf16_supported", return_value=True), \
                 patch("torch.cuda.get_device_name", return_value="mock"), \
@@ -213,6 +299,17 @@ class RecheckTests(unittest.TestCase):
                 recheck.main(args)
             info = json.loads(out.read_text(encoding="utf-8"))
             self.assertFalse(info["gate_verdict_allowed"])
+            for model in ("baseline", "4b"):
+                h5_m = info["results"]["H5"]["models"][model]
+                self.assertEqual(h5_m["area_contrast_pairs"], {"full": 0, "explicit": 18})
+                self.assertIsNone(h5_m["area_contrast_mean"]["full"])
+                self.assertEqual(h5_m["min_area_contrast"], 0.5)
+                self.assertFalse(h5_m["passes_task_criteria"])
+                self.assertFalse(h5_m["eligible"])
+            self.assertEqual(
+                {s: info["results"][s]["candidate_for_retest"] for s in ("H5", "H6")},
+                {"H5": None, "H6": None},
+            )
             raw_json = out.read_bytes()
             raw_rows = (out.parent / info["rows_jsonl"]).read_bytes()
             self.assertNotIn(b"\r", raw_json)
@@ -275,6 +372,13 @@ class RecheckTests(unittest.TestCase):
                 swapped_path.write_text(json.dumps(swapped, ensure_ascii=False), encoding="utf-8", newline="\n")
                 with self.assertRaisesRegex(ValueError, field):
                     recheck.verify_saved_recheck(swapped_path)
+            # Inconsistent area_contrast_mean presence across models fails verification
+            mixed_area = json.loads(raw_json.decode("utf-8"))
+            mixed_area["results"]["H5"]["models"]["4b"].pop("area_contrast_mean")
+            mixed_area_path = crlf_dir / "mixed_area.json"
+            mixed_area_path.write_text(json.dumps(mixed_area, ensure_ascii=False), encoding="utf-8", newline="\n")
+            with self.assertRaisesRegex(ValueError, "Inconsistent area_contrast_mean"):
+                recheck.verify_saved_recheck(mixed_area_path)
             # Tampered rows fail verification
             (crlf_dir / info["rows_jsonl"]).write_bytes(raw_rows.replace(b"96", b"97", 1))
             with self.assertRaisesRegex(ValueError, "rows_sha256"):
@@ -334,10 +438,28 @@ class RecheckTests(unittest.TestCase):
                 {"mean": 0.2890625, "lower95": 0.25390625, "upper95": 0.32421875},
             )
         gated_4b = audit["gated_h5"]["models"]["4b"]
-        self.assertEqual(gated_4b["area_contrast_mean"], {"explicit": 0.0})
+        self.assertEqual(gated_4b["area_contrast_pairs"], {"full": 0, "explicit": 18})
+        self.assertEqual(gated_4b["area_contrast_mean"], {"full": None, "explicit": 0.0})
         self.assertFalse(gated_4b["passes_task_criteria"])
         self.assertFalse(gated_4b["eligible"])
         self.assertIsNone(audit["gated_h5"]["candidate_for_retest"])
+        fo = audit["full_only_area_blind_4b"]
+        self.assertEqual(fo["ungated"]["models"]["4b"]["accuracy"]["full"], 202 / 256)
+        self.assertEqual(fo["ungated"]["models"]["4b"]["accuracy"]["explicit"], 246 / 256)
+        self.assertTrue(fo["ungated"]["models"]["4b"]["eligible"])
+        self.assertEqual(fo["ungated"]["candidate_for_retest"], "4b")
+        fo_exp = fo["explicit_only_gated"]["models"]["4b"]
+        self.assertEqual(fo_exp["area_contrast_pairs"], {"full": 0, "explicit": 18})
+        self.assertEqual(fo_exp["area_contrast_mean"], {"full": None, "explicit": 16 / 18})
+        self.assertFalse(fo_exp["passes_task_criteria"])
+        self.assertFalse(fo_exp["eligible"])
+        self.assertIsNone(fo["explicit_only_gated"]["candidate_for_retest"])
+        fo_full = fo["full_failed_gated"]["models"]["4b"]
+        self.assertEqual(fo_full["area_contrast_pairs"], {"full": 1, "explicit": 18})
+        self.assertEqual(fo_full["area_contrast_mean"], {"full": 0.0, "explicit": 16 / 18})
+        self.assertFalse(fo_full["passes_task_criteria"])
+        self.assertFalse(fo_full["eligible"])
+        self.assertIsNone(fo["full_failed_gated"]["candidate_for_retest"])
 
         # Item 2: H5 structural signatures (unlabeled_incidence_signature & coarse_labeled_signature)
         from experiments.model_screening.paired import averaged_score
