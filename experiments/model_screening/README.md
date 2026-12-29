@@ -62,14 +62,14 @@ python -m experiments.model_screening.diagnostics --baseline models/Qwen2.5-1.5B
 
 ## 対照実験と独立開発群の再確認を実行する
 
-PR #2 の保存記録を再集計する処理、⑤と⑥の36条件対照実験、および別シードの開発群で推論回数を2回にそろえて再確認する処理が追加されました。いずれも `gate_verdict_allowed=false` で保存され、`--out` には未使用パスを指定してください。
+PR #2 の保存記録を再集計する `paired`（`gate_verdict_allowed=false` を標準出力へ出力し、`--out` は持たない）、⑤と⑥の36条件対照実験 `controls`、および別シードの開発群で推論回数を2回にそろえて再確認する `recheck` が追加されました。`controls` と `recheck` は `gate_verdict_allowed=false` で結果を保存し、未使用の `--out` パスを要求します。リポジトリのルートで次を実行してください。
 
 ```sh
 python -m experiments.model_screening.paired
 python -m experiments.model_screening.controls --check
-python -m experiments.model_screening.controls --verify ../../results/model_screening/receiver_controls_v1/summary.json
+python -m experiments.model_screening.controls --verify results/model_screening/receiver_controls_v1/summary.json
 python -m experiments.model_screening.recheck --check
-python -m experiments.model_screening.recheck --verify ../../results/model_screening/receiver_recheck_v1/summary.json
+python -m experiments.model_screening.recheck --verify results/model_screening/receiver_recheck_v1/summary.json
 ```
 
 ## 再試験の候補を判断する
@@ -90,4 +90,4 @@ python -m experiments.model_screening.recheck --verify ../../results/model_scree
 
 2026-12-29 の開発群（[summary.json](../../results/model_screening/receiver_dev_v1/summary.json)）では、`Qwen3-8B` は 16 GiB VRAM の 85% 上限により推論前に拒否されました。`Qwen2.5-1.5B-Instruct` と `Qwen3-4B-Instruct-2507` を比較した結果、⑤・⑥ともに `candidate_for_retest` は `null` でした。`batch_size=4` と `1` の比較で少数の予測反転が確認され、`float32` 検証は `baseline` のみで実施されました（`4b` は BF16 のみ測定済みで、`float32` は未測定）。正答率・信頼区間・分解診断の詳細は [PR #2 実測・診断記録](../../records/model_screening_pr2.md) および [Round 1 レビュー対応記録](../../records/reviews/pr2_triage.md) を参照してください。
 
-同日に `batch_size=1` で追加実施された対照実験（[receiver_controls_v1](../../results/model_screening/receiver_controls_v1/summary.json)）および独立開発群の再確認（[receiver_recheck_v1](../../results/model_screening/receiver_recheck_v1/summary.json)）でも、⑤・⑥とも `passes_task_criteria=false` かつ `candidate_for_retest` は `null` でした。全指標と未判断範囲は [PR #3 実測記録](../../records/receiver_controls_pr3.md) を参照してください。
+同日に `batch_size=1` で対照実験（[receiver_controls_v1](../../results/model_screening/receiver_controls_v1/summary.json)）および独立開発群の再確認（[receiver_recheck_v1](../../results/model_screening/receiver_recheck_v1/summary.json)）が追加実施されました。`receiver_recheck_v1` では⑤・⑥・両モデルとも `passes_task_criteria=false` かつ `candidate_for_retest` は `null` でした。全指標と未判断範囲は [PR #3 実測記録](../../records/receiver_controls_pr3.md) を参照してください。
