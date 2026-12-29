@@ -12,11 +12,15 @@ STATUSES = ["未判定", "達成", "未達", "保留", "未評価"]
 
 
 def read_plan():
-    phases = json.loads((ROOT / "protocol/roadmap.json").read_text(encoding="utf-8"))["phases"]
+    plan = json.loads((ROOT / "protocol/roadmap.json").read_text(encoding="utf-8"))
+    phases, visual = plan["phases"], plan["visual"]
     if not phases:
         raise ValueError("実験の段階を指定してください。")
+    if not visual or any(not re.fullmatch(r"V[0-9]+", p["id"]) or type(p["pr"]) is not int
+                         or p["pr"] <= 0 for p in visual):
+        raise ValueError("画像試験のIDとPR番号を確認してください。")
     ids = set()
-    for phase in phases:
+    for phase in phases + visual:
         gid = phase["id"]
         if not re.fullmatch(r"[A-SU-Z][0-9]+", gid) or gid in ids:
             raise ValueError("段階のIDを確認してください。Tから始まるIDは作業に使います。")
@@ -26,7 +30,7 @@ def read_plan():
         values = [phase[k] for k in ["name", "dep", "rule", "fail", "output"]] + phase["tasks"]
         if any(not isinstance(v, str) or not v.strip() for v in values):
             raise ValueError(f"{gid}の説明または作業名に空欄があります。")
-    return phases
+    return phases, visual
 
 
 def entry(identifier, key, label, rows=2):
@@ -102,6 +106,31 @@ def nav_item(phase):
     </button>"""
 
 
+def visual_card(phase):
+    gid = phase["id"]
+    labels = [("dep", "開始条件"), ("rule", "比較する項目"), ("fail", "未達の場合"), ("output", "成果物")]
+    items = "".join(f'<dt>{label}</dt><dd>{escape(phase[k])}</dd>' for k, label in labels)
+    checks = []
+    for i, task in enumerate(phase["tasks"], 1):
+        tid = f"{gid}-{i:02}"
+        checks.append(f"""
+        <li id="{tid}"><label class="work">
+          <input type="checkbox" id="{tid}-done" data-record="{tid}" data-field="done" disabled>
+          <span>{escape(task)}</span></label></li>""")
+    return f"""
+      <details id="{gid}" class="visual-card">
+        <summary><b class="id">PR #{phase["pr"]} · {gid}</b><span id="{gid}-count" class="interactive"></span>
+          <strong>{escape(phase["name"])}</strong></summary>
+        <dl>{items}</dl>
+        <ol>{"".join(checks)}</ol>
+        <div class="verdict interactive">
+          {entry(gid, "note", "結果、判断の理由と未実施の条件", 3)}
+          {entry(gid, "evidence", "実験IDまたは結果の保存先", 1)}
+        </div>
+        <div id="{gid}-print" class="paper"></div>
+      </details>"""
+
+
 PAGE = r"""<!doctype html>
 <html lang="ja">
 <head>
@@ -137,7 +166,14 @@ header button{color:white;border-color:#789dac;background:transparent}
 header button.primary{background:#98e7d2;border-color:#98e7d2;color:#09343a}
 header button:hover{border-color:white}
 #feedback{margin-top:11px}
-#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+#visual,#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+.visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;margin-top:10px}
+.visual-card{border:1px solid #a6d6c9;border-radius:8px;overflow:hidden}
+.visual-card summary{background:#f1faf7;max-width:none;padding:12px 15px}
+.visual-card strong{display:block;font-size:15px;margin-top:3px}
+.visual-card dl{margin:10px;font-size:13px}
+.visual-card li{font-size:14px;padding:10px 15px}
+#summary>h2{margin-bottom:12px}
 .numbers{display:grid;grid-template-columns:2fr 1fr 1fr;gap:18px}
 .numbers b{font-size:24px;display:block;line-height:1.3;letter-spacing:-.015em;margin:2px 0}
 progress{background:#dfe9ed;border:none;height:6px;width:100%;vertical-align:middle;border-radius:20px;overflow:hidden}
@@ -208,7 +244,8 @@ a{color:var(--sea)}
 [hidden],.paper,html:not(.ready) .interactive{display:none!important}
 @media(max-width:970px){nav.major{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){
-  #summary,li,.verdict{padding:14px}
+  #visual,#summary,li,.verdict{padding:14px}
+  .visual-grid{grid-template-columns:1fr}
   .heading{padding:14px 12px}
   .fields{grid-template-columns:1fr}
   .numbers{grid-template-columns:1fr 1fr;gap:9px 14px}
@@ -252,7 +289,13 @@ a{color:var(--sea)}
 <main>
 <noscript><p>チェックと記録の保存には、JavaScriptを有効にしてこのファイルをブラウザーで開いてください。</p></noscript>
 <p id="feedback" class="interactive" role="status"></p>
-<section id="summary" class="interactive" aria-label="実験全体の進捗">
+<section id="visual" aria-labelledby="visual-title">
+  <h2 id="visual-title">画像を使う⑤と⑥の検証計画を確認する</h2>
+  <p class="tally">各PRを開いて完了した作業と実測結果を記録してください。画像試験の記録はJSONに保存されます。従来の作業数と判定には含まれません。</p>
+  <div class="visual-grid">__VISUAL_CARDS__</div>
+</section>
+<section id="summary" class="interactive" aria-label="従来の実験の進捗">
+  <h2>地図と部品を使う試験と関連する検査を記録する</h2>
   <div class="numbers">
     <div><small>全体で完了した作業</small><b id="total"></b><progress id="bar" max="__TOTAL__" value="0" aria-label="完了した作業数"></progress></div>
     <div><small>判定を記入した段階</small><b id="recorded"></b></div>
@@ -283,7 +326,7 @@ a{color:var(--sea)}
   <p class="tip">作業を終えたらチェックしてください。各段階の判定は、実験の結果を確認してから選択してください。チェックだけで判定が変更されることはありません。</p>
   <details><summary>記録の保存方法を確認する</summary>
     <p>入力内容はこのブラウザーに保存されます。ファイルの移動やブラウザーの変更で記録を引き継げない場合があります。終了前にJSONを保存してください。現行版のJSONを読み込むと、確認後に保存済みの記録が置き換えられます。</p>
-    <p>CSVには現行版の作業__TOTAL__件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
+    <p>CSVには従来の作業__TOTAL__件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
     <p>旧版のJSONを読み込むと、旧版の内容も現行版のJSONに保存されます。作業内容や判定条件が変わったため、旧版の記録は作業欄や判定欄に転記されません。</p>
   </details>
   <details class="archive" id="archive" hidden>
@@ -311,11 +354,21 @@ const number = i => String(i+1).padStart(2, "0");
 const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
                    .map((gid,i) => ({id: "T" + number(i), gid}));
 const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
+// Keep the archived plan's version, counters and CSV independent of visual studies.
+const visualVersion = "signal-visual-__VISUAL_IDENT__";
+const visualCounts = __VISUAL_COUNTS__;
+const visualWork = Object.entries(visualCounts).flatMap(([id,n]) =>
+  Array.from({length:n},(_,i)=>id+"-"+number(i)));
 
 function blank() {
   return {
     version,
     archive:null,
+    visual: {
+      version: visualVersion,
+      tasks: visualWork.map(id => ({id,done:false})),
+      studies: Object.keys(visualCounts).map(id => ({id,note:"",evidence:""}))
+    },
     tasks: work.map(t => ({id:t.id, done:false, note:"", evidence:""})),
     gates: stages.map(id => ({id, status:"未判定", who:"", note:"", evidence:""}))
   };
@@ -324,11 +377,10 @@ function blank() {
 function validate(x) {
   if (!x || x.version!==version) throw Error("この計画のJSONを選択してください。");
   const result = blank();
-  for (const section of ["tasks","gates"]) {
-    const source = x[section];
-    if (!Array.isArray(source) || source.length!==result[section].length)
+  function readRows(source, expected) {
+    if (!Array.isArray(source) || source.length!==expected.length)
       throw Error("作業数または判定数が一致しません。");
-    result[section].forEach((row,i) => {
+    expected.forEach((row,i) => {
       const src = source[i];
       if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
       for (const k of Object.keys(row)) {
@@ -339,6 +391,11 @@ function validate(x) {
         row[k] = v;
       }
     });
+  }
+  for (const section of ["tasks","gates"]) readRows(x[section], result[section]);
+  if ("visual" in x) {
+    if (!x.visual || x.visual.version!==visualVersion) throw Error("画像試験の版が一致しません。");
+    for (const section of ["tasks","studies"]) readRows(x.visual[section], result.visual[section]);
   }
   result.archive = x.archive == null ? null : checkArchive(x.archive);
   return result;
@@ -405,8 +462,10 @@ function makeCSV(data, getText=id => $(id).textContent) {
 
 let state = blank();
 let blocked = false;
-const byId = id => id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
-                                       : state.gates[stages.indexOf(id)];
+const visualRows = () => [...state.visual.tasks,...state.visual.studies];
+const byId = id => id.startsWith("V") ? visualRows().find(r => r.id===id)
+                : id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
+                : state.gates[stages.indexOf(id)];
 
 function message(text, warn=false) {
   $("feedback").textContent = text;
@@ -456,6 +515,12 @@ function notesLabel() {
 }
 
 function update() {
+  for (const row of state.visual.studies) {
+    const tasks = state.visual.tasks.filter(t => t.id.startsWith(row.id+"-"));
+    $(row.id+"-count").textContent = "完了 "+completed({tasks})+" / "+tasks.length;
+    $(row.id+"-print").textContent = [row.note,row.evidence].filter(Boolean).join("\n");
+    for (const t of tasks) $(t.id).classList.toggle("done",t.done);
+  }
   const n = completed(state);
   const isPrimary = $("filter").value==="major";
   $("major").setAttribute("aria-pressed", String(isPrimary));
@@ -501,11 +566,11 @@ function update() {
 
 function fill() {
   showArchive();
-  for (const row of [...state.tasks,...state.gates]) {
+  for (const row of [...state.tasks,...state.gates,...visualRows()]) {
     for (const name of Object.keys(row)) {
       if (name==="id") continue;
       const el = $(row.id+"-"+name);
-      if (name==="done") el.checked = row.done;
+      if (name==="done") { el.disabled = false; el.checked = row.done; }
       else el.value = row[name];
     }
   }
@@ -557,7 +622,9 @@ async function importFile(e) {
       return;
     }
     const candidate = validate(source);
-    if (!confirm("完了した作業は"+completed(candidate)+"件です。旧版の記録を含め、現在の記録をこのJSONで置き換えますか？")) return;
+    const visualInfo = "visual" in source ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
+    if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+visualInfo+"このJSONを読み込みますか？")) return;
+    if (!("visual" in source)) candidate.visual = state.visual;
     state = candidate;
     blocked = false;
     fill();
@@ -572,6 +639,8 @@ async function importFile(e) {
 function start() {
   restore();
   fill();
+  $("visual").addEventListener("input",edit);
+  $("visual").addEventListener("change",edit);
   $("stages").addEventListener("input",edit);
   $("stages").addEventListener("change",edit);
   $("stages").addEventListener("toggle",notesLabel,true);
@@ -616,14 +685,18 @@ start();
 
 
 def build():
-    phases = read_plan()
+    phases, visual = read_plan()
     counts = [len(p["tasks"]) for p in phases]
     ids = [p["id"] for p in phases]
     major = [p for p in phases if p["id"] in PRIORITY]
     other = [p for p in phases if p["id"] not in PRIORITY]
     raw = json.dumps(phases, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    visual_raw = json.dumps(visual, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     values = {
         "__IDENT__": hashlib.sha256(raw.encode()).hexdigest()[:14],
+        "__VISUAL_IDENT__": hashlib.sha256(visual_raw.encode()).hexdigest()[:14],
+        "__VISUAL_COUNTS__": json.dumps({p["id"]:len(p["tasks"]) for p in visual}),
+        "__VISUAL_CARDS__": "".join(visual_card(p) for p in visual),
         "__TOTAL__": str(sum(counts)),
         "__COUNTS__": json.dumps(counts),
         "__STAGES__": json.dumps(ids),

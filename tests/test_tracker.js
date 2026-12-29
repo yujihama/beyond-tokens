@@ -6,7 +6,7 @@ const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const root = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(root, 'Signal_Tracker.html'), 'utf8');
-const {phases} = JSON.parse(fs.readFileSync(path.join(root, 'protocol/roadmap.json'), 'utf8'));
+const {phases,visual} = JSON.parse(fs.readFileSync(path.join(root, 'protocol/roadmap.json'), 'utf8'));
 const counts = phases.map(p=>p.tasks.length);
 const total = counts.reduce((a,b)=>a+b,0);
 const ids = phases.map(p=>p.id);
@@ -45,6 +45,11 @@ for (const [i,txt] of taskTexts.entries()) {
 for (const p of phases) for (const k of ['name','dep','output','rule','fail']) {
   assert(html.includes('id="'+p.id+'-'+k+'">'+escapeText(p[k])));
 }
+assert.deepEqual(visual.map(p=>[p.pr,p.id]), [[4,'V5'],[5,'V6']]);
+for (const p of visual) {
+  for (const field of ['name','dep','output','rule','fail']) assert(html.includes(escapeText(p[field])));
+  for (const task of p.tasks) assert(html.includes(escapeText(task)));
+}
 const storage = new Map();
 let consent = false;
 let question = '';
@@ -61,8 +66,22 @@ const set = (id,value)=>{
   const node = element(id);
   if (node.dataset.field==='done') node.checked = value;
   else node.value = value;
-  element('stages').handlers.input({target:node});
+  element(id.startsWith('V')?'visual':'stages').handlers.input({target:node});
 };
+assert.equal(state().version,'signal-plan-v3-fcb1b46b0e4fc7');
+assert.equal(state().visual.tasks.length,visual.reduce((n,p)=>n+p.tasks.length,0));
+assert.deepEqual(state().visual.studies.map(p=>p.id),['V5','V6']);
+assert.equal(element('V5-01-done').disabled,false);
+set('V5-01-done',true);
+set('V6-note','画像試験の結果');
+set('V5-evidence','visual.json');
+assert.equal(element('V5-count').textContent,'完了 1 / '+visual[0].tasks.length);
+assert.equal(element('V6-count').textContent,'完了 0 / '+visual[1].tasks.length);
+assert.equal(element('bar').value,0);
+run('state=blank(); restore(); fill()');
+assert.equal(element('V5-01-done').checked,true);
+assert.equal(element('V6-note').value,'画像試験の結果');
+assert.equal(element('V5-evidence').value,'visual.json');
 assert.equal(state().tasks.length, total);
 assert.deepEqual(state().gates.map(g=>g.id), ids);
 assert.equal(element('archive').hidden,true);
@@ -116,12 +135,15 @@ run('state=blank(); fill()');
 context.snapshot=copy;
 run('state=validate(snapshot); fill()');
 const csv = run('makeCSV(state)');
+assert(!csv.includes('画像試験の結果') && !csv.includes('visual.json'));
 assert.equal(csv.trim().split('\r\n').length,total+1);
 assert(csv.includes('"T01"') && csv.includes('"'+checkTask+'"') && csv.includes('"\'=1+1"'));
 assert.equal((csv.match(/"未判定"/g)||[]).length,ids.length-1);
 for (const expr of [
   'x.version="different"', 'x.tasks[0].done=1', 'x.tasks.pop()', 'x.gates[0].id="other"',
-  'x.gates[0].status="other"', 'x.tasks[0].evidence="X".repeat(5001)', 'x.archive={version:"invalid"}'
+  'x.gates[0].status="other"', 'x.tasks[0].evidence="X".repeat(5001)', 'x.archive={version:"invalid"}',
+  'x.visual.version="different"', 'x.visual=null', 'x.visual.tasks[0].done=1',
+  'x.visual.tasks.pop()', 'x.visual.studies[0].id="other"', 'x.visual.studies[0].note="X".repeat(5001)'
 ]) assert.throws(()=>run('(()=>{const x=blank();'+expr+';validate(x)})()'));
 const gates = Array.from({length:7},(_,i)=>({
   id:'G'+i,status:'達成',who:'AB',note:'reason-'+i,evidence:'link-'+i
@@ -175,5 +197,17 @@ const importJSON = async obj=>{
   await importJSON(copy);
   assert.deepEqual(state(),copy);
   assert.equal(element('archive').hidden,true);
-  console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives.');
+  const prior = JSON.parse(JSON.stringify(copy));
+  delete prior.visual;
+  prior.tasks[0].done = false;
+  await importJSON(prior);
+  assert(question.includes('画像試験の記録は保持されます'));
+  assert.deepEqual(state(),{...prior,visual:copy.visual});
+  await importJSON({...copy,visual:null});
+  assert.deepEqual(state(),{...prior,visual:copy.visual});
+  run('state=blank(); fill()');
+  await importJSON(copy);
+  assert(question.includes('画像試験の記録も置き換えられます'));
+  assert.deepEqual(state(),copy);
+  console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives, v3 import and separate V5/V6 records.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

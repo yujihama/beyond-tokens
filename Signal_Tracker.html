@@ -33,7 +33,14 @@ header button{color:white;border-color:#789dac;background:transparent}
 header button.primary{background:#98e7d2;border-color:#98e7d2;color:#09343a}
 header button:hover{border-color:white}
 #feedback{margin-top:11px}
-#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+#visual,#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+.visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;margin-top:10px}
+.visual-card{border:1px solid #a6d6c9;border-radius:8px;overflow:hidden}
+.visual-card summary{background:#f1faf7;max-width:none;padding:12px 15px}
+.visual-card strong{display:block;font-size:15px;margin-top:3px}
+.visual-card dl{margin:10px;font-size:13px}
+.visual-card li{font-size:14px;padding:10px 15px}
+#summary>h2{margin-bottom:12px}
 .numbers{display:grid;grid-template-columns:2fr 1fr 1fr;gap:18px}
 .numbers b{font-size:24px;display:block;line-height:1.3;letter-spacing:-.015em;margin:2px 0}
 progress{background:#dfe9ed;border:none;height:6px;width:100%;vertical-align:middle;border-radius:20px;overflow:hidden}
@@ -104,7 +111,8 @@ a{color:var(--sea)}
 [hidden],.paper,html:not(.ready) .interactive{display:none!important}
 @media(max-width:970px){nav.major{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){
-  #summary,li,.verdict{padding:14px}
+  #visual,#summary,li,.verdict{padding:14px}
+  .visual-grid{grid-template-columns:1fr}
   .heading{padding:14px 12px}
   .fields{grid-template-columns:1fr}
   .numbers{grid-template-columns:1fr 1fr;gap:9px 14px}
@@ -148,7 +156,65 @@ a{color:var(--sea)}
 <main>
 <noscript><p>チェックと記録の保存には、JavaScriptを有効にしてこのファイルをブラウザーで開いてください。</p></noscript>
 <p id="feedback" class="interactive" role="status"></p>
-<section id="summary" class="interactive" aria-label="実験全体の進捗">
+<section id="visual" aria-labelledby="visual-title">
+  <h2 id="visual-title">画像を使う⑤と⑥の検証計画を確認する</h2>
+  <p class="tally">各PRを開いて完了した作業と実測結果を記録してください。画像試験の記録はJSONに保存されます。従来の作業数と判定には含まれません。</p>
+  <div class="visual-grid">
+      <details id="V5" class="visual-card">
+        <summary><b class="id">PR #4 · V5</b><span id="V5-count" class="interactive"></span>
+          <strong>画像の特徴が一方向の通信で伝わるか調べる</strong></summary>
+        <dl><dt>開始条件</dt><dd>地図と部品の検査と並行して、開発用の画像で準備を始める。</dd><dt>比較する項目</dt><dd>送信後に初めて示す質問で、自然文と内部表現の差を測り、通信量や受信側の識別力で説明できる範囲を調べる。</dd><dt>未達の場合</dt><dd>元画像を見ても正答できない課題は切り分け、画像の解像度、問題の難易度、回答形式を点検する。</dd><dt>成果物</dt><dd>モデルの版、最大予約VRAM、画像の分割、送信記録、質問別の正答率と差の信頼区間を保存する。</dd></dl>
+        <ol>
+        <li id="V5-01"><label class="work">
+          <input type="checkbox" id="V5-01-done" data-record="V5-01" data-field="done" disabled>
+          <span>16 GBのGPUで視覚言語モデルの動作と、内部状態の抽出と注入を確認する。</span></label></li>
+        <li id="V5-02"><label class="work">
+          <input type="checkbox" id="V5-02-done" data-record="V5-02" data-field="done" disabled>
+          <span>同じ元画像から作った画像を同じ分割にまとめ、色調や質感の違いを問う問題を用意する。</span></label></li>
+        <li id="V5-03"><label class="work">
+          <input type="checkbox" id="V5-03-done" data-record="V5-03" data-field="done" disabled>
+          <span>Bに元画像を直接示す場合、通信を遮断する場合、別画像の信号を渡す場合を比較する。</span></label></li>
+        <li id="V5-04"><label class="work">
+          <input type="checkbox" id="V5-04-done" data-record="V5-04" data-field="done" disabled>
+          <span>Aだけに元画像を示し、送信後にBへ質問を提示する。自然文、視覚特徴、言語モデルの内部状態を比較する。</span></label></li>
+        <li id="V5-05"><label class="work">
+          <input type="checkbox" id="V5-05-done" data-record="V5-05" data-field="done" disabled>
+          <span>自然文の上限、実際のトークン数、送信ビット数を分けて集計し、V6の比較条件を固定する。</span></label></li></ol>
+        <div class="verdict interactive">
+          <label for="V5-note">結果、判断の理由と未実施の条件</label><textarea id="V5-note" data-record="V5" data-field="note" rows="3" maxlength="5000"></textarea>
+          <label for="V5-evidence">実験IDまたは結果の保存先</label><textarea id="V5-evidence" data-record="V5" data-field="evidence" rows="1" maxlength="5000"></textarea>
+        </div>
+        <div id="V5-print" class="paper"></div>
+      </details>
+      <details id="V6" class="visual-card">
+        <summary><b class="id">PR #5 · V6</b><span id="V6-count" class="interactive"></span>
+          <strong>返信の効果と画像の特徴を再利用できる範囲を調べる</strong></summary>
+        <dl><dt>開始条件</dt><dd>V5で受信方法を決め、通信経路と採点処理を検査してから比較を始める。</dd><dt>比較する項目</dt><dd>返信による正答率の変化と、別の場面でも回答に影響する特徴の有無を別々に判定する。</dd><dt>未達の場合</dt><dd>効果が再現しない場合は、反例と未検証の条件を記録し、該当する特徴のトークン追加を見送る。</dd><dt>成果物</dt><dd>各送信の記録、条件別の正答率差、介入結果を保存する。再現した特徴は概念カードに記録する。</dd></dl>
+        <ol>
+        <li id="V6-01"><label class="work">
+          <input type="checkbox" id="V6-01-done" data-record="V6-01" data-field="done" disabled>
+          <span>送信量を揃え、一方向、事前に固定した返信、最初の信号を受けてから作る返信を比較する。</span></label></li>
+        <li id="V6-02"><label class="work">
+          <input type="checkbox" id="V6-02-done" data-record="V6-02" data-field="done" disabled>
+          <span>別の被写体や場面で同じ特徴を識別できるか調べ、雰囲気の評価と客観的な正解を分けて集計する。</span></label></li>
+        <li id="V6-03"><label class="work">
+          <input type="checkbox" id="V6-03-done" data-record="V6-03" data-field="done" disabled>
+          <span>候補となる特徴を除去または追加し、回答への影響が別の画像でも再現するか調べる。</span></label></li>
+        <li id="V6-04"><label class="work">
+          <input type="checkbox" id="V6-04-done" data-record="V6-04" data-field="done" disabled>
+          <span>再現した特徴について既存の言葉による説明と反例を検討し、概念カードに記録する。</span></label></li>
+        <li id="V6-05"><label class="work">
+          <input type="checkbox" id="V6-05-done" data-record="V6-05" data-field="done" disabled>
+          <span>追加条件を満たした特徴だけに入力トークンを割り当て、未見の画像での効果と既存課題への影響を調べる。</span></label></li></ol>
+        <div class="verdict interactive">
+          <label for="V6-note">結果、判断の理由と未実施の条件</label><textarea id="V6-note" data-record="V6" data-field="note" rows="3" maxlength="5000"></textarea>
+          <label for="V6-evidence">実験IDまたは結果の保存先</label><textarea id="V6-evidence" data-record="V6" data-field="evidence" rows="1" maxlength="5000"></textarea>
+        </div>
+        <div id="V6-print" class="paper"></div>
+      </details></div>
+</section>
+<section id="summary" class="interactive" aria-label="従来の実験の進捗">
+  <h2>地図と部品を使う試験と関連する検査を記録する</h2>
   <div class="numbers">
     <div><small>全体で完了した作業</small><b id="total"></b><progress id="bar" max="80" value="0" aria-label="完了した作業数"></progress></div>
     <div><small>判定を記入した段階</small><b id="recorded"></b></div>
@@ -256,7 +322,7 @@ a{color:var(--sea)}
   <p class="tip">作業を終えたらチェックしてください。各段階の判定は、実験の結果を確認してから選択してください。チェックだけで判定が変更されることはありません。</p>
   <details><summary>記録の保存方法を確認する</summary>
     <p>入力内容はこのブラウザーに保存されます。ファイルの移動やブラウザーの変更で記録を引き継げない場合があります。終了前にJSONを保存してください。現行版のJSONを読み込むと、確認後に保存済みの記録が置き換えられます。</p>
-    <p>CSVには現行版の作業80件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
+    <p>CSVには従来の作業80件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
     <p>旧版のJSONを読み込むと、旧版の内容も現行版のJSONに保存されます。作業内容や判定条件が変わったため、旧版の記録は作業欄や判定欄に転記されません。</p>
   </details>
   <details class="archive" id="archive" hidden>
@@ -1635,11 +1701,21 @@ const number = i => String(i+1).padStart(2, "0");
 const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
                    .map((gid,i) => ({id: "T" + number(i), gid}));
 const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
+// Keep the archived plan's version, counters and CSV independent of visual studies.
+const visualVersion = "signal-visual-71dba469c8636f";
+const visualCounts = {"V5": 5, "V6": 5};
+const visualWork = Object.entries(visualCounts).flatMap(([id,n]) =>
+  Array.from({length:n},(_,i)=>id+"-"+number(i)));
 
 function blank() {
   return {
     version,
     archive:null,
+    visual: {
+      version: visualVersion,
+      tasks: visualWork.map(id => ({id,done:false})),
+      studies: Object.keys(visualCounts).map(id => ({id,note:"",evidence:""}))
+    },
     tasks: work.map(t => ({id:t.id, done:false, note:"", evidence:""})),
     gates: stages.map(id => ({id, status:"未判定", who:"", note:"", evidence:""}))
   };
@@ -1648,11 +1724,10 @@ function blank() {
 function validate(x) {
   if (!x || x.version!==version) throw Error("この計画のJSONを選択してください。");
   const result = blank();
-  for (const section of ["tasks","gates"]) {
-    const source = x[section];
-    if (!Array.isArray(source) || source.length!==result[section].length)
+  function readRows(source, expected) {
+    if (!Array.isArray(source) || source.length!==expected.length)
       throw Error("作業数または判定数が一致しません。");
-    result[section].forEach((row,i) => {
+    expected.forEach((row,i) => {
       const src = source[i];
       if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
       for (const k of Object.keys(row)) {
@@ -1663,6 +1738,11 @@ function validate(x) {
         row[k] = v;
       }
     });
+  }
+  for (const section of ["tasks","gates"]) readRows(x[section], result[section]);
+  if ("visual" in x) {
+    if (!x.visual || x.visual.version!==visualVersion) throw Error("画像試験の版が一致しません。");
+    for (const section of ["tasks","studies"]) readRows(x.visual[section], result.visual[section]);
   }
   result.archive = x.archive == null ? null : checkArchive(x.archive);
   return result;
@@ -1729,8 +1809,10 @@ function makeCSV(data, getText=id => $(id).textContent) {
 
 let state = blank();
 let blocked = false;
-const byId = id => id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
-                                       : state.gates[stages.indexOf(id)];
+const visualRows = () => [...state.visual.tasks,...state.visual.studies];
+const byId = id => id.startsWith("V") ? visualRows().find(r => r.id===id)
+                : id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
+                : state.gates[stages.indexOf(id)];
 
 function message(text, warn=false) {
   $("feedback").textContent = text;
@@ -1780,6 +1862,12 @@ function notesLabel() {
 }
 
 function update() {
+  for (const row of state.visual.studies) {
+    const tasks = state.visual.tasks.filter(t => t.id.startsWith(row.id+"-"));
+    $(row.id+"-count").textContent = "完了 "+completed({tasks})+" / "+tasks.length;
+    $(row.id+"-print").textContent = [row.note,row.evidence].filter(Boolean).join("\n");
+    for (const t of tasks) $(t.id).classList.toggle("done",t.done);
+  }
   const n = completed(state);
   const isPrimary = $("filter").value==="major";
   $("major").setAttribute("aria-pressed", String(isPrimary));
@@ -1825,11 +1913,11 @@ function update() {
 
 function fill() {
   showArchive();
-  for (const row of [...state.tasks,...state.gates]) {
+  for (const row of [...state.tasks,...state.gates,...visualRows()]) {
     for (const name of Object.keys(row)) {
       if (name==="id") continue;
       const el = $(row.id+"-"+name);
-      if (name==="done") el.checked = row.done;
+      if (name==="done") { el.disabled = false; el.checked = row.done; }
       else el.value = row[name];
     }
   }
@@ -1881,7 +1969,9 @@ async function importFile(e) {
       return;
     }
     const candidate = validate(source);
-    if (!confirm("完了した作業は"+completed(candidate)+"件です。旧版の記録を含め、現在の記録をこのJSONで置き換えますか？")) return;
+    const visualInfo = "visual" in source ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
+    if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+visualInfo+"このJSONを読み込みますか？")) return;
+    if (!("visual" in source)) candidate.visual = state.visual;
     state = candidate;
     blocked = false;
     fill();
@@ -1896,6 +1986,8 @@ async function importFile(e) {
 function start() {
   restore();
   fill();
+  $("visual").addEventListener("input",edit);
+  $("visual").addEventListener("change",edit);
   $("stages").addEventListener("input",edit);
   $("stages").addEventListener("change",edit);
   $("stages").addEventListener("toggle",notesLabel,true);
