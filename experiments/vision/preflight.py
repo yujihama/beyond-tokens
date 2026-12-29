@@ -5,6 +5,7 @@ import argparse
 from contextlib import nullcontext
 import errno
 import hashlib
+import io
 import json
 import math
 import os
@@ -18,6 +19,7 @@ from experiments.common.gpu_lock import gpu_lock
 MODELS = Path(__file__).with_name("models.json")
 IMAGE_SIDE = 448
 QUADRANTS = ("top_left", "top_right", "bottom_left", "bottom_right")
+FEATURES = ("redness", "brightness", "contrast", "detail")
 CORNER_BOXES = {
     "top_left": (slice(0, 96), slice(0, 96)),
     "top_right": (slice(0, 96), slice(352, 448)),
@@ -183,6 +185,100 @@ def quadrant_pixel_features(rgb) -> dict:
     return result
 
 
+def build_four_way_decoupled_stimulus():
+    """Build a (448, 448, 3) uint8 image where each of the 4 features peaks in a distinct quadrant."""
+    import numpy as np
+
+    half = IMAGE_SIDE // 2
+    arr = np.zeros((IMAGE_SIDE, IMAGE_SIDE, 3), dtype=np.uint8)
+    arr[:half, :half] = (255, 0, 0)
+    arr[:half, half:] = (255, 255, 255)
+    arr[half:, :half // 2] = (0, 0, 0)
+    arr[half:, half // 2:half] = (255, 255, 255)
+    yy, xx = np.indices((half, half))
+    checker = np.where(((yy + xx) % 2) == 0, 64, 192).astype(np.uint8)
+    arr[half:, half:] = checker[..., None]
+    return arr
+
+
+def evaluate_same_image_feature_contrasts(
+    oracles: Sequence[dict],
+    predictions: Sequence[dict] | None = None,
+) -> dict:
+    """Measure same-image decoupled feature-pair coverage and question-blind shortcuts."""
+    oracle_list = list(oracles)
+    if not oracle_list:
+        raise ValueError("oracles must be non-empty")
+    pred_list = None
+    if predictions is not None:
+        pred_list = list(predictions)
+        if len(pred_list) != len(oracle_list):
+            raise ValueError("predictions length must match oracles length")
+    total_decoupled_pairs = 0
+    pair_both_correct = 0
+    for idx, oracle in enumerate(oracle_list):
+        if not isinstance(oracle, dict):
+            raise ValueError(f"Expected dict oracle at index {idx}")
+        for feat in FEATURES:
+            entry = oracle.get(feat)
+            if not isinstance(entry, dict):
+                raise ValueError(f"Missing feature {feat!r} in oracle[{idx}]")
+            if entry.get("tie") is True:
+                raise ValueError(f"Tie detected in oracle[{idx}][{feat!r}]")
+            if entry.get("argmax") not in QUADRANTS:
+                raise ValueError(f"Invalid argmax in oracle[{idx}][{feat!r}]: {entry.get('argmax')!r}")
+        if pred_list is not None:
+            pred = pred_list[idx]
+            if not isinstance(pred, dict):
+                raise ValueError(f"Expected dict prediction at index {idx}")
+            for feat in FEATURES:
+                if feat not in pred:
+                    raise ValueError(f"Missing feature {feat!r} in predictions[{idx}]")
+        for i in range(len(FEATURES)):
+            f1 = FEATURES[i]
+            for j in range(i + 1, len(FEATURES)):
+                f2 = FEATURES[j]
+                if oracle[f1]["argmax"] != oracle[f2]["argmax"]:
+                    total_decoupled_pairs += 1
+                    if pred_list is not None:
+                        pair_both_correct += int(
+                            pred_list[idx][f1] == oracle[f1]["argmax"]
+                            and pred_list[idx][f2] == oracle[f2]["argmax"]
+                        )
+    n_questions = len(oracle_list) * len(FEATURES)
+    single_feature_shortcut_accuracy = {
+        fixed: sum(o[feat]["argmax"] == o[fixed]["argmax"] for o in oracle_list for feat in FEATURES) / n_questions
+        for fixed in FEATURES
+    }
+    constant_quadrant_accuracy = {
+        quad: sum(o[feat]["argmax"] == quad for o in oracle_list for feat in FEATURES) / n_questions
+        for quad in QUADRANTS
+    }
+    has_decoupled = total_decoupled_pairs > 0
+    result = {
+        "images": len(oracle_list),
+        "total_decoupled_pairs": total_decoupled_pairs,
+        "has_decoupled_pairs": has_decoupled,
+        "single_feature_shortcut_accuracy": single_feature_shortcut_accuracy,
+        "single_feature_shortcut_pair_accuracy": 0.0 if has_decoupled else None,
+        "best_question_blind_accuracy": max(
+            *single_feature_shortcut_accuracy.values(),
+            *constant_quadrant_accuracy.values(),
+        ),
+    }
+    if pred_list is not None:
+        correct = sum(
+            pred_list[i][feat] == oracle_list[i][feat]["argmax"]
+            for i in range(len(oracle_list))
+            for feat in FEATURES
+        )
+        result["overall_accuracy"] = correct / n_questions
+        result["decoupled_pair_both_correct_rate"] = (
+            (pair_both_correct / total_decoupled_pairs) if has_decoupled else None
+        )
+    return result
+
+
 def pool_spatial_grid(
     tokens,
     grid_hw: tuple[int, int] = (14, 14),
@@ -251,11 +347,49 @@ def inspect_features(model, batch: dict) -> dict:
 
 
 def _load_resized_rgb(image: Path):
-    from PIL import Image, ImageOps
+    from PIL import Image, ImageCms, ImageOps
 
     with Image.open(image) as src:
+        exif = src.getexif()
+        cs = exif.get(0xA001)
+        if cs is None:
+            try:
+                exif_ifd = exif.get_ifd(0x8769)
+                if exif_ifd:
+                    cs = exif_ifd.get(0xA001)
+            except (KeyError, ValueError, OSError):
+                cs = None
+        icc = src.info.get("icc_profile")
         transposed = ImageOps.exif_transpose(src)
-        return transposed.convert("RGB").resize((IMAGE_SIDE, IMAGE_SIDE), Image.Resampling.BICUBIC)
+        icc = transposed.info.get("icc_profile") or icc
+        if (transposed.mode in ("I", "I;16", "I;16B", "I;16L", "F")
+                or "A" in transposed.mode
+                or "transparency" in transposed.info):
+            raise ValueError(
+                f"Unsupported image mode or transparency: mode={transposed.mode!r}"
+            )
+        if icc:
+            if not isinstance(icc, (bytes, bytearray)):
+                raise ValueError("Invalid embedded ICC profile")
+            try:
+                src_profile = ImageCms.ImageCmsProfile(io.BytesIO(icc))
+                srgb_profile = ImageCms.createProfile("sRGB")
+                rgb = ImageCms.profileToProfile(
+                    transposed, src_profile, srgb_profile, outputMode="RGB"
+                )
+            except (ImageCms.PyCMSError, OSError, ValueError) as exc:
+                raise ValueError(f"Failed to convert embedded ICC profile to sRGB: {exc}") from exc
+            if rgb is None:
+                raise ValueError("ICC profile conversion returned None")
+        elif cs is not None and cs != 1:
+            raise ValueError(
+                f"Non-sRGB EXIF ColorSpace ({cs}) without embedded ICC profile"
+            )
+        else:
+            rgb = transposed.convert("RGB")
+        resized = rgb.resize((IMAGE_SIDE, IMAGE_SIDE), Image.Resampling.BICUBIC)
+        resized.info.pop("icc_profile", None)
+        return resized
 
 
 def _encode_pil_image(processor, rgb):
@@ -480,6 +614,23 @@ def _select_slot_token_id(model, processor=None) -> int:
     raise ValueError("Failed to find a regular single-token placeholder ID")
 
 
+def inject_slots(base_emb, slot_start: int, slot_end: int, signal):
+    """Clone receiver embeddings and replace [slot_start, slot_end) with signal rows."""
+    if base_emb.ndim != 3 or base_emb.shape[0] != 1:
+        raise ValueError(f"Expected base_emb shape (1, T, D), got {tuple(base_emb.shape)}")
+    if (type(slot_start) is not int or type(slot_end) is not int
+            or not (0 <= slot_start < slot_end <= base_emb.shape[1])):
+        raise ValueError(
+            f"Invalid slot range [{slot_start}, {slot_end}) for sequence length {base_emb.shape[1]}"
+        )
+    expected_shape = (slot_end - slot_start, base_emb.shape[2])
+    if signal.ndim != 2 or tuple(signal.shape) != expected_shape:
+        raise ValueError(f"Unexpected signal shape: {tuple(signal.shape)} vs {expected_shape}")
+    injected = base_emb.clone()
+    injected[0, slot_start:slot_end, :] = signal.to(dtype=base_emb.dtype, device=base_emb.device)
+    return injected
+
+
 def verify_receiver_injection(
     model,
     sender_batch: dict,
@@ -572,20 +723,35 @@ def verify_receiver_injection(
             )
             return head(out.last_hidden_state[:, -1, :]).float()
 
-        def inject(signal):
-            if signal.shape != (n_slots, cfg.text_config.hidden_size):
-                raise ValueError(f"Unexpected signal shape: {tuple(signal.shape)}")
-            injected = base_emb.clone()
-            injected[0, slot_start:slot_end, :] = signal.to(dtype=base_emb.dtype, device=device)
-            return injected
+        orig_slots = base_emb[0, slot_start:slot_end, :]
+        reinjected_base = inject_slots(base_emb, slot_start, slot_end, orig_slots)
+        if not torch.equal(reinjected_base, base_emb):
+            raise ValueError("inject_slots identity check failed")
+        row_offsets = (torch.arange(n_slots, device=device, dtype=torch.float32) + 101.0).unsqueeze(1)
+        probe_vals = row_offsets.expand(n_slots, cfg.text_config.hidden_size).to(
+            dtype=base_emb.dtype, device=device
+        )
+        if int(probe_vals[:, 0].unique().numel()) != n_slots:
+            raise ValueError("inject_slots probe rows must be pairwise distinct")
+        probed = inject_slots(base_emb, slot_start, slot_end, probe_vals)
+        if (not torch.equal(probed[:, :slot_start, :], base_emb[:, :slot_start, :])
+                or not torch.equal(probed[:, slot_end:, :], base_emb[:, slot_end:, :])
+                or not torch.equal(probed[0, slot_start:slot_end, :], probe_vals)):
+            raise ValueError("inject_slots slot placement or prefix/suffix preservation check failed")
 
         logits_ids = forward_last_logits(input_ids=recv_ids)
         logits_emb_id = forward_last_logits(inputs_embeds=base_emb)
-        logits_vm = forward_last_logits(inputs_embeds=inject(vm_sig))
-        logits_dec = forward_last_logits(inputs_embeds=inject(dec_sig))
-        logits_zero = forward_last_logits(inputs_embeds=inject(torch.zeros_like(vm_sig)))
-        logits_vm_swap = forward_last_logits(inputs_embeds=inject(swap_vm_sig))
-        logits_dec_swap = forward_last_logits(inputs_embeds=inject(swap_dec_sig))
+        logits_vm = forward_last_logits(inputs_embeds=inject_slots(base_emb, slot_start, slot_end, vm_sig))
+        logits_dec = forward_last_logits(inputs_embeds=inject_slots(base_emb, slot_start, slot_end, dec_sig))
+        logits_zero = forward_last_logits(
+            inputs_embeds=inject_slots(base_emb, slot_start, slot_end, torch.zeros_like(vm_sig))
+        )
+        logits_vm_swap = forward_last_logits(
+            inputs_embeds=inject_slots(base_emb, slot_start, slot_end, swap_vm_sig)
+        )
+        logits_dec_swap = forward_last_logits(
+            inputs_embeds=inject_slots(base_emb, slot_start, slot_end, swap_dec_sig)
+        )
 
     all_logits = (
         logits_ids, logits_emb_id, logits_vm, logits_dec,

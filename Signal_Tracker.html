@@ -1692,6 +1692,7 @@ const version = "signal-plan-v3-fcb1b46b0e4fc7";
 const legacy1 = "signal-plan-v1-b8cf59dcf2092e";
 const legacy2 = "signal-plan-v2-384beb8468217b";
 const key = "local." + version;
+const visualKey = "local.signal-visual";
 const counts = [4, 8, 8, 8, 8, 8, 8, 8, 6, 8, 6];
 const statuses = ["未判定", "達成", "未達", "保留", "未評価"];
 const $ = id => document.getElementById(id);
@@ -1721,30 +1722,42 @@ function blank() {
   };
 }
 
-function validate(x) {
+function readRows(source, expected) {
+  if (!Array.isArray(source) || source.length!==expected.length)
+    throw Error("作業数または判定数が一致しません。");
+  expected.forEach((row,i) => {
+    const src = source[i];
+    if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
+    for (const k of Object.keys(row)) {
+      const v = src[k];
+      if (typeof row[k]!==typeof v || (typeof v==="string" && v.length>5000))
+        throw Error("項目の形式または文字数を確認してください。");
+      if (k==="status" && !statuses.includes(v)) throw Error("判定値を確認してください。");
+      row[k] = v;
+    }
+  });
+}
+
+function validatePlan(x) {
   if (!x || x.version!==version) throw Error("この計画のJSONを選択してください。");
+  const base = blank();
+  const plan = {version, archive:null, tasks:base.tasks, gates:base.gates};
+  for (const section of ["tasks","gates"]) readRows(x[section], plan[section]);
+  plan.archive = x.archive == null ? null : checkArchive(x.archive);
+  return plan;
+}
+
+function validateVisual(v) {
+  if (!v || v.version!==visualVersion) throw Error("画像試験の版が一致しません。");
+  const visual = blank().visual;
+  for (const section of ["tasks","studies"]) readRows(v[section], visual[section]);
+  return visual;
+}
+
+function validate(x) {
   const result = blank();
-  function readRows(source, expected) {
-    if (!Array.isArray(source) || source.length!==expected.length)
-      throw Error("作業数または判定数が一致しません。");
-    expected.forEach((row,i) => {
-      const src = source[i];
-      if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
-      for (const k of Object.keys(row)) {
-        const v = src[k];
-        if (typeof row[k]!==typeof v || (typeof v==="string" && v.length>5000))
-          throw Error("項目の形式または文字数を確認してください。");
-        if (k==="status" && !statuses.includes(v)) throw Error("判定値を確認してください。");
-        row[k] = v;
-      }
-    });
-  }
-  for (const section of ["tasks","gates"]) readRows(x[section], result[section]);
-  if ("visual" in x) {
-    if (!x.visual || x.visual.version!==visualVersion) throw Error("画像試験の版が一致しません。");
-    for (const section of ["tasks","studies"]) readRows(x.visual[section], result.visual[section]);
-  }
-  result.archive = x.archive == null ? null : checkArchive(x.archive);
+  Object.assign(result, validatePlan(x));
+  if ("visual" in x) result.visual = validateVisual(x.visual);
   return result;
 }
 
@@ -1809,6 +1822,7 @@ function makeCSV(data, getText=id => $(id).textContent) {
 
 let state = blank();
 let blocked = false;
+let visualBlocked = false;
 const visualRows = () => [...state.visual.tasks,...state.visual.studies];
 const byId = id => id.startsWith("V") ? visualRows().find(r => r.id===id)
                 : id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
@@ -1820,31 +1834,70 @@ function message(text, warn=false) {
 }
 
 function restore() {
-  let saved;
-  try { saved = localStorage.getItem(key); }
-  catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); return; }
-  if (saved===null) {
+  let savedPlan, savedVisual;
+  try {
+    savedPlan = localStorage.getItem(key);
+    savedVisual = localStorage.getItem(visualKey);
+  } catch {
+    message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
+    return;
+  }
+  if (savedPlan===null && savedVisual===null) {
+    blocked = false;
+    visualBlocked = false;
     message("記録を読み込むには「JSONを読み込む」を選択してください。");
     return;
   }
-  try {
-    state = validate(JSON.parse(saved));
-    message("このブラウザーに保存された記録が読み込まれました。");
-  } catch {
-    blocked = true;
-    message("保存された記録を読み込めないため、自動保存は停止されました。JSONを保存してください。",true);
+  blocked = false;
+  visualBlocked = false;
+  const next = blank();
+  if (savedPlan!==null) {
+    try {
+      const rawPlan = JSON.parse(savedPlan);
+      let visualSaved = true;
+      if (savedVisual===null && rawPlan && typeof rawPlan==="object" && "visual" in rawPlan) {
+        savedVisual = JSON.stringify(rawPlan.visual);
+        try { localStorage.setItem(visualKey, savedVisual); } catch { visualSaved = false; }
+      }
+      const plan = validatePlan(rawPlan);
+      Object.assign(next, plan);
+      if ("visual" in rawPlan && visualSaved) {
+        try { localStorage.setItem(key, JSON.stringify(plan)); } catch {}
+      }
+    } catch {
+      blocked = true;
+    }
   }
+  if (savedVisual!==null) {
+    try { next.visual = validateVisual(JSON.parse(savedVisual)); }
+    catch { visualBlocked = true; }
+  }
+  state = next;
+  if (blocked || visualBlocked)
+    message("保存された記録を読み込めないため、自動保存は停止されました。JSONを保存してください。",true);
+  else
+    message("このブラウザーに保存された記録が読み込まれました。");
 }
 
 function persist() {
-  if (blocked) {
-    message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
-    return;
+  let failed = false;
+  if (!blocked) {
+    try {
+      localStorage.setItem(key,JSON.stringify({
+        version:state.version, archive:state.archive, tasks:state.tasks, gates:state.gates
+      }));
+    } catch { failed = true; }
   }
-  try {
-    localStorage.setItem(key,JSON.stringify(state));
+  if (!visualBlocked) {
+    try { localStorage.setItem(visualKey,JSON.stringify(state.visual)); }
+    catch { failed = true; }
+  }
+  if (failed)
+    message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
+  else if (blocked || visualBlocked)
+    message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
+  else
     message("このブラウザーに記録が保存されました。");
-  } catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); }
 }
 
 const selected = gid => $("filter").value==="all" || $("filter").value===gid ||
@@ -1969,12 +2022,18 @@ async function importFile(e) {
       return;
     }
     const candidate = validate(source);
+    const hasVisual = "visual" in source;
     const archiveInfo = state.archive ? "現在の旧版の記録は置き換えられます。" : "";
-    const visualInfo = "visual" in source ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
+    const visualInfo = hasVisual ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
     if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+archiveInfo+visualInfo+"このJSONを読み込みますか？")) return;
-    if (!("visual" in source)) candidate.visual = state.visual;
+    if (!hasVisual) {
+      candidate.visual = state.visual;
+      blocked = false;
+    } else {
+      blocked = false;
+      visualBlocked = false;
+    }
     state = candidate;
-    blocked = false;
     fill();
     persist();
   } catch {

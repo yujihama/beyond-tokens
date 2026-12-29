@@ -210,5 +210,55 @@ const importJSON = async obj=>{
   await importJSON(copy);
   assert(question.includes('画像試験の記録も置き換えられます'));
   assert.deepEqual(state(),copy);
+  // Regression 1: legacy single-key payload migrates visual to local.signal-visual and removes visual from key.
+  const planKey = run('key');
+  const visKey = run('visualKey');
+  assert.equal(visKey,'local.signal-visual');
+  storage.clear();
+  storage.set(planKey, JSON.stringify(copy));
+  run('state=blank(); restore(); fill()');
+  assert(storage.has(visKey));
+  assert.deepEqual(JSON.parse(storage.get(visKey)), copy.visual);
+  assert(!('visual' in JSON.parse(storage.get(planKey))));
+  assert.deepEqual(state(), copy);
+  // Regression 2: PR #3 payload without visual updates plan while preserving V5/V6 records.
+  const pr3Payload = {
+    version: copy.version,
+    archive: copy.archive,
+    tasks: copy.tasks.map((t,i)=>i===1?{...t,done:true}:t),
+    gates: copy.gates
+  };
+  storage.set(planKey, JSON.stringify(pr3Payload));
+  run('state=blank(); restore(); fill()');
+  assert.equal(state().tasks[1].done, true);
+  assert.deepEqual(state().visual, copy.visual);
+  // Regression 3: unrestorable visual.version stays protected via both visualKey and legacy key.
+  const badVisual = {
+    ...copy.visual,
+    version: 'signal-visual-incompatible',
+    studies: [{id:'V5',note:'保持すべきメモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  for (const mode of ['visualKey','legacyKey']) {
+    storage.clear();
+    if (mode==='visualKey') {
+      storage.set(planKey, JSON.stringify(prior));
+      storage.set(visKey, JSON.stringify(badVisual));
+    } else {
+      storage.set(planKey, JSON.stringify({...prior, visual: badVisual}));
+    }
+    run('state=blank(); restore(); fill()');
+    assert.equal(run('blocked'), false, mode);
+    assert.equal(run('visualBlocked'), true, mode);
+    assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '保持すべきメモ', mode);
+    await importJSON(prior);
+    assert.equal(run('visualBlocked'), true, mode);
+    assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '保持すべきメモ', mode);
+    set('T01-done', !state().tasks[0].done);
+    set('V5-note', '上書きしてはいけないメモ');
+    assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '保持すべきメモ', mode);
+    await importJSON(copy);
+    assert.equal(run('visualBlocked'), false, mode);
+    assert.deepEqual(JSON.parse(storage.get(visKey)), copy.visual, mode);
+  }
   console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives, v3 import and separate V5/V6 records.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -14,6 +14,7 @@ from unittest.mock import patch
 from experiments.vision import preflight as pf
 
 HAS_NUMPY = importlib.util.find_spec("numpy") is not None
+HAS_PIL = HAS_NUMPY and importlib.util.find_spec("PIL") is not None
 HAS_QWEN = (importlib.util.find_spec("torch") is not None and
             importlib.util.find_spec("transformers") is not None and version("transformers") == "5.27.1")
 ROOT = Path(__file__).resolve().parents[1]
@@ -221,6 +222,217 @@ class PreflightTests(unittest.TestCase):
             "f4d44d27372533c23a34ef4094df35d58eb6d0a5b789e2cc75c974110598ef45",
         )
 
+    @unittest.skipUnless(HAS_NUMPY, "NumPy required for decoupled contrast tests")
+    def test_four_way_decoupled_and_confounded_feature_contrasts(self):
+        import numpy as np
+
+        decoupled = pf.build_four_way_decoupled_stimulus()
+        d_oracle = pf.quadrant_pixel_features(decoupled)
+        for feat in pf.FEATURES:
+            self.assertFalse(d_oracle[feat]["tie"])
+        self.assertEqual(
+            tuple(d_oracle[f]["argmax"] for f in pf.FEATURES),
+            ("top_left", "top_right", "bottom_left", "bottom_right"),
+        )
+        oracle_pred = {f: d_oracle[f]["argmax"] for f in pf.FEATURES}
+        d_eval = pf.evaluate_same_image_feature_contrasts([d_oracle], [oracle_pred])
+        self.assertEqual(d_eval["total_decoupled_pairs"], 6)
+        self.assertTrue(d_eval["has_decoupled_pairs"])
+        self.assertEqual(d_eval["best_question_blind_accuracy"], 0.25)
+        self.assertEqual(d_eval["single_feature_shortcut_pair_accuracy"], 0.0)
+        self.assertEqual(d_eval["overall_accuracy"], 1.0)
+        self.assertEqual(d_eval["decoupled_pair_both_correct_rate"], 1.0)
+
+        # Owner's confounded 4-image dataset: balanced winners, 0 ties, 0 decoupled pairs.
+        yy, xx = np.indices((224, 224))
+        checker = np.where((((yy + xx) % 2) == 0)[..., None], (255, 0, 0), (255, 255, 255))
+        boxes = {
+            "top_left": (slice(0, 224), slice(0, 224)),
+            "top_right": (slice(0, 224), slice(224, 448)),
+            "bottom_left": (slice(224, 448), slice(0, 224)),
+            "bottom_right": (slice(224, 448), slice(224, 448)),
+        }
+        conf_oracles = []
+        for quad in pf.QUADRANTS:
+            img = np.full((448, 448, 3), 48, dtype=np.uint8)
+            rs, cs = boxes[quad]
+            img[rs, cs] = checker.astype(np.uint8)
+            o = pf.quadrant_pixel_features(img)
+            for feat in pf.FEATURES:
+                self.assertFalse(o[feat]["tie"])
+                self.assertEqual(o[feat]["argmax"], quad)
+            conf_oracles.append(o)
+        c_eval = pf.evaluate_same_image_feature_contrasts(
+            conf_oracles,
+            [{f: o[f]["argmax"] for f in pf.FEATURES} for o in conf_oracles],
+        )
+        self.assertEqual(c_eval["single_feature_shortcut_accuracy"]["brightness"], 1.0)
+        self.assertEqual(c_eval["total_decoupled_pairs"], 0)
+        self.assertFalse(c_eval["has_decoupled_pairs"])
+        self.assertIsNone(c_eval["single_feature_shortcut_pair_accuracy"])
+        self.assertIsNone(c_eval["decoupled_pair_both_correct_rate"])
+
+        with self.assertRaises(ValueError):
+            pf.evaluate_same_image_feature_contrasts([])
+        tie_oracle = pf.quadrant_pixel_features(np.full((448, 448, 3), 100, dtype=np.uint8))
+        with self.assertRaisesRegex(ValueError, "Tie"):
+            pf.evaluate_same_image_feature_contrasts([tie_oracle])
+
+    @staticmethod
+    def _build_adobe_rgb_icc_bytes() -> bytes:
+        import struct
+        import numpy as np
+
+        def s15f16(val: float) -> int:
+            return int(round(val * 65536.0))
+
+        def xy_to_xyz(x: float, y: float) -> np.ndarray:
+            return np.array([x / y, 1.0, (1.0 - x - y) / y], dtype=np.float64)
+
+        w_d65 = xy_to_xyz(0.3127, 0.3290)
+        w_d50 = np.array([0.9642, 1.0, 0.8249], dtype=np.float64)
+        prim = np.column_stack([
+            xy_to_xyz(0.64, 0.33),
+            xy_to_xyz(0.21, 0.71),
+            xy_to_xyz(0.15, 0.06),
+        ])
+        s_vec = np.linalg.solve(prim, w_d65)
+        m_d65 = prim * s_vec[None, :]
+        # Bradford chromatic adaptation from D65 to D50.
+        m_brad = np.array([
+            [0.8951, 0.2664, -0.1614],
+            [-0.7502, 1.7135, 0.0367],
+            [0.0389, -0.0685, 1.0296],
+        ], dtype=np.float64)
+        src_c = m_brad @ w_d65
+        dst_c = m_brad @ w_d50
+        adapt = np.linalg.inv(m_brad) @ np.diag(dst_c / src_c) @ m_brad
+        m_d50 = adapt @ m_d65
+
+        def xyz_tag(vec) -> bytes:
+            return b"XYZ \x00\x00\x00\x00" + struct.pack(">iii", *(s15f16(float(v)) for v in vec))
+
+        def curv_tag(gamma: float) -> bytes:
+            return b"curv\x00\x00\x00\x00" + struct.pack(">IH", 1, int(round(gamma * 256.0))) + b"\x00\x00"
+
+        desc_txt = b"AdobeRGB1998-compat\x00"
+        desc_data = b"desc\x00\x00\x00\x00" + struct.pack(">I", len(desc_txt)) + desc_txt
+        desc_data += b"\x00" * ((4 - len(desc_data) % 4) % 4)
+        trc = curv_tag(2.19921875)
+        tags = [
+            (b"desc", desc_data),
+            (b"wtpt", xyz_tag(w_d50)),
+            (b"rXYZ", xyz_tag(m_d50[:, 0])),
+            (b"gXYZ", xyz_tag(m_d50[:, 1])),
+            (b"bXYZ", xyz_tag(m_d50[:, 2])),
+            (b"rTRC", trc),
+            (b"gTRC", trc),
+            (b"bTRC", trc),
+        ]
+        header_size = 128
+        table_size = 4 + 12 * len(tags)
+        offset = header_size + table_size
+        tag_table = [struct.pack(">I", len(tags))]
+        body = bytearray()
+        for sig, data in tags:
+            pad = (4 - len(data) % 4) % 4
+            tag_table.append(struct.pack(">4sII", sig, offset, len(data)))
+            body.extend(data)
+            body.extend(b"\x00" * pad)
+            offset += len(data) + pad
+        header = bytearray(header_size)
+        struct.pack_into(">I", header, 0, offset)
+        struct.pack_into(">I", header, 8, 0x02100000)
+        header[12:16] = b"mntr"
+        header[16:20] = b"RGB "
+        header[20:24] = b"XYZ "
+        header[36:40] = b"acsp"
+        struct.pack_into(">iii", header, 68, *(s15f16(float(v)) for v in w_d50))
+        return bytes(header) + b"".join(tag_table) + bytes(body)
+
+    @unittest.skipUnless(HAS_PIL, "Pillow and NumPy required for ICC color tests")
+    def test_load_resized_rgb_icc_and_colorspace_guards(self):
+        import numpy as np
+        from PIL import Image
+
+        arr = np.zeros((448, 448, 3), dtype=np.uint8)
+        arr[:224, :224] = (128, 200, 0)
+        arr[:224, 224:] = (100, 10, 0)
+        icc_bytes = self._build_adobe_rgb_icc_bytes()
+        icc_png = self.root.parent / "adobe_icc.png"
+        Image.fromarray(arr).save(icc_png, icc_profile=icc_bytes)
+
+        with Image.open(icc_png) as raw_img:
+            naive_feats = pf.quadrant_pixel_features(np.asarray(raw_img.convert("RGB"), dtype=np.uint8))
+        self.assertAlmostEqual(naive_feats["redness"]["values"]["top_left"], 128 / 255, places=3)
+        self.assertAlmostEqual(naive_feats["redness"]["values"]["top_right"], 100 / 255, places=3)
+        self.assertEqual(naive_feats["redness"]["argmax"], "top_left")
+
+        conv = pf._load_resized_rgb(icc_png)
+        self.assertNotIn("icc_profile", conv.info)
+        conv_arr = np.asarray(conv, dtype=np.uint8)
+        conv_feats = pf.quadrant_pixel_features(conv_arr)
+        self.assertAlmostEqual(conv_feats["redness"]["values"]["top_left"], 0.302, delta=0.015)
+        self.assertAlmostEqual(conv_feats["redness"]["values"]["top_right"], 0.459, delta=0.015)
+        self.assertEqual(conv_feats["redness"]["argmax"], "top_right")
+
+        # image_smoke(..., cpu=True) feeds the exact converted 448x448 image to both oracle and processor.
+        if HAS_QWEN and importlib.util.find_spec("torchvision"):
+            from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
+
+            seen_rgb = []
+            model = SimpleNamespace(eval=lambda: model, to=lambda device: model, parameters=lambda: [])
+            fake_batch = SimpleNamespace(to=lambda device: fake_batch)
+
+            def cap_encode(proc, rgb_img):
+                seen_rgb.append(np.asarray(rgb_img, dtype=np.uint8).copy())
+                return fake_batch
+
+            with patch.object(AutoProcessor, "from_pretrained", return_value=object()), \
+                    patch.object(pf, "_encode_pil_image", side_effect=cap_encode), \
+                    patch.object(pf, "inspect_features", return_value={}), \
+                    patch.object(pf, "verify_spatial_alignment", return_value=({"passed": True}, [fake_batch])), \
+                    patch.object(pf, "verify_receiver_injection", return_value={"passed": True}), \
+                    patch.object(Qwen3VLForConditionalGeneration, "from_pretrained", return_value=(model, {})):
+                rep = pf.image_smoke(self.root, icc_png, cpu=True)
+            self.assertEqual(len(seen_rgb), 1)
+            self.assertTrue(np.array_equal(seen_rgb[0], conv_arr))
+            self.assertEqual(
+                rep["v5_01_verification"]["input_image_quadrant_features_preflight_only"]["redness"]["argmax"],
+                "top_right",
+            )
+
+        # Corrupt ICC profile rejected
+        bad_icc = self.root.parent / "bad_icc.png"
+        Image.fromarray(arr).save(bad_icc, icc_profile=b"not-a-valid-icc")
+        with self.assertRaisesRegex(ValueError, "ICC"):
+            pf._load_resized_rgb(bad_icc)
+
+        # Untagged EXIF ColorSpace=65535 rejected
+        exif = Image.Exif()
+        exif[0xA001] = 65535
+        untagged_non_srgb = self.root.parent / "untagged_65535.png"
+        Image.fromarray(arr).save(untagged_non_srgb, exif=exif)
+        with self.assertRaisesRegex(ValueError, "ColorSpace"):
+            pf._load_resized_rgb(untagged_non_srgb)
+
+        # Untagged sRGB PNG loads cleanly
+        plain = self.root.parent / "plain_srgb.png"
+        Image.fromarray(arr).save(plain)
+        plain_loaded = pf._load_resized_rgb(plain)
+        self.assertEqual(plain_loaded.size, (448, 448))
+        self.assertEqual(plain_loaded.mode, "RGB")
+
+        # Alpha / 16-bit modes rejected
+        rgba = self.root.parent / "alpha.png"
+        Image.fromarray(np.zeros((64, 64, 4), dtype=np.uint8)).save(rgba)
+        with self.assertRaisesRegex(ValueError, "mode or transparency"):
+            pf._load_resized_rgb(rgba)
+        i16 = self.root.parent / "i16.png"
+        Image.fromarray(np.zeros((64, 64), dtype=np.uint16)).save(i16)
+        with self.assertRaisesRegex(ValueError, "mode or transparency"):
+            pf._load_resized_rgb(i16)
+
     @unittest.skipUnless(HAS_QWEN and importlib.util.find_spec("torchvision"),
                          "Requires PyTorch, torchvision and Transformers 5.27.1")
     def test_cpu_and_gpu_budget_are_separate(self):
@@ -312,6 +524,22 @@ class PreflightTests(unittest.TestCase):
         # R1-F3: strict argmax tie rejection
         with self.assertRaisesRegex(ValueError, "tie"):
             pf._argmax_and_margin(torch.tensor([1.0, 2.0, 2.0, 0.5]), strict=True)
+
+        # 5081708842: monkeypatching inject_slots with shift or slot permutation raises ValueError
+        real_inject = pf.inject_slots
+
+        def shifted_inject(base_emb, slot_start, slot_end, signal):
+            out = base_emb.clone()
+            out[0, slot_start + 1:slot_end + 1, :] = signal.to(dtype=base_emb.dtype, device=base_emb.device)
+            return out
+
+        def permuted_inject(base_emb, slot_start, slot_end, signal):
+            return real_inject(base_emb, slot_start, slot_end, signal.flip(0))
+
+        for bad_fn in (shifted_inject, permuted_inject):
+            with patch.object(pf, "inject_slots", side_effect=bad_fn):
+                with self.assertRaisesRegex(ValueError, "inject_slots"):
+                    pf.tiny_v5_01()
 
         # R1-F3: fast CPU unit test for real-mode verify_spatial_alignment(tiny=False)
         if importlib.util.find_spec("PIL") and HAS_NUMPY:
