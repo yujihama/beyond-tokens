@@ -1,4 +1,4 @@
-"""Check local snapshot validation without GPU access or network downloads."""
+"""Check local snapshot validation, V5-01 oracles, and atomic CLI output without GPU/network."""
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 import hashlib
@@ -13,8 +13,10 @@ from unittest.mock import patch
 
 from experiments.vision import preflight as pf
 
+HAS_NUMPY = importlib.util.find_spec("numpy") is not None
 HAS_QWEN = (importlib.util.find_spec("torch") is not None and
             importlib.util.find_spec("transformers") is not None and version("transformers") == "5.27.1")
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class PreflightTests(unittest.TestCase):
@@ -44,15 +46,42 @@ class PreflightTests(unittest.TestCase):
         self.assertFalse(report["gate_verdict_allowed"])
         with self.assertRaisesRegex(RuntimeError, "85%"):
             pf.verify_snapshot(self.root, 99)
-        with self.assertRaises(ValueError):
-            pf.verify_snapshot(self.root, 0)
+        for bad_cap in (0, -1, True, False):
+            with self.subTest(capacity=bad_cap), self.assertRaises(ValueError):
+                pf.verify_snapshot(self.root, bad_cap)
 
-    def test_reject_overrides_and_changed_or_missing_files(self):
+    def test_reject_overrides_cache_strays_and_bad_config(self):
         for filename in ("chat_template.jinja", "adapter_config.json", "extra.safetensors"):
             (self.root / filename).touch()
             with self.assertRaisesRegex(ValueError, "Unexpected"):
                 pf.verify_snapshot(self.root, 100)
             (self.root / filename).unlink()
+
+        # Legitimate HF .cache metadata passes
+        cache = self.root / ".cache" / "huggingface" / "download"
+        cache.mkdir(parents=True)
+        (self.root / ".cache" / "huggingface" / "CACHEDIR.TAG").write_text("tag", encoding="utf-8")
+        (cache / "abc123.metadata").write_text("meta", encoding="utf-8")
+        (cache / "89644892e4d85e24eaac8bacfd4f463576704203.json").write_text("{}", encoding="utf-8")
+        (cache / "file.lock").write_bytes(b"")
+        pf.verify_snapshot(self.root, 100)
+
+        # Forbidden nested files inside .cache fail
+        for bad_name in ("stray.safetensors", "adapter_config.json", "config.json", "helper.py", "tpl.jinja"):
+            stray = cache / bad_name
+            stray.touch()
+            with self.subTest(stray=bad_name), self.assertRaisesRegex(ValueError, r"\.cache"):
+                pf.verify_snapshot(self.root, 100)
+            stray.unlink()
+
+        # Symlink inside .cache fails
+        sym_in_cache = cache / "link.metadata"
+        sym_in_cache.touch()
+        with patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p == sym_in_cache):
+            with self.assertRaisesRegex(ValueError, r"\.cache"):
+                pf.verify_snapshot(self.root, 100)
+        sym_in_cache.unlink()
+
         (self.root / "model.safetensors").unlink()
         with self.assertRaisesRegex(ValueError, "model.safetensors"):
             pf.verify_snapshot(self.root, 100)
@@ -62,36 +91,143 @@ class PreflightTests(unittest.TestCase):
         (self.root / "chat_template.json").write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "chat_template"):
             pf.verify_snapshot(self.root, 100)
-        (self.root / "config.json").write_bytes(b"changed")
+
+        # Changed, missing, directory, and symlink config.json raise ValueError
+        cfg = self.root / "config.json"
+        cfg.write_bytes(b"changed")
         with self.assertRaisesRegex(ValueError, "pinned"):
             pf.verify_snapshot(self.root, 100)
+        cfg.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing or modified file: config.json"):
+            pf.verify_snapshot(self.root, 100)
+        cfg.mkdir()
+        with self.assertRaisesRegex(ValueError, "Missing or modified file: config.json"):
+            pf.verify_snapshot(self.root, 100)
+        cfg.rmdir()
+        cfg.write_bytes(b"{}")
+        with patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p == cfg):
+            with self.assertRaisesRegex(ValueError, "Missing or modified file: config.json"):
+                pf.verify_snapshot(self.root, 100)
+
+    def test_cli_non_empty_paths_and_atomic_out(self):
+        for bad_args in (
+            ["--model-dir", ""],
+            ["--model-dir", str(self.root), "--image", ""],
+            ["--model-dir", str(self.root), "--cpu-image", ""],
+            ["--model-dir", str(self.root), "--out", ""],
+        ):
+            with self.assertRaises(SystemExit):
+                pf.main(bad_args)
+
+        out = self.root.parent / "out.json"
+        with redirect_stdout(io.StringIO()):
+            pf.main(["--model-dir", str(self.root), "--vram-bytes", "100", "--out", str(out)])
+        raw = out.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        self.assertEqual(json.loads(raw.decode("utf-8"))["mode"], "snapshot_only")
+        with self.assertRaises(FileExistsError):
+            pf.main(["--model-dir", str(self.root), "--vram-bytes", "100", "--out", str(out)])
+        broken_sym = self.root.parent / "broken_out.json"
+        with patch.object(Path, "is_symlink", autospec=True, side_effect=lambda p: p == broken_sym):
+            with self.assertRaises(FileExistsError):
+                pf.main(["--model-dir", str(self.root), "--vram-bytes", "100", "--out", str(broken_sym)])
+        with self.assertRaises(FileNotFoundError):
+            pf.main(["--model-dir", str(self.root), "--vram-bytes", "100",
+                     "--out", str(self.root.parent / "missing_dir" / "out.json")])
+
+    @unittest.skipUnless(HAS_NUMPY, "NumPy required for quadrant oracle test")
+    def test_quadrant_pixel_features_exact_oracles(self):
+        import numpy as np
+
+        rgb = np.zeros((448, 448, 3), dtype=np.uint8)
+        # top_left: pure red (R=255, G=0, B=0) -> redness=1.0, Y=0.2126, contrast=0, detail=0
+        rgb[:224, :224] = (255, 0, 0)
+        # top_right: pure white (255,255,255) -> redness=0.0, Y=1.0, contrast=0, detail=0
+        rgb[:224, 224:] = (255, 255, 255)
+        # bottom_left: checkerboard of black/white -> brightness=0.5, contrast=0.5, detail=1.0
+        yy, xx = np.indices((224, 224))
+        bw = (((yy + xx) % 2) * 255).astype(np.uint8)
+        rgb[224:, :224] = bw[..., None]
+        # bottom_right: constant gray (128,128,128) -> contrast=0, detail=0
+        rgb[224:, 224:] = (128, 128, 128)
+
+        feats = pf.quadrant_pixel_features(rgb)
+        self.assertEqual(feats["redness"]["argmax"], "top_left")
+        self.assertAlmostEqual(feats["redness"]["values"]["top_left"], 1.0, places=12)
+        self.assertAlmostEqual(feats["redness"]["top1_minus_top2"], 1.0, places=12)
+        self.assertEqual(feats["brightness"]["argmax"], "top_right")
+        self.assertAlmostEqual(feats["brightness"]["values"]["top_right"], 1.0, places=12)
+        self.assertAlmostEqual(feats["brightness"]["values"]["top_left"], 0.2126, places=12)
+        self.assertEqual(feats["contrast"]["argmax"], "bottom_left")
+        self.assertAlmostEqual(feats["contrast"]["values"]["bottom_left"], 0.5, places=12)
+        self.assertEqual(feats["detail"]["argmax"], "bottom_left")
+        self.assertAlmostEqual(feats["detail"]["values"]["bottom_left"], 1.0, places=12)
+        self.assertEqual(feats["detail"]["values"]["top_right"], 0.0)
+
+        # Tie detection on uniform image
+        uniform = pf.quadrant_pixel_features(np.full((448, 448, 3), 100, dtype=np.uint8))
+        for feat in ("redness", "brightness", "contrast", "detail"):
+            self.assertTrue(uniform[feat]["tie"])
+            self.assertIsNone(uniform[feat]["argmax"])
+            self.assertEqual(uniform[feat]["top1_minus_top2"], 0.0)
+
+        # Invalid shape / dtype rejected
+        for bad in (np.zeros((224, 224, 3), dtype=np.uint8), np.zeros((448, 448, 3), dtype=np.float32)):
+            with self.assertRaises(ValueError):
+                pf.quadrant_pixel_features(bad)
 
     @unittest.skipUnless(HAS_QWEN and importlib.util.find_spec("torchvision"),
                          "Requires PyTorch, torchvision and Transformers 5.27.1")
     def test_cpu_and_gpu_budget_are_separate(self):
+        import numpy as np
+        from PIL import Image
         import torch
-        from transformers import Qwen3VLForConditionalGeneration
+        from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
         image = self.root.parent / "input.png"
         image.write_bytes(b"fixture")
         model = SimpleNamespace(eval=lambda: model, to=lambda device: model, parameters=lambda: [])
-        with patch.object(pf, "image_batch"), patch.object(pf, "inspect_features", return_value={}), \
-                patch.object(Qwen3VLForConditionalGeneration, "from_pretrained", return_value=(model, {})), \
+        fake_batch = SimpleNamespace(to=lambda device: fake_batch)
+        fake_rgb = Image.fromarray(np.zeros((448, 448, 3), dtype=np.uint8))
+        with patch.object(AutoProcessor, "from_pretrained", return_value=object()), \
+                patch.object(pf, "_load_resized_rgb", return_value=fake_rgb), \
+                patch.object(pf, "_encode_pil_image", return_value=fake_batch), \
+                patch.object(pf, "inspect_features", return_value={}), \
+                patch.object(pf, "verify_spatial_alignment", return_value=({"passed": True}, fake_batch)), \
+                patch.object(pf, "verify_receiver_injection", return_value={"passed": True}), \
+                patch.object(Qwen3VLForConditionalGeneration, "from_pretrained",
+                             return_value=(model, {})) as from_pt, \
                 patch.object(pf, "gpu_lock") as lock, patch.object(torch.cuda, "is_available", return_value=True), \
                 patch.object(torch.cuda, "is_bf16_supported", return_value=True), \
                 patch.object(torch.cuda, "get_device_properties", return_value=SimpleNamespace(total_memory=100)), \
                 patch.object(torch.cuda, "reset_peak_memory_stats"), patch.object(torch.cuda, "synchronize"), \
                 patch.object(torch.cuda, "max_memory_reserved", return_value=86):
             report = pf.image_smoke(self.root, image, cpu=True)
+            self.assertIs(from_pt.call_args.kwargs["trust_remote_code"], False)
             self.assertIsNone(report["limit_bytes"])
             self.assertNotIn("peak_reserved_bytes", report)
+            self.assertIn("v5_01_verification", report)
             lock.assert_not_called()
             with self.assertRaisesRegex(RuntimeError, "Peak reserved VRAM"):
                 pf.image_smoke(self.root, image, cpu=False)
             lock.assert_called_once()
 
     @unittest.skipUnless(HAS_QWEN, "Requires PyTorch and Transformers 5.27.1")
-    def test_random_cpu_exposes_all_three_interfaces(self):
+    def test_pool_spatial_grid_and_tiny_v5_01(self):
+        import torch
+
+        grid = torch.arange(14 * 14, dtype=torch.bfloat16).unsqueeze(1).repeat(1, 2)
+        pooled = pf.pool_spatial_grid(grid, (14, 14), (0, 3, 7, 10, 14))
+        self.assertEqual(tuple(pooled.shape), (16, 2))
+        self.assertEqual(pooled.dtype, torch.bfloat16)
+        # Top-left 3x3 block: rows 0..2, cols 0..2 -> mean((0+1+2+14+15+16+28+29+30)/9) = 15.0
+        self.assertAlmostEqual(float(pooled[0, 0]), 15.0, places=3)
+        # Second block (3x4): rows 0..2, cols 3..6 -> mean(rows=0..2, cols=3..6) = 14 + 4.5 = 18.5
+        self.assertAlmostEqual(float(pooled[1, 0]), 18.5, places=3)
+        for bad_cuts in ((0, 7, 7, 14), (1, 7, 14), (0, 7, 13), (0, 14, 7)):
+            with self.assertRaises(ValueError):
+                pf.pool_spatial_grid(grid, (14, 14), bad_cuts)
+
         with redirect_stdout(io.StringIO()) as stream:
             pf.main(["--tiny"])
         report = json.loads(stream.getvalue())
@@ -102,6 +238,72 @@ class PreflightTests(unittest.TestCase):
         self.assertEqual(info["deepstack_shapes"], [[4, 32]] * 3)
         self.assertEqual(info["decoder_image_shape"], [4, 32])
         self.assertEqual(info["decoder_layers"], 4)
+        v5 = report["v5_01_verification"]
+        self.assertTrue(v5["spatial_alignment"]["passed"])
+        self.assertEqual(v5["spatial_alignment"]["raw_pixel_values_argmax_bins"], [0, 1, 2, 3])
+        self.assertEqual(v5["spatial_alignment"]["deepstack0_argmax_bins"], [0, 1, 2, 3])
+        self.assertEqual(v5["spatial_alignment"]["vision_merger_argmax_bins"], [0, 1, 2, 3])
+        inj = v5["receiver_injection"]
+        self.assertTrue(inj["passed"])
+        self.assertTrue(inj["all_finite"])
+        self.assertEqual(inj["identity_max_abs_logit_diff"], 0.0)
+        self.assertGreater(inj["vision_merger_vs_zero_max_abs_logit_diff"], 0.0)
+        self.assertGreater(inj["vision_merger_vs_swapped_max_abs_logit_diff"], 0.0)
+        self.assertGreater(inj["decoder_4layer_vs_zero_max_abs_logit_diff"], 0.0)
+        self.assertGreater(inj["decoder_4layer_vs_swapped_max_abs_logit_diff"], 0.0)
+
+    def test_committed_preflight_records_integrity(self):
+        catalog = json.loads((ROOT / "experiments" / "vision" / "models.json").read_text(encoding="utf-8"))
+        expected_img = "cf89da112c01a94faeb4a03f64cd32609225d797c0938f9d3153f3ddf941cab2"
+
+        cpu_path = ROOT / "records" / "vision_preflight_2b_cpu.json"
+        cpu_raw = cpu_path.read_bytes()
+        self.assertNotIn(b"\r", cpu_raw)
+        cpu = json.loads(cpu_raw.decode("utf-8"))
+        self.assertFalse(cpu["gate_verdict_allowed"])
+        self.assertEqual(cpu["mode"], "single_image_cpu")
+        self.assertEqual(cpu["image_sha256"], expected_img)
+        self.assertEqual(cpu["sha256"], catalog["2b"]["sha256"])
+
+        for key, filename, exp_layers, exp_hidden, exp_bytes, exp_layer_idx, exp_ub_merger in (
+            ("2b", "vision_preflight_2b_cuda.json", 28, 2048, 65536, [7, 14, 21, 28], [7, 9, 4, 15]),
+            ("4b", "vision_preflight_4b_cuda.json", 36, 2560, 81920, [9, 18, 27, 36], [0, 3, 12, 15]),
+        ):
+            with self.subTest(model=key):
+                path = ROOT / "records" / filename
+                raw = path.read_bytes()
+                self.assertNotIn(b"\r", raw)
+                rec = json.loads(raw.decode("utf-8"))
+                self.assertFalse(rec["gate_verdict_allowed"])
+                self.assertEqual(rec["mode"], "single_image_cuda")
+                self.assertEqual(rec["image_sha256"], expected_img)
+                self.assertEqual(rec["sha256"], catalog[key]["sha256"])
+                self.assertEqual(rec["bf16_weight_bytes"], catalog[key]["bf16_weight_bytes"])
+                self.assertLessEqual(rec["single_image_peak_reserved_bytes"], rec["peak_reserved_bytes"])
+                self.assertLessEqual(rec["peak_reserved_bytes"], rec["limit_bytes"])
+                feat = rec["features"]
+                self.assertEqual(feat["decoder_layers"], exp_layers)
+                self.assertEqual(feat["vision_merger_shape"], [196, exp_hidden])
+                self.assertEqual(feat["decoder_image_shape"], [196, exp_hidden])
+                sa = rec["v5_01_verification"]["spatial_alignment"]
+                self.assertTrue(sa["passed"])
+                self.assertEqual(sa["raw_pixel_values_argmax_bins"], [0, 3, 12, 15])
+                self.assertEqual(sa["deepstack0_argmax_bins"], [0, 3, 12, 15])
+                self.assertEqual(sa["vision_merger_argmax_bins"], [0, 3, 12, 15])
+                self.assertEqual(sa["uniform_black_raw_pixel_values_argmax_bins"], [0, 3, 12, 15])
+                self.assertEqual(sa["uniform_black_deepstack0_argmax_bins"], [0, 3, 12, 15])
+                self.assertEqual(sa["uniform_black_vision_merger_argmax_bins"], exp_ub_merger)
+                inj = rec["v5_01_verification"]["receiver_injection"]
+                self.assertTrue(inj["passed"])
+                self.assertTrue(inj["all_finite"])
+                self.assertEqual(inj["layer_indices"], exp_layer_idx)
+                self.assertEqual(inj["vision_merger_signal_bytes"], exp_bytes)
+                self.assertEqual(inj["decoder_4layer_signal_bytes"], exp_bytes)
+                self.assertEqual(inj["identity_max_abs_logit_diff"], 0.0)
+                self.assertGreater(inj["vision_merger_vs_zero_max_abs_logit_diff"], 0.0)
+                self.assertGreater(inj["vision_merger_vs_swapped_max_abs_logit_diff"], 0.0)
+                self.assertGreater(inj["decoder_4layer_vs_zero_max_abs_logit_diff"], 0.0)
+                self.assertGreater(inj["decoder_4layer_vs_swapped_max_abs_logit_diff"], 0.0)
 
 
 if __name__ == "__main__":

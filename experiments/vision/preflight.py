@@ -1,17 +1,40 @@
-"""Check a pinned local Qwen3-VL snapshot or inspect a tiny, random CPU model."""
+"""Check a pinned local Qwen3-VL snapshot, run V5-01 checks, or inspect a tiny CPU model."""
 from __future__ import annotations
 
 import argparse
 from contextlib import nullcontext
+import errno
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
+import tempfile
+from typing import Sequence
 
 from experiments.common.gpu_lock import gpu_lock
 
 MODELS = Path(__file__).with_name("models.json")
 IMAGE_SIDE = 448
+QUADRANTS = ("top_left", "top_right", "bottom_left", "bottom_right")
+CORNER_BOXES = {
+    "top_left": (slice(0, 96), slice(0, 96)),
+    "top_right": (slice(0, 96), slice(352, 448)),
+    "bottom_left": (slice(352, 448), slice(0, 96)),
+    "bottom_right": (slice(352, 448), slice(352, 448)),
+}
+EXPECTED_REAL_CORNER_BINS = [0, 3, 12, 15]
+_CACHE_FORBIDDEN_SUFFIXES = {
+    ".safetensors", ".bin", ".pt", ".pth", ".gguf", ".onnx", ".jinja", ".py",
+}
+_CACHE_FORBIDDEN_NAMES = {
+    "adapter_config.json", "config.json", "chat_template.json",
+    "tokenizer.json", "tokenizer_config.json", "special_tokens_map.json",
+    "added_tokens.json", "preprocessor_config.json",
+    "video_preprocessor_config.json", "generation_config.json",
+    "model.safetensors.index.json",
+}
+_OPTIONAL_TOP_FILES = (".gitattributes", "README.md", "LICENSE")
 
 
 def _sha256(path: Path) -> str:
@@ -22,12 +45,41 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _non_empty_path(value: str) -> Path:
+    if not value.strip():
+        raise argparse.ArgumentTypeError("Path argument must not be empty")
+    return Path(value)
+
+
+def _write_json_atomic(out_path: Path, report: dict) -> None:
+    if out_path.exists() or out_path.is_symlink():
+        raise FileExistsError(out_path)
+    if not out_path.parent.is_dir():
+        raise FileNotFoundError(out_path.parent)
+    payload = json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    with tempfile.TemporaryDirectory(dir=out_path.parent) as tmp_dir:
+        tmp_path = Path(tmp_dir) / "report.json"
+        tmp_path.write_text(payload, encoding="utf-8", newline="\n")
+        try:
+            os.link(tmp_path, out_path)
+        except OSError as exc:
+            if (exc.errno in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM)
+                    or getattr(exc, "winerror", None) in (1, 50)):
+                with out_path.open("xb") as dst:
+                    dst.write(payload.encode("utf-8"))
+            else:
+                raise
+
+
 def verify_snapshot(root: Path, capacity: int | None) -> dict:
-    """Check weight budget and all pinned bytes without importing PyTorch."""
-    if not root.is_dir() or (capacity is not None and capacity <= 0):
+    """Check weight budget, directory hygiene, and all pinned bytes without importing PyTorch."""
+    if not root.is_dir() or (capacity is not None and (type(capacity) is not int or capacity <= 0)):
         raise ValueError("Provide a local snapshot directory and positive VRAM capacity")
+    cfg_path = root / "config.json"
+    if cfg_path.is_symlink() or not cfg_path.is_file():
+        raise ValueError("Missing or modified file: config.json")
     catalog = json.loads(MODELS.read_text(encoding="utf-8"))
-    digest = _sha256(root / "config.json")
+    digest = _sha256(cfg_path)
     spec = next((s for s in catalog.values() if s["sha256"]["config.json"] == digest), None)
     if not spec:
         raise ValueError("Expected a pinned Qwen3-VL configuration")
@@ -37,16 +89,107 @@ def verify_snapshot(root: Path, capacity: int | None) -> dict:
         raise RuntimeError(f"BF16 weights alone ({weights} bytes) exceed the 85% limit ({budget})")
     # The pinned processor includes chat_template.json. No separate templates,
     # adapters, additional weights or tokenizer files may override it.
-    allowed = set(spec["sha256"]) | {".gitattributes", "README.md", "LICENSE", ".cache"}
+    allowed = set(spec["sha256"]) | set(_OPTIONAL_TOP_FILES) | {".cache"}
     extra = {p.name for p in root.iterdir()} - allowed
     if extra:
         raise ValueError(f"Unexpected snapshot entries: {sorted(extra)}")
+    for name in _OPTIONAL_TOP_FILES:
+        opt = root / name
+        if (opt.exists() or opt.is_symlink()) and (opt.is_symlink() or not opt.is_file()):
+            raise ValueError(f"Invalid optional snapshot file: {name}")
+    cache_dir = root / ".cache"
+    if cache_dir.exists() or cache_dir.is_symlink():
+        if cache_dir.is_symlink() or not cache_dir.is_dir():
+            raise ValueError("Invalid .cache directory")
+        for entry in cache_dir.rglob("*"):
+            if entry.is_symlink():
+                raise ValueError(f"Symlink not allowed inside .cache: {entry}")
+            if entry.is_file() and (
+                entry.suffix.lower() in _CACHE_FORBIDDEN_SUFFIXES
+                or entry.name.lower() in _CACHE_FORBIDDEN_NAMES
+            ):
+                raise ValueError(f"Unexpected file inside .cache: {entry}")
     for name, expected in spec["sha256"].items():
-        if Path(name).name != name or not (root / name).is_file() or _sha256(root / name) != expected:
+        target = root / name
+        if Path(name).name != name or target.is_symlink() or not target.is_file() or _sha256(target) != expected:
             raise ValueError(f"Missing or modified file: {name}")
 
     return dict(repo=spec["repo"], revision=spec["revision"], sha256=spec["sha256"],
                 bf16_weight_bytes=weights, total_vram_bytes=capacity, limit_bytes=budget)
+
+
+def quadrant_pixel_features(rgb) -> dict:
+    """Compute Section 16 quadrant pixel-feature oracles from a (448, 448, 3) uint8 RGB image."""
+    import numpy as np
+
+    arr = np.asarray(rgb)
+    if arr.shape != (IMAGE_SIDE, IMAGE_SIDE, 3) or arr.dtype != np.uint8:
+        raise ValueError(f"Expected (448, 448, 3) uint8 RGB array, got shape={arr.shape}, dtype={arr.dtype}")
+    half = IMAGE_SIDE // 2
+    slices = {
+        "top_left": (slice(0, half), slice(0, half)),
+        "top_right": (slice(0, half), slice(half, IMAGE_SIDE)),
+        "bottom_left": (slice(half, IMAGE_SIDE), slice(0, half)),
+        "bottom_right": (slice(half, IMAGE_SIDE), slice(half, IMAGE_SIDE)),
+    }
+    scaled = arr.astype(np.float64) / 255.0
+    red, green, blue = scaled[..., 0], scaled[..., 1], scaled[..., 2]
+    luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+    raw: dict[str, dict[str, float]] = {
+        "redness": {}, "brightness": {}, "contrast": {}, "detail": {},
+    }
+    for name in QUADRANTS:
+        rs, cs = slices[name]
+        rq, bq, yq = red[rs, cs], blue[rs, cs], luma[rs, cs]
+        dh = yq[:, 1:] - yq[:, :-1]
+        dv = yq[1:, :] - yq[:-1, :]
+        raw["redness"][name] = float(np.mean(rq - bq))
+        raw["brightness"][name] = float(np.mean(yq))
+        raw["contrast"][name] = float(np.std(yq, ddof=0))
+        raw["detail"][name] = float((np.abs(dh).sum() + np.abs(dv).sum()) / (dh.size + dv.size))
+    result = {}
+    for feat, vals in raw.items():
+        ranked = sorted(vals.items(), key=lambda kv: kv[1], reverse=True)
+        top1_name, top1_val = ranked[0]
+        _, top2_val = ranked[1]
+        tie = (top1_val == top2_val)
+        result[feat] = {
+            "values": vals,
+            "argmax": None if tie else top1_name,
+            "tie": tie,
+            "top1_minus_top2": float(top1_val - top2_val),
+        }
+    return result
+
+
+def pool_spatial_grid(
+    tokens,
+    grid_hw: tuple[int, int] = (14, 14),
+    cuts: Sequence[int] = (0, 3, 7, 10, 14),
+):
+    """Average a (H*W, D) spatial token grid over rectilinear blocks in float32."""
+    import torch
+
+    h, w = grid_hw
+    if type(h) is not int or type(w) is not int or h <= 0 or w <= 0 or h != w:
+        raise ValueError(f"Expected positive square grid_hw, got {grid_hw!r}")
+    cut_tuple = tuple(cuts)
+    if (len(cut_tuple) < 2
+            or not all(type(c) is int for c in cut_tuple)
+            or cut_tuple[0] != 0 or cut_tuple[-1] != h
+            or not all(a < b for a, b in zip(cut_tuple, cut_tuple[1:]))):
+        raise ValueError(f"Invalid monotonic cuts {cut_tuple!r} for grid_hw={grid_hw!r}")
+    if tokens.ndim != 2 or tokens.shape[0] != h * w or tokens.shape[1] <= 0:
+        raise ValueError(f"Expected tokens shape ({h * w}, D), got {tuple(tokens.shape)}")
+    if not torch.isfinite(tokens).all():
+        raise ValueError("Non-finite values in spatial token grid")
+    grid = tokens.float().reshape(h, w, tokens.shape[1])
+    pooled = [
+        grid[r0:r1, c0:c1].mean(dim=(0, 1))
+        for r0, r1 in zip(cut_tuple, cut_tuple[1:])
+        for c0, c1 in zip(cut_tuple, cut_tuple[1:])
+    ]
+    return torch.stack(pooled, dim=0).to(dtype=tokens.dtype)
 
 
 def inspect_features(model, batch: dict) -> dict:
@@ -57,13 +200,18 @@ def inspect_features(model, batch: dict) -> dict:
     ids, grid = batch["input_ids"], batch["image_grid_thw"]
     if ids.shape[0] != 1 or grid.shape != (1, 3):
         raise ValueError("Expected one image in one prompt")
+    merge = cfg.vision_config.spatial_merge_size
+    if (grid <= 0).any() or (grid[:, 1:] % merge != 0).any():
+        raise ValueError(f"Invalid image_grid_thw {grid.tolist()} for spatial_merge_size={merge}")
     mask = ids == cfg.image_token_id
-    count = int(grid.prod()) // cfg.vision_config.spatial_merge_size**2
+    count = int(grid.prod()) // merge**2
     if count <= 0 or int(mask.sum()) != count:
         raise ValueError("Image token count differs from the merged grid")
     with torch.inference_mode():
         out = model.model(**batch, output_hidden_states=True, use_cache=False, return_dict=True)
         vision = out.image_outputs
+        if len(vision.pooler_output) != 1 or any(len(layer) != 1 for layer in vision.deepstack_features):
+            raise ValueError("Expected single-image vision outputs")
         pooled = vision.pooler_output[0]
         stack = [layer[0] for layer in vision.deepstack_features]
         states = [layer[mask] for layer in out.hidden_states]
@@ -81,8 +229,382 @@ def inspect_features(model, batch: dict) -> dict:
                 decoder_layers=len(states) - 1, decoder_image_shape=list(shape), dtype=str(pooled.dtype))
 
 
-def tiny_smoke() -> dict:
-    """Check interfaces and tensor alignment only, without a tokenizer or trained weights."""
+def _load_resized_rgb(image: Path):
+    from PIL import Image, ImageOps
+
+    with Image.open(image) as src:
+        transposed = ImageOps.exif_transpose(src)
+        return transposed.convert("RGB").resize((IMAGE_SIDE, IMAGE_SIDE), Image.Resampling.BICUBIC)
+
+
+def _encode_pil_image(processor, rgb):
+    chat = [{"role": "user", "content": [
+        {"type": "image"}, {"type": "text", "text": "この画像を観察してください。"}]}]
+    prompt = processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
+    batch = processor(text=[prompt], images=[rgb], return_tensors="pt")
+    if batch["image_grid_thw"].tolist() != [[1, 28, 28]]:
+        raise ValueError("Expected one 448×448 image with 16×16 patches")
+    return batch
+
+
+def image_batch(root: Path, image: Path):
+    from transformers import AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(root, local_files_only=True, trust_remote_code=False)
+    rgb = _load_resized_rgb(image)
+    return _encode_pil_image(processor, rgb)
+
+
+def _synthetic_textured_canvas():
+    """Build a deterministic image-independent 448x448 grayscale textured RGB canvas."""
+    import numpy as np
+
+    yy, xx = np.indices((IMAGE_SIDE, IMAGE_SIDE))
+    checker = np.where((((yy // 8) + (xx // 8)) % 2) == 0, 72, 184)
+    ramp = (yy * 32) // IMAGE_SIDE + (xx * 32) // IMAGE_SIDE
+    gray = np.clip(checker + ramp - 16, 0, 255).astype(np.uint8)
+    return np.repeat(gray[..., None], 3, axis=-1)
+
+
+def _argmax_and_margin(norms, *, strict: bool = True) -> tuple[int, float]:
+    ranked = sorted(enumerate(norms.tolist()), key=lambda kv: kv[1], reverse=True)
+    idx0, val0 = ranked[0]
+    _, val1 = ranked[1]
+    if strict and val0 <= val1:
+        raise ValueError(f"Non-strict L2-diff argmax tie: top1={val0}, top2={val1}")
+    return idx0, float(val0 - val1)
+
+
+def verify_spatial_alignment(
+    model,
+    *,
+    processor=None,
+    device: str = "cpu",
+    tiny: bool = False,
+) -> tuple[dict, list[dict]]:
+    """Verify patch, DeepStack-0, and vision-merger spatial alignment using corner stimuli.
+
+    On real models, the primary gating check uses a deterministic synthetic
+    grayscale textured canvas with pure red 96x96 corners (raw pixel values,
+    deepstack_features[0], and pooler_output must all hit [0, 3, 12, 15]).
+    Uniform black with white 96x96 corners is also evaluated: raw pixel values
+    and deepstack_features[0] are gated at [0, 3, 12, 15], while pooler_output
+    argmax bins and margins are recorded verbatim as non-gating diagnostics.
+    """
+    import torch
+
+    with torch.inference_mode():
+        if tiny:
+            ids = torch.tensor([[7, 1, 3, 3, 3, 3, 2, 8]], device=device)
+            base_pv = torch.zeros(16, 1536, device=device)
+            base_batch = dict(
+                input_ids=ids, attention_mask=torch.ones_like(ids),
+                mm_token_type_ids=(ids == 3).long(),
+                image_grid_thw=torch.tensor([[1, 4, 4]], device=device),
+                pixel_values=base_pv,
+            )
+            model.model.rope_deltas = None
+            base_out = model.model(**base_batch, output_hidden_states=False, use_cache=False, return_dict=True).image_outputs
+            base_ds0 = pool_spatial_grid(base_out.deepstack_features[0][0], (2, 2), (0, 1, 2))
+            base_merged = pool_spatial_grid(base_out.pooler_output[0], (2, 2), (0, 1, 2))
+            base_raw = base_pv.float().reshape(4, -1)
+            expected = [0, 1, 2, 3]
+            raw_argmax, ds0_argmax, merger_argmax = [], [], []
+            raw_margins, ds0_margins, merger_margins = [], [], []
+            swapped_candidates = []
+            for idx in range(4):
+                pv = base_pv.clone()
+                pv[idx * 4:(idx + 1) * 4] = 1.0
+                stim_batch = dict(base_batch, pixel_values=pv)
+                if idx in (0, 3):
+                    swapped_candidates.append(stim_batch)
+                model.model.rope_deltas = None
+                stim_out = model.model(**stim_batch, output_hidden_states=False, use_cache=False, return_dict=True).image_outputs
+                stim_ds0 = pool_spatial_grid(stim_out.deepstack_features[0][0], (2, 2), (0, 1, 2))
+                stim_merged = pool_spatial_grid(stim_out.pooler_output[0], (2, 2), (0, 1, 2))
+                stim_raw = pv.float().reshape(4, -1)
+                r_idx, r_m = _argmax_and_margin(torch.linalg.vector_norm(stim_raw - base_raw, dim=-1))
+                d_idx, d_m = _argmax_and_margin(torch.linalg.vector_norm((stim_ds0 - base_ds0).float(), dim=-1))
+                m_idx, m_m = _argmax_and_margin(torch.linalg.vector_norm((stim_merged - base_merged).float(), dim=-1))
+                raw_argmax.append(r_idx); raw_margins.append(r_m)
+                ds0_argmax.append(d_idx); ds0_margins.append(d_m)
+                merger_argmax.append(m_idx); merger_margins.append(m_m)
+            if raw_argmax != expected or ds0_argmax != expected or merger_argmax != expected:
+                raise ValueError(
+                    f"Tiny spatial alignment mismatch: expected={expected}, "
+                    f"raw={raw_argmax}, ds0={ds0_argmax}, merger={merger_argmax}"
+                )
+            return (
+                {
+                    "stimulus": "tiny_2x2_unit_blocks",
+                    "expected_bins": expected,
+                    "raw_pixel_values_argmax_bins": raw_argmax,
+                    "raw_pixel_values_margins": raw_margins,
+                    "deepstack0_argmax_bins": ds0_argmax,
+                    "deepstack0_margins": ds0_margins,
+                    "vision_merger_argmax_bins": merger_argmax,
+                    "vision_merger_margins": merger_margins,
+                    "passed": True,
+                },
+                swapped_candidates,
+            )
+
+        if processor is None:
+            raise ValueError("processor is required for real-model spatial alignment verification")
+        import numpy as np
+        from PIL import Image
+
+        expected = list(EXPECTED_REAL_CORNER_BINS)
+        cuts = (0, 3, 7, 10, 14)
+
+        def eval_canvas(bg_arr, corner_color):
+            base_batch = _encode_pil_image(processor, Image.fromarray(bg_arr)).to(device)
+            model.model.rope_deltas = None
+            base_out = model.model(**base_batch, output_hidden_states=False, use_cache=False, return_dict=True).image_outputs
+            base_ds0 = pool_spatial_grid(base_out.deepstack_features[0][0], (14, 14), cuts)
+            base_merged = pool_spatial_grid(base_out.pooler_output[0], (14, 14), cuts)
+            base_raw = base_batch["pixel_values"].float().reshape(196, -1)
+            r_args, d_args, m_args = [], [], []
+            r_mars, d_mars, m_mars = [], [], []
+            corner_batches = {}
+            for corner in QUADRANTS:
+                arr = bg_arr.copy()
+                rs, cs = CORNER_BOXES[corner]
+                arr[rs, cs] = corner_color
+                stim_batch = _encode_pil_image(processor, Image.fromarray(arr)).to(device)
+                corner_batches[corner] = stim_batch
+                model.model.rope_deltas = None
+                stim_out = model.model(**stim_batch, output_hidden_states=False, use_cache=False, return_dict=True).image_outputs
+                stim_ds0 = pool_spatial_grid(stim_out.deepstack_features[0][0], (14, 14), cuts)
+                stim_merged = pool_spatial_grid(stim_out.pooler_output[0], (14, 14), cuts)
+                stim_raw = stim_batch["pixel_values"].float().reshape(196, -1)
+                raw_norms = torch.linalg.vector_norm(
+                    pool_spatial_grid(stim_raw - base_raw, (14, 14), cuts), dim=-1
+                )
+                r_idx, r_m = _argmax_and_margin(raw_norms, strict=True)
+                d_idx, d_m = _argmax_and_margin(
+                    torch.linalg.vector_norm((stim_ds0 - base_ds0).float(), dim=-1), strict=True
+                )
+                m_idx, m_m = _argmax_and_margin(
+                    torch.linalg.vector_norm((stim_merged - base_merged).float(), dim=-1), strict=False
+                )
+                r_args.append(r_idx); r_mars.append(r_m)
+                d_args.append(d_idx); d_mars.append(d_m)
+                m_args.append(m_idx); m_mars.append(m_m)
+            return r_args, r_mars, d_args, d_mars, m_args, m_mars, corner_batches
+
+        # Primary gating check: deterministic synthetic grayscale texture + pure red 96x96 corners.
+        tex_arr = _synthetic_textured_canvas()
+        r_args, r_mars, d_args, d_mars, m_args, m_mars, tex_batches = eval_canvas(tex_arr, (255, 0, 0))
+        if (r_args != expected or d_args != expected or m_args != expected
+                or any(m <= 0.0 for m in m_mars)):
+            raise ValueError(
+                f"Textured spatial alignment mismatch: expected={expected}, "
+                f"raw={r_args}, ds0={d_args}, merger={m_args}, merger_margins={m_mars}"
+            )
+
+        # Diagnostic check: uniform black + white 96x96 corners (gate raw & ds0; record merger verbatim).
+        black_arr = np.zeros((IMAGE_SIDE, IMAGE_SIDE, 3), dtype=np.uint8)
+        br_args, br_mars, bd_args, bd_mars, bm_args, bm_mars, _ = eval_canvas(black_arr, 255)
+        if br_args != expected or bd_args != expected:
+            raise ValueError(
+                f"Uniform-black raw/ds0 alignment mismatch: expected={expected}, "
+                f"raw={br_args}, ds0={bd_args}"
+            )
+    return (
+        {
+            "stimulus": "synthetic_textured_8px_checker_ramp_red_96x96_corners",
+            "expected_bins": expected,
+            "raw_pixel_values_argmax_bins": r_args,
+            "raw_pixel_values_margins": r_mars,
+            "deepstack0_argmax_bins": d_args,
+            "deepstack0_margins": d_mars,
+            "vision_merger_argmax_bins": m_args,
+            "vision_merger_margins": m_mars,
+            "uniform_black_raw_pixel_values_argmax_bins": br_args,
+            "uniform_black_raw_pixel_values_margins": br_mars,
+            "uniform_black_deepstack0_argmax_bins": bd_args,
+            "uniform_black_deepstack0_margins": bd_mars,
+            "uniform_black_vision_merger_argmax_bins": bm_args,
+            "uniform_black_vision_merger_margins": bm_mars,
+            "passed": True,
+        },
+        [tex_batches["top_left"], tex_batches["bottom_right"]],
+    )
+
+
+def _select_slot_token_id(model, processor=None) -> int:
+    cfg = model.config
+    forbidden = {
+        cfg.image_token_id,
+        cfg.video_token_id,
+        cfg.vision_start_token_id,
+        cfg.vision_end_token_id,
+        getattr(cfg, "eos_token_id", None),
+        getattr(cfg, "pad_token_id", None),
+        getattr(cfg.text_config, "eos_token_id", None),
+        getattr(cfg.text_config, "pad_token_id", None),
+    }
+    if processor is None:
+        for cand in (10, 11, 12, 13, 14, 15):
+            if cand not in forbidden:
+                return cand
+        raise ValueError("No non-special slot_token_id available for tiny model")
+    tok = processor.tokenizer
+    forbidden |= {tok.eos_token_id, tok.pad_token_id} | set(tok.all_special_ids)
+    for text in ("A", "X", "Z", "あ"):
+        encoded = tok.encode(text, add_special_tokens=False)
+        if len(encoded) == 1 and type(encoded[0]) is int and encoded[0] not in forbidden:
+            return encoded[0]
+    raise ValueError("Failed to find a regular single-token placeholder ID")
+
+
+def verify_receiver_injection(
+    model,
+    sender_batch: dict,
+    swapped_candidates: Sequence[dict],
+    *,
+    processor=None,
+    device: str = "cpu",
+    tiny: bool = False,
+) -> dict:
+    """Verify text-only receiver B inputs_embeds identity and sender-signal contrast."""
+    import torch
+
+    cfg = model.config
+    n_slots = 4 if tiny else 16
+    grid_hw = (2, 2) if tiny else (14, 14)
+    cuts = (0, 1, 2) if tiny else (0, 3, 7, 10, 14)
+    n_layers = cfg.text_config.num_hidden_layers
+    if tiny:
+        layer_indices = [1, 2, 3, 4]
+    else:
+        if n_layers % 4 != 0:
+            raise ValueError(f"Expected num_hidden_layers divisible by 4, got {n_layers}")
+        layer_indices = [n_layers // 4, n_layers // 2, (3 * n_layers) // 4, n_layers]
+    slot_token_id = _select_slot_token_id(model, processor=processor)
+
+    def extract_signals(batch: dict):
+        model.model.rope_deltas = None
+        mask = batch["input_ids"] == cfg.image_token_id
+        out = model.model(**batch, output_hidden_states=True, use_cache=False, return_dict=True)
+        if len(out.image_outputs.pooler_output) != 1:
+            raise ValueError("Expected single-image vision output")
+        vm = pool_spatial_grid(out.image_outputs.pooler_output[0], grid_hw, cuts)
+        if tiny:
+            dec = torch.stack(
+                [out.hidden_states[idx][mask].float().mean(dim=0) for idx in layer_indices], dim=0
+            ).to(dtype=vm.dtype)
+        else:
+            dec = torch.cat(
+                [pool_spatial_grid(out.hidden_states[idx][mask], (14, 14), (0, 7, 14))
+                 for idx in layer_indices],
+                dim=0,
+            )
+        return vm, dec
+
+    with torch.inference_mode():
+        vm_sig, dec_sig = extract_signals(sender_batch)
+        if not swapped_candidates:
+            raise ValueError("swapped_candidates must be non-empty")
+        cand_signals = [extract_signals(b) for b in swapped_candidates]
+        dists = [
+            float(torch.linalg.vector_norm((c_vm - vm_sig).float()).item())
+            for c_vm, _ in cand_signals
+        ]
+        swap_idx = max(range(len(dists)), key=lambda i: dists[i])
+        swap_vm_sig, swap_dec_sig = cand_signals[swap_idx]
+
+        if processor is None:
+            prefix_ids = [7, 8]
+            suffix_ids = [9]
+        else:
+            tok = processor.tokenizer
+            prefix_ids = tok.encode("受信情報: ", add_special_tokens=False)
+            suffix_ids = tok.encode("\nこの情報をもとに次の質問に答えてください。", add_special_tokens=False)
+        recv_ids_list = [*prefix_ids, *([slot_token_id] * n_slots), *suffix_ids]
+        if cfg.image_token_id in recv_ids_list or cfg.video_token_id in recv_ids_list:
+            raise ValueError("Receiver prompt must not contain image or video placeholder tokens")
+        recv_ids = torch.tensor([recv_ids_list], dtype=torch.long, device=device)
+        recv_mask = torch.ones_like(recv_ids)
+        # Clear sender A's cached M-RoPE offset and pass explicit text-only 3D positions
+        # so Qwen3VLModel never leaks sender A's rope_deltas into receiver B's inputs_embeds.
+        pos3 = torch.arange(len(recv_ids_list), dtype=torch.long, device=device).view(1, 1, -1).expand(3, 1, -1)
+        emb_layer = model.get_input_embeddings()
+        head = model.get_output_embeddings()
+        base_emb = emb_layer(recv_ids)
+        slot_start = len(prefix_ids)
+        slot_end = slot_start + n_slots
+
+        def forward_last_logits(*, input_ids=None, inputs_embeds=None):
+            model.model.rope_deltas = None
+            out = model.model(
+                input_ids=input_ids,
+                attention_mask=recv_mask,
+                position_ids=pos3,
+                inputs_embeds=inputs_embeds,
+                pixel_values=None,
+                image_grid_thw=None,
+                mm_token_type_ids=None,
+                use_cache=False,
+                return_dict=True,
+            )
+            return head(out.last_hidden_state[:, -1, :]).float()
+
+        def inject(signal):
+            if signal.shape != (n_slots, cfg.text_config.hidden_size):
+                raise ValueError(f"Unexpected signal shape: {tuple(signal.shape)}")
+            injected = base_emb.clone()
+            injected[0, slot_start:slot_end, :] = signal.to(dtype=base_emb.dtype, device=device)
+            return injected
+
+        logits_ids = forward_last_logits(input_ids=recv_ids)
+        logits_emb_id = forward_last_logits(inputs_embeds=base_emb)
+        logits_vm = forward_last_logits(inputs_embeds=inject(vm_sig))
+        logits_dec = forward_last_logits(inputs_embeds=inject(dec_sig))
+        logits_zero = forward_last_logits(inputs_embeds=inject(torch.zeros_like(vm_sig)))
+        logits_vm_swap = forward_last_logits(inputs_embeds=inject(swap_vm_sig))
+        logits_dec_swap = forward_last_logits(inputs_embeds=inject(swap_dec_sig))
+
+    all_logits = (
+        logits_ids, logits_emb_id, logits_vm, logits_dec,
+        logits_zero, logits_vm_swap, logits_dec_swap,
+    )
+    all_finite = all(bool(torch.isfinite(t).all()) for t in all_logits)
+    id_diff = float((logits_ids - logits_emb_id).abs().max().item())
+    vm_vs_zero = float((logits_vm - logits_zero).abs().max().item())
+    vm_vs_swap = float((logits_vm - logits_vm_swap).abs().max().item())
+    dec_vs_zero = float((logits_dec - logits_zero).abs().max().item())
+    dec_vs_swap = float((logits_dec - logits_dec_swap).abs().max().item())
+    if (not all_finite or id_diff != 0.0
+            or vm_vs_zero <= 0.0 or vm_vs_swap <= 0.0
+            or dec_vs_zero <= 0.0 or dec_vs_swap <= 0.0):
+        raise ValueError(
+            f"Receiver injection check failed: all_finite={all_finite}, id_diff={id_diff}, "
+            f"vm_vs_zero={vm_vs_zero}, vm_vs_swap={vm_vs_swap}, "
+            f"dec_vs_zero={dec_vs_zero}, dec_vs_swap={dec_vs_swap}"
+        )
+    return {
+        "slot_token_id": slot_token_id,
+        "n_slots": n_slots,
+        "receiver_tokens": len(recv_ids_list),
+        "layer_indices": layer_indices,
+        "swapped_candidate_index": swap_idx,
+        "vision_merger_pooled_shape": list(vm_sig.shape),
+        "vision_merger_signal_bytes": int(vm_sig.numel() * vm_sig.element_size()),
+        "decoder_4layer_pooled_shape": list(dec_sig.shape),
+        "decoder_4layer_signal_bytes": int(dec_sig.numel() * dec_sig.element_size()),
+        "all_finite": all_finite,
+        "identity_max_abs_logit_diff": id_diff,
+        "vision_merger_vs_zero_max_abs_logit_diff": vm_vs_zero,
+        "vision_merger_vs_swapped_max_abs_logit_diff": vm_vs_swap,
+        "decoder_4layer_vs_zero_max_abs_logit_diff": dec_vs_zero,
+        "decoder_4layer_vs_swapped_max_abs_logit_diff": dec_vs_swap,
+        "passed": True,
+    }
+
+
+def _tiny_config_and_batch():
     import torch
     from transformers import Qwen3VLConfig, Qwen3VLForConditionalGeneration
 
@@ -100,30 +622,29 @@ def tiny_smoke() -> dict:
         ids = torch.tensor([[7, 1, 3, 3, 3, 3, 2, 8]])
         batch = dict(input_ids=ids, attention_mask=torch.ones_like(ids), mm_token_type_ids=(ids == 3).long(),
                      image_grid_thw=torch.tensor([[1, 4, 4]]), pixel_values=torch.randn(16, 1536))
-        return inspect_features(model, batch)
+    return model, batch
 
 
-def image_batch(root: Path, image: Path):
-    from PIL import Image
-    from transformers import AutoProcessor
+def tiny_smoke() -> dict:
+    """Check interfaces and tensor alignment only, without a tokenizer or trained weights."""
+    model, batch = _tiny_config_and_batch()
+    return inspect_features(model, batch)
 
-    processor = AutoProcessor.from_pretrained(root, local_files_only=True, trust_remote_code=False)
-    with Image.open(image) as src:
-        rgb = src.convert("RGB").resize((IMAGE_SIDE, IMAGE_SIDE), Image.Resampling.BICUBIC)
-    chat = [{"role": "user", "content": [
-        {"type": "image"}, {"type": "text", "text": "この画像を観察してください。"}]}]
-    prompt = processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
-    batch = processor(text=[prompt], images=[rgb], return_tensors="pt")
-    if batch["image_grid_thw"].tolist() != [[1, 28, 28]]:
-        raise ValueError("Expected one 448×448 image with 16×16 patches")
-    return batch
+
+def tiny_v5_01() -> dict:
+    """Run V5-01 alignment and receiver injection checks on the tiny random CPU model."""
+    model, batch = _tiny_config_and_batch()
+    alignment, swapped_batch = verify_spatial_alignment(model, device="cpu", tiny=True)
+    injection = verify_receiver_injection(model, batch, swapped_batch, device="cpu", tiny=True)
+    return {"spatial_alignment": alignment, "receiver_injection": injection}
 
 
 def image_smoke(root: Path, image: Path, *, cpu: bool) -> dict:
+    import numpy as np
     import PIL
     import torchvision
     import torch
-    from transformers import Qwen3VLForConditionalGeneration
+    from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
     device = "cpu" if cpu else "cuda"
     with nullcontext() if cpu else gpu_lock(label="vision_preflight"):
@@ -136,45 +657,72 @@ def image_smoke(root: Path, image: Path, *, cpu: bool) -> dict:
         report = verify_snapshot(root, capacity)
         report.update(device=device, torchvision=torchvision.__version__, pillow=PIL.__version__,
                       image_sha256=_sha256(image), image_side=IMAGE_SIDE)
-        batch = image_batch(root, image)
+        processor = AutoProcessor.from_pretrained(root, local_files_only=True, trust_remote_code=False)
+        rgb = _load_resized_rgb(image)
+        quad_stats = quadrant_pixel_features(np.asarray(rgb, dtype=np.uint8))
+        batch = _encode_pil_image(processor, rgb)
         model, loading = Qwen3VLForConditionalGeneration.from_pretrained(
-            root, local_files_only=True, use_safetensors=True, dtype=torch.bfloat16, output_loading_info=True)
+            root, local_files_only=True, use_safetensors=True, trust_remote_code=False,
+            dtype=torch.bfloat16, output_loading_info=True)
         if any(loading.get(k) for k in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")):
             raise ValueError("Snapshot did not fully load")
         model.eval().to(device)
         if any(p.dtype != torch.bfloat16 for p in model.parameters()):
             raise ValueError("Expected BF16 model parameters")
-        report["features"] = inspect_features(model, batch.to(device))
+        device_batch = batch.to(device)
+        report["features"] = inspect_features(model, device_batch)
+        single_image_peak = None
+        if not cpu:
+            torch.cuda.synchronize()
+            single_image_peak = torch.cuda.max_memory_reserved()
+        alignment, swapped_candidates = verify_spatial_alignment(
+            model, processor=processor, device=device, tiny=False
+        )
+        injection = verify_receiver_injection(
+            model, device_batch, swapped_candidates, processor=processor, device=device, tiny=False
+        )
+        report["v5_01_verification"] = {
+            "spatial_alignment": alignment,
+            "receiver_injection": injection,
+            "input_image_quadrant_features_preflight_only": quad_stats,
+        }
         if cpu:
             return report
         torch.cuda.synchronize()
         peak = torch.cuda.max_memory_reserved()
         if peak > report["limit_bytes"]:
             raise RuntimeError(f"Peak reserved VRAM ({peak} bytes) exceeds the 85% limit")
-        return dict(report, peak_reserved_bytes=peak, device=torch.cuda.get_device_name(0),
+        return dict(report, single_image_peak_reserved_bytes=single_image_peak,
+                    peak_reserved_bytes=peak, device=torch.cuda.get_device_name(0),
                     cuda=torch.version.cuda)
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--model-dir", type=Path)
+    mode.add_argument("--model-dir", type=_non_empty_path)
     mode.add_argument("--tiny", action="store_true", help="CPU interface test with random weights")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--vram-bytes", type=int, help="Metadata-only capacity (default 16 GiB)")
-    group.add_argument("--image", type=Path, help="Run one actual forward pass on a local image with CUDA")
-    group.add_argument("--cpu-image", type=Path, help="Check the full BF16 snapshot on CPU without VRAM claims")
+    group.add_argument("--image", type=_non_empty_path, help="Run one actual forward pass on a local image with CUDA")
+    group.add_argument("--cpu-image", type=_non_empty_path, help="Check the full BF16 snapshot on CPU without VRAM claims")
+    parser.add_argument("--out", type=_non_empty_path, default=None, help="Write JSON atomically without overwriting")
     args = parser.parse_args(argv)
     image = args.cpu_image or args.image
     if args.tiny and (image or args.vram_bytes is not None):
         parser.error("--tiny takes no additional arguments")
+    if args.out is not None:
+        if args.out.exists() or args.out.is_symlink():
+            raise FileExistsError(args.out)
+        if not args.out.parent.is_dir():
+            raise FileNotFoundError(args.out.parent)
     if args.tiny or image:
         import torch
         import transformers
         if transformers.__version__ != "5.27.1":
             raise RuntimeError("Use Transformers 5.27.1 for Qwen3-VL feature inspection")
         if args.tiny:
-            report = dict(mode="tiny_random_cpu", features=tiny_smoke())
+            report = dict(mode="tiny_random_cpu", features=tiny_smoke(), v5_01_verification=tiny_v5_01())
         else:
             report = image_smoke(args.model_dir, image, cpu=args.cpu_image is not None)
             report["mode"] = "single_image_cpu" if args.cpu_image else "single_image_cuda"
@@ -182,7 +730,10 @@ def main(argv=None):
     else:
         capacity = args.vram_bytes if args.vram_bytes is not None else 16 * 2**30
         report = dict(mode="snapshot_only", **verify_snapshot(args.model_dir, capacity))
-    print(json.dumps(dict(report, python=platform.python_version(), gate_verdict_allowed=False), indent=2))
+    final_report = dict(report, python=platform.python_version(), gate_verdict_allowed=False)
+    if args.out is not None:
+        _write_json_atomic(args.out, final_report)
+    print(json.dumps(final_report, indent=2, ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":

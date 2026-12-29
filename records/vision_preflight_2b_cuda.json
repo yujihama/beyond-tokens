@@ -1,0 +1,229 @@
+{
+  "repo": "Qwen/Qwen3-VL-2B-Instruct",
+  "revision": "89644892e4d85e24eaac8bacfd4f463576704203",
+  "sha256": {
+    "chat_template.json": "6f8a6a55027e3da5160105556cda5dd69f6423f1c32645f6730d32de7773d0c4",
+    "config.json": "bec4b3d446efa05807365c9e1cec03ac590836879d02f3a6da879971154bdd3b",
+    "generation_config.json": "1e241830b48b397cb0900101421df5450baddc7adf01e5fc86b5615865f3bae4",
+    "merges.txt": "599bab54075088774b1733fde865d5bd747cbcc7a547c5bc12610e874e26f5e3",
+    "model.safetensors": "7de1838c87a5349b016c26a1c3f7d2bc400a3d485f95ef39a7059ffd734977a0",
+    "preprocessor_config.json": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+    "tokenizer.json": "a5d85b6dcc535e6b93115a9ef287e6132fdbf30270da6218194ba742261173c7",
+    "tokenizer_config.json": "c2da771801886ad9ae98181793ffd3dfb7f1af30f6f7c6a4e15d7dbba52e2399",
+    "video_preprocessor_config.json": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+    "vocab.json": "ca10d7e9fb3ed18575dd1e277a2579c16d108e32f27439684afa0e10b1440910"
+  },
+  "bf16_weight_bytes": 4255064064,
+  "total_vram_bytes": 17102864384,
+  "limit_bytes": 14537434726,
+  "device": "NVIDIA GeForce RTX 5060 Ti",
+  "torchvision": "0.26.0+cu128",
+  "pillow": "13.0.0",
+  "image_sha256": "cf89da112c01a94faeb4a03f64cd32609225d797c0938f9d3153f3ddf941cab2",
+  "image_side": 448,
+  "features": {
+    "image_grid_thw": [
+      1,
+      28,
+      28
+    ],
+    "image_tokens": 196,
+    "input_tokens": 214,
+    "vision_merger_shape": [
+      196,
+      2048
+    ],
+    "deepstack_shapes": [
+      [
+        196,
+        2048
+      ],
+      [
+        196,
+        2048
+      ],
+      [
+        196,
+        2048
+      ]
+    ],
+    "deepstack_visual_indexes": [
+      5,
+      11,
+      17
+    ],
+    "decoder_layers": 28,
+    "decoder_image_shape": [
+      196,
+      2048
+    ],
+    "dtype": "torch.bfloat16"
+  },
+  "v5_01_verification": {
+    "spatial_alignment": {
+      "stimulus": "synthetic_textured_8px_checker_ramp_red_96x96_corners",
+      "expected_bins": [
+        0,
+        3,
+        12,
+        15
+      ],
+      "raw_pixel_values_argmax_bins": [
+        0,
+        3,
+        12,
+        15
+      ],
+      "raw_pixel_values_margins": [
+        83.99635314941406,
+        66.73873901367188,
+        66.73873901367188,
+        54.12418746948242
+      ],
+      "deepstack0_argmax_bins": [
+        0,
+        3,
+        12,
+        15
+      ],
+      "deepstack0_margins": [
+        4.043566942214966,
+        3.069906175136566,
+        3.1648534536361694,
+        2.4618865251541138
+      ],
+      "vision_merger_argmax_bins": [
+        0,
+        3,
+        12,
+        15
+      ],
+      "vision_merger_margins": [
+        6.053925514221191,
+        9.862563133239746,
+        8.928019523620605,
+        13.4153470993042
+      ],
+      "uniform_black_raw_pixel_values_argmax_bins": [
+        0,
+        3,
+        12,
+        15
+      ],
+      "uniform_black_raw_pixel_values_margins": [
+        156.76734924316406,
+        117.57550811767578,
+        117.57550811767578,
+        88.18163299560547
+      ],
+      "uniform_black_deepstack0_argmax_bins": [
+        0,
+        3,
+        12,
+        15
+      ],
+      "uniform_black_deepstack0_margins": [
+        2.08225679397583,
+        2.809612512588501,
+        2.1360321044921875,
+        2.292539119720459
+      ],
+      "uniform_black_vision_merger_argmax_bins": [
+        7,
+        9,
+        4,
+        15
+      ],
+      "uniform_black_vision_merger_margins": [
+        0.17424869537353516,
+        0.006363868713378906,
+        0.28038597106933594,
+        0.34027671813964844
+      ],
+      "passed": true
+    },
+    "receiver_injection": {
+      "slot_token_id": 32,
+      "n_slots": 16,
+      "receiver_tokens": 34,
+      "layer_indices": [
+        7,
+        14,
+        21,
+        28
+      ],
+      "swapped_candidate_index": 1,
+      "vision_merger_pooled_shape": [
+        16,
+        2048
+      ],
+      "vision_merger_signal_bytes": 65536,
+      "decoder_4layer_pooled_shape": [
+        16,
+        2048
+      ],
+      "decoder_4layer_signal_bytes": 65536,
+      "all_finite": true,
+      "identity_max_abs_logit_diff": 0.0,
+      "vision_merger_vs_zero_max_abs_logit_diff": 3.1640625,
+      "vision_merger_vs_swapped_max_abs_logit_diff": 1.703125,
+      "decoder_4layer_vs_zero_max_abs_logit_diff": 7.9375,
+      "decoder_4layer_vs_swapped_max_abs_logit_diff": 6.703125,
+      "passed": true
+    },
+    "input_image_quadrant_features_preflight_only": {
+      "redness": {
+        "values": {
+          "top_left": -0.04146088122749099,
+          "top_right": -0.03816886129451781,
+          "bottom_left": -0.01958423994597839,
+          "bottom_right": -0.012226374924969986
+        },
+        "argmax": "bottom_right",
+        "tie": false,
+        "top1_minus_top2": 0.007357865021008403
+      },
+      "brightness": {
+        "values": {
+          "top_left": 0.8841139020451929,
+          "top_right": 0.88831714057498,
+          "bottom_left": 0.9458336668729993,
+          "bottom_right": 0.9669011820196829
+        },
+        "argmax": "bottom_right",
+        "tie": false,
+        "top1_minus_top2": 0.02106751514668359
+      },
+      "contrast": {
+        "values": {
+          "top_left": 0.22955351467832905,
+          "top_right": 0.2296483748829043,
+          "bottom_left": 0.12452205859480364,
+          "bottom_right": 0.08850002772054374
+        },
+        "argmax": "top_right",
+        "tie": false,
+        "top1_minus_top2": 9.48602045752478e-05
+      },
+      "detail": {
+        "values": {
+          "top_left": 0.03890332978482873,
+          "top_right": 0.03496636368560877,
+          "bottom_left": 0.030431178700179622,
+          "bottom_right": 0.01655597417442313
+        },
+        "argmax": "top_left",
+        "tie": false,
+        "top1_minus_top2": 0.003936966099219959
+      }
+    }
+  },
+  "single_image_peak_reserved_bytes": 4429185024,
+  "peak_reserved_bytes": 4429185024,
+  "cuda": "12.8",
+  "mode": "single_image_cuda",
+  "torch": "2.11.0+cu128",
+  "transformers": "5.27.1",
+  "python": "3.13.12",
+  "gate_verdict_allowed": false
+}
