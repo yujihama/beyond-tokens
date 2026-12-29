@@ -458,15 +458,60 @@ class VisionV5Tests(unittest.TestCase):
                 with self.assertRaises(StopBeforeModel):
                     v5._run_extract_and_generate(_make_args(splits=["v5_eval"], prereg_path=prereg))
 
-            # _validate_gen_row_meta accepts legacy rows lacking meta keys and rejects mismatches.
-            entry = manifest["entries"][2]
-            v5._validate_gen_row_meta({"child_id": "ev0"}, entry, "4b", "rev1")
-            with self.assertRaisesRegex(ValueError, "srgb_448_sha256"):
-                v5._validate_gen_row_meta({"child_id": "ev0", "srgb_448_sha256": "f" * 64}, entry, "4b", "rev1")
-            with self.assertRaisesRegex(ValueError, "model_key"):
-                v5._validate_gen_row_meta({"child_id": "ev0", "model_key": "2b"}, entry, "4b", "rev1")
-            with self.assertRaisesRegex(ValueError, "revision"):
-                v5._validate_gen_row_meta({"child_id": "ev0", "revision": "other"}, entry, "4b", "rev1")
+            # _validate_gen_row_meta requires metadata by default (allow_legacy_missing=False).
+            entry = dict(manifest["entries"][2], srgb_448_sha256="a" * 64)
+            with self.assertRaisesRegex(ValueError, "missing required metadata 'srgb_448_sha256'"):
+                v5._validate_gen_row_meta({"child_id": "ev0"}, entry, "4b", "rev1")
+            changed_entry = dict(entry, srgb_448_sha256="b" * 64)
+            with self.assertRaisesRegex(ValueError, "missing required metadata 'srgb_448_sha256'"):
+                v5._validate_gen_row_meta({"child_id": "ev0"}, changed_entry, "4b", "rev1")
+            # Missing child_id or mismatch is always rejected even with allow_legacy_missing=True.
+            with self.assertRaisesRegex(ValueError, "child_id"):
+                v5._validate_gen_row_meta({}, entry, "4b", "rev1", allow_legacy_missing=True)
+            # allow_legacy_missing=True permits legacy rows lacking extra metadata but still rejects mismatches.
+            v5._validate_gen_row_meta({"child_id": "ev0"}, entry, "4b", "rev1", allow_legacy_missing=True)
+            good_row = {"child_id": "ev0", "srgb_448_sha256": "a" * 64, "model_key": "4b", "revision": "rev1"}
+            v5._validate_gen_row_meta(good_row, entry, "4b", "rev1")
+            for field, bad_val in (
+                ("srgb_448_sha256", "f" * 64),
+                ("model_key", "2b"),
+                ("revision", "other"),
+            ):
+                missing_row = {k: v for k, v in good_row.items() if k != field}
+                with self.assertRaisesRegex(ValueError, f"missing required metadata '{field}'"):
+                    v5._validate_gen_row_meta(missing_row, entry, "4b", "rev1", allow_legacy_missing=False)
+                bad_row = dict(good_row, **{field: bad_val})
+                with self.assertRaisesRegex(ValueError, field):
+                    v5._validate_gen_row_meta(bad_row, entry, "4b", "rev1", allow_legacy_missing=False)
+                with self.assertRaisesRegex(ValueError, field):
+                    v5._validate_gen_row_meta(bad_row, entry, "4b", "rev1", allow_legacy_missing=True)
+
+    def test_recompute_atomic_verify_does_not_overwrite_on_failure(self):
+        import shutil
+        from unittest import mock
+
+        repo_root = Path(__file__).resolve().parents[1]
+        src_out = repo_root / "results" / "vision" / "v5_study"
+        cache_dir = Path(r"C:\Users\nyham\.cache\beyond-tokens-vision-data\run_cache")
+        if not (cache_dir / "4b" / "arm_ckpts_v5_eval").is_dir():
+            self.skipTest("Cached v5_eval checkpoints not available")
+        with tempfile.TemporaryDirectory() as temp:
+            td = Path(temp)
+            shutil.copy2(src_out / "v5_summary.json", td / "v5_summary.json")
+            shutil.copy2(src_out / "v5_message_stats.json", td / "v5_message_stats.json")
+            shutil.copy2(src_out / "v5_eval_parents.csv", td / "v5_eval_parents.csv")
+            orig_sum = (td / "v5_summary.json").read_bytes()
+            orig_msg = (td / "v5_message_stats.json").read_bytes()
+            with mock.patch.object(v5, "verify_v5_summary", side_effect=ValueError("forced verify failure")):
+                with self.assertRaisesRegex(ValueError, "forced verify failure"):
+                    v5.recompute_cached_eval_summaries(
+                        model_key="4b",
+                        manifest_path=repo_root / "experiments" / "vision" / "v5_manifest.json",
+                        cache_dir=cache_dir,
+                        out_dir=td,
+                    )
+            self.assertEqual((td / "v5_summary.json").read_bytes(), orig_sum)
+            self.assertEqual((td / "v5_message_stats.json").read_bytes(), orig_msg)
 
     @unittest.skipUnless(importlib.util.find_spec("torch") is not None, "PyTorch required")
     def test_load_and_validate_signal_pt_metadata_checks(self):

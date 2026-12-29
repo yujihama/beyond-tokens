@@ -107,6 +107,8 @@
 - `best_decoder_minus_vision_merger_linear`: 通常 `+0.033746 [-0.021162, +0.087782]` → `strict_valid` `+0.144097 [+0.090061, +0.195964]`
 - `best_decoder_minus_best_ja_embed_linear`: 通常 `-0.011285 [-0.059896, +0.034288]` → `strict_valid` `-0.007378 [-0.056207, +0.038411]`
 
+凍結済みの `v5_eval_parents.csv` は強制選択採点の親事例平均のみを保存するため、`--verify` は `top-1有効 = 1.0` の条件（主比較4条件を含む）で厳密一致を、`top-1有効 < 1.0` の補助条件で `0 <= strict_valid <= 通常値` の範囲を検証します。一方、`arm_ckpts_v5_eval` からの `strict_valid_*` 全再計算は `--stage recompute-eval-summary`（`allow_legacy_missing=True` により検査追加前の旧キャッシュメタデータを明示的に許可する唯一の経路）で実行されます。
+
 ### 親事例対応ブートストラップ差（`96` 親、`indoor/street/nature` 各 `32`、`10,000` 回、`seed=20261227`）
 
 | 区分 | 比較キー | 平均差 | 95%信頼区間 | `M=3` Bonferroni `98.33%` 信頼区間 |

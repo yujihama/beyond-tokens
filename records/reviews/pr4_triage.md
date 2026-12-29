@@ -79,7 +79,7 @@
 
 ## Round 1 外部レビュー（`301091b`、`V5-02`〜`V5-05`）への対応記録
 
-2026-12-30 に受領した Round 1 外部レビュー2件（対象 HEAD: `301091b`、GPU再測定なし、凍結10ファイル不変）への対応を記録します。コード・テスト修正および CPU 再集計結果は未コミットの作業ツリーへ反映されており、コミット確定後に Round 2 差分確認を実施します。
+2026-12-30 に受領した Round 1 外部レビュー2件（対象 HEAD: `301091b`、GPU再測定なし、凍結10ファイル不変）への対応を記録します。コード・テスト修正および CPU 再集計結果はコミット `5ed8075`（`5ed8075d439cb2aaacdc0bb7c6ca6565039b3d08`）へ反映されました。
 
 - [Review PR4 V5 Study (GPT-6.3-Astra): 6540386831 \& V5-02..V5-05](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:9759f87dbe4fae49f1c100fc62d251ef97b5b2261d7a1d59c2f3bee823857f8d)（`CHANGES_REQUESTED`、`0 [P1]`、`5 [P2]`、`3 [P3]`）
 - [Review PR4 V5 Study (Claude Fable 5.2): 6540386831 \& V5-02..V5-05](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:9bbeced06210138205a18daa06f9359b185e68ab16e3ed15d186f7095cefbd5f)（`CHANGES_REQUESTED`、`0 [P1]`、`4 [P2]`、`4 [P3]`）
@@ -100,6 +100,16 @@
 | `V5-R1-F8a` | `visual_v5_pr4.md` の保留条件重複の整理 | 採択・完了 | 冒頭と最終節の重複を削除し、`## 要約` と `## V5-03` の各1回に整理。 |
 | `V5-R1-F8b` | `experiments/vision/README.md` 15行の述語終了 | 採択・完了 | [README.md](../../experiments/vision/README.md) 15行の括弧内を述語止めへ修正。 |
 
-### Round 2 差分レビュー（予定欄）
+## Round 2 差分レビュー（`5ed8075`）と最終補修正記録
 
-- 上記修正のコミット確定後に実施する Round 2 差分レビューのリンクと採否をここに追記します（未実施）。
+2026-12-30 に受領した Round 2 差分レビュー2件（対象 HEAD: `5ed8075d439cb2aaacdc0bb7c6ca6565039b3d08`、GPU再測定なし、凍結10ファイルおよび `v5_summary.json` / `v5_message_stats.json` 不変）の結果と対応を記録します。レビュー収束を妨げる往復を避けるため、以下の限定補修正コミット（`Require generation cache metadata in GPU stages and record Round 2 review`）の後に Round 3 外部レビューは実施しません。
+
+- [Review PR4 V5 R2 Delta (GPT-6.3-Astra): R1 Fixes Verification](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:5b1dd60a29f16e536003307b45113f271529434912538d376314800bf054b882)（`CHANGES_REQUESTED`、`17/18 PASS`、`0 [P1]`、`1 [P2]`、`0 [P3]`）
+- [Review PR4 V5 R2 Delta (Claude Fable 5.2): R1 Fixes Verification](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:475baa8bba1e15d65a68e7a7398c154cfe1b752b531ee09865214c0eae1f2240)（`APPROVE`、`16/16 PASS`、`0 [P1]`、`0 [P2]`、`4 [P3]`）
+
+| ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+|---|---|---|---|
+| Astra `[P2]`・Fable `[P3]-1` | `_validate_gen_row_meta` 既定で旧キャッシュのメタデータ欠落が通る問題 | 採択・実装済み | `experiments/vision/v5_study.py` の `_validate_gen_row_meta` に `allow_legacy_missing: bool = False` を追加し、GPU 経路（`extract-and-generate`、`train-and-eval`）では欠落メタデータを拒否／再生成対象とし、`recompute_cached_eval_summaries` のみ `allow_legacy_missing=True` を明示。単体テストを追加。 |
+| Fable `[P3]-2` | `recompute_cached_eval_summaries` の検証前上書き防止 | 採択・実装済み | 一時ディレクトリへ CSV と仮 `v5_summary.json` を書き出して `verify_v5_summary` を先に通し、成功時のみ `out_dir` の2 JSON を更新する順序へ変更。失敗時未上書きテストを追加。 |
+| Fable `[P3]-3` | `strict_valid_*` に対する `--verify` と `--stage recompute-eval-summary` の検証範囲明記 | 採択・完了 | [visual_v5_pr4.md](../visual_v5_pr4.md) の `strict_valid_*` 節に、強制選択 CSV に基づく `--verify` の検証範囲と全再計算経路を明記。 |
+| Fable `[P3]-4` | 本ファイルの Round 1 コミット確定および Round 2 完了記録 | 採択・完了 | 上記 Round 1 記述を `5ed8075` 反映済みに更新し、本節を追記。 |

@@ -16,8 +16,10 @@ import math
 from pathlib import Path
 import platform
 import re
+import shutil
 import struct
 import sys
+import tempfile
 import time
 from typing import Any, Callable, Mapping, Sequence
 
@@ -2128,15 +2130,26 @@ def _validate_gen_row_meta(
     revision: str,
     *,
     label: str = "messages.jsonl",
+    allow_legacy_missing: bool = False,
 ) -> None:
+    if row.get("child_id") != entry["child_id"]:
+        raise ValueError(
+            f"Generation cache metadata mismatch in {label} for {entry['child_id']}: "
+            f"child_id={row.get('child_id')!r} vs expected {entry['child_id']!r}"
+        )
     checks = (
-        ("child_id", entry["child_id"]),
         ("srgb_448_sha256", entry["srgb_448_sha256"]),
         ("model_key", model_key),
         ("revision", revision),
     )
     for field, expected in checks:
-        if field in row and row[field] != expected:
+        if field not in row:
+            if not allow_legacy_missing:
+                raise ValueError(
+                    f"Generation cache missing required metadata {field!r} in {label} for {entry['child_id']}"
+                )
+            continue
+        if row[field] != expected:
             raise ValueError(
                 f"Generation cache metadata mismatch in {label} for {entry['child_id']}: "
                 f"{field}={row[field]!r} vs expected {expected!r}"
@@ -2214,7 +2227,14 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         if row.get("gen_format_version") == GEN_FORMAT_VERSION:
                             cid = row["child_id"]
                             if cid in entries_by_id:
-                                _validate_gen_row_meta(row, entries_by_id[cid], mk, snap["revision"], label="messages.jsonl")
+                                try:
+                                    _validate_gen_row_meta(
+                                        row, entries_by_id[cid], mk, snap["revision"],
+                                        label="messages.jsonl", allow_legacy_missing=False,
+                                    )
+                                except ValueError:
+                                    existing.pop(cid, None)
+                                    continue
                             existing[cid] = row
 
             def _vram_tag(label: str) -> str:
@@ -2233,9 +2253,14 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                             if rec.get("gen_format_version") == GEN_FORMAT_VERSION:
                                 cid = rec["child_id"]
                                 if cid in entries_by_id:
-                                    _validate_gen_row_meta(
-                                        rec, entries_by_id[cid], mk, snap["revision"], label=f"partial_{part_name}.jsonl"
-                                    )
+                                    try:
+                                        _validate_gen_row_meta(
+                                            rec, entries_by_id[cid], mk, snap["revision"],
+                                            label=f"partial_{part_name}.jsonl", allow_legacy_missing=False,
+                                        )
+                                    except ValueError:
+                                        loaded.pop(cid, None)
+                                        continue
                                 loaded[cid] = rec["record"]
                 return loaded
 
@@ -2529,11 +2554,17 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     model_dir = Path(args.model_dir) if args.model_dir else DEFAULT_MODEL_DIRS[mk]
     sig_dir = args.cache_dir / mk / "signals"
     gen_path = args.cache_dir / mk / "generations" / "messages.jsonl"
-    raw_gens = {json.loads(ln)["child_id"]: json.loads(ln) for ln in gen_path.read_text(encoding="utf-8").splitlines() if ln.strip()}
+    raw_gens: dict[str, dict[str, Any]] = {}
+    for ln in gen_path.read_text(encoding="utf-8").splitlines():
+        if ln.strip():
+            row = json.loads(ln)
+            if row.get("gen_format_version") == GEN_FORMAT_VERSION:
+                raw_gens[row["child_id"]] = row
     needed = (train_entries + dev_entries) if split_mode == "dev" else eval_entries
     for e in needed:
-        if e["child_id"] in raw_gens:
-            _validate_gen_row_meta(raw_gens[e["child_id"]], e, mk, expected_rev, label="messages.jsonl")
+        if e["child_id"] not in raw_gens:
+            raise KeyError(f"Missing cached generation for {e['child_id']}")
+        _validate_gen_row_meta(raw_gens[e["child_id"]], e, mk, expected_rev, label="messages.jsonl")
     adapter_cache_path = args.cache_dir / mk / f"adapters_{mk}.pt"
     saved_adapters = None
     adapters_sha: str | None = None
@@ -3347,7 +3378,10 @@ def recompute_cached_eval_summaries(
     for e in eval_entries:
         if e["child_id"] not in raw_gens:
             raise KeyError(f"Missing cached generation for {e['child_id']}")
-        _validate_gen_row_meta(raw_gens[e["child_id"]], e, model_key, expected_rev, label="messages.jsonl")
+        _validate_gen_row_meta(
+            raw_gens[e["child_id"]], e, model_key, expected_rev,
+            label="messages.jsonl", allow_legacy_missing=True,
+        )
 
     tok = AutoTokenizer.from_pretrained(resolved_model_dir, local_files_only=True, trust_remote_code=False)
     ckpt_dir = cache_dir / model_key / "arm_ckpts_v5_eval"
@@ -3499,9 +3533,14 @@ def recompute_cached_eval_summaries(
         "message_stats": msg_stats,
         "fact_audits": fact_audits,
     }
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        tmp_root = Path(tmp_dir)
+        shutil.copy2(csv_path, tmp_root / csv_path.name)
+        tmp_summary = tmp_root / "v5_summary.json"
+        _write_json_lf(tmp_summary, new_summary)
+        verified = verify_v5_summary(tmp_summary, manifest_path=manifest_path)
     msg_sha = _write_json_lf(out_dir / "v5_message_stats.json", msg_doc)
     sum_sha = _write_json_lf(summary_path, new_summary)
-    verified = verify_v5_summary(summary_path, manifest_path=manifest_path)
     return {
         "recomputed": True,
         "parents_csv_sha256": csv_sha,
