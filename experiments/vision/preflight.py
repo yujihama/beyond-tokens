@@ -6,6 +6,7 @@ from contextlib import nullcontext
 import errno
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -51,6 +52,18 @@ def _non_empty_path(value: str) -> Path:
     return Path(value)
 
 
+def _check_hardlink_support(directory: Path) -> None:
+    with tempfile.TemporaryDirectory(dir=directory) as tmp_dir:
+        probe = Path(tmp_dir) / "probe"
+        probe.write_bytes(b"")
+        try:
+            os.link(probe, Path(tmp_dir) / "probe_link")
+        except OSError as exc:
+            raise OSError(
+                errno.ENOTSUP, "Hard links are required for atomic --out publication"
+            ) from exc
+
+
 def _write_json_atomic(out_path: Path, report: dict) -> None:
     if out_path.exists() or out_path.is_symlink():
         raise FileExistsError(out_path)
@@ -60,15 +73,7 @@ def _write_json_atomic(out_path: Path, report: dict) -> None:
     with tempfile.TemporaryDirectory(dir=out_path.parent) as tmp_dir:
         tmp_path = Path(tmp_dir) / "report.json"
         tmp_path.write_text(payload, encoding="utf-8", newline="\n")
-        try:
-            os.link(tmp_path, out_path)
-        except OSError as exc:
-            if (exc.errno in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM)
-                    or getattr(exc, "winerror", None) in (1, 50)):
-                with out_path.open("xb") as dst:
-                    dst.write(payload.encode("utf-8"))
-            else:
-                raise
+        os.link(tmp_path, out_path)
 
 
 def verify_snapshot(root: Path, capacity: int | None) -> dict:
@@ -132,32 +137,48 @@ def quadrant_pixel_features(rgb) -> dict:
         "bottom_left": (slice(half, IMAGE_SIDE), slice(0, half)),
         "bottom_right": (slice(half, IMAGE_SIDE), slice(half, IMAGE_SIDE)),
     }
-    scaled = arr.astype(np.float64) / 255.0
-    red, green, blue = scaled[..., 0], scaled[..., 1], scaled[..., 2]
-    luma = 0.2126 * red + 0.7152 * green + 0.0722 * blue
-    raw: dict[str, dict[str, float]] = {
+    iarr = arr.astype(np.int64)
+    r_i, g_i, b_i = iarr[..., 0], iarr[..., 1], iarr[..., 2]
+    y_i = 2126 * r_i + 7152 * g_i + 722 * b_i
+    n_pix = half * half
+    n_edges = 2 * half * (half - 1)
+    raw_int: dict[str, dict[str, int]] = {
+        "redness": {}, "brightness": {}, "contrast": {}, "detail": {},
+    }
+    raw_float: dict[str, dict[str, float]] = {
         "redness": {}, "brightness": {}, "contrast": {}, "detail": {},
     }
     for name in QUADRANTS:
         rs, cs = slices[name]
-        rq, bq, yq = red[rs, cs], blue[rs, cs], luma[rs, cs]
-        dh = yq[:, 1:] - yq[:, :-1]
-        dv = yq[1:, :] - yq[:-1, :]
-        raw["redness"][name] = float(np.mean(rq - bq))
-        raw["brightness"][name] = float(np.mean(yq))
-        raw["contrast"][name] = float(np.std(yq, ddof=0))
-        raw["detail"][name] = float((np.abs(dh).sum() + np.abs(dv).sum()) / (dh.size + dv.size))
+        rq, bq, yq = r_i[rs, cs], b_i[rs, cs], y_i[rs, cs]
+        rb_sum = int((rq - bq).sum())
+        y_sum = int(yq.sum())
+        y2_sum = int((yq * yq).sum())
+        var_num = n_pix * y2_sum - y_sum * y_sum
+        if var_num < 0:
+            raise ValueError(f"Negative exact variance numerator for {name}: {var_num}")
+        det_sum = int(np.abs(yq[:, 1:] - yq[:, :-1]).sum()) + int(np.abs(yq[1:, :] - yq[:-1, :]).sum())
+        raw_int["redness"][name] = rb_sum
+        raw_int["brightness"][name] = y_sum
+        raw_int["contrast"][name] = var_num
+        raw_int["detail"][name] = det_sum
+        raw_float["redness"][name] = rb_sum / (n_pix * 255.0)
+        raw_float["brightness"][name] = y_sum / (n_pix * 2_550_000.0)
+        raw_float["contrast"][name] = math.sqrt(var_num) / (n_pix * 2_550_000.0)
+        raw_float["detail"][name] = det_sum / (n_edges * 2_550_000.0)
     result = {}
-    for feat, vals in raw.items():
-        ranked = sorted(vals.items(), key=lambda kv: kv[1], reverse=True)
-        top1_name, top1_val = ranked[0]
-        _, top2_val = ranked[1]
-        tie = (top1_val == top2_val)
+    for feat in ("redness", "brightness", "contrast", "detail"):
+        keys = raw_int[feat]
+        vals = raw_float[feat]
+        ranked = sorted(keys.items(), key=lambda kv: kv[1], reverse=True)
+        top1_name, top1_key = ranked[0]
+        top2_name, top2_key = ranked[1]
+        tie = (top1_key == top2_key)
         result[feat] = {
             "values": vals,
             "argmax": None if tie else top1_name,
             "tie": tie,
-            "top1_minus_top2": float(top1_val - top2_val),
+            "top1_minus_top2": 0.0 if tie else float(vals[top1_name] - vals[top2_name]),
         }
     return result
 
@@ -675,6 +696,8 @@ def image_smoke(root: Path, image: Path, *, cpu: bool) -> dict:
         if not cpu:
             torch.cuda.synchronize()
             single_image_peak = torch.cuda.max_memory_reserved()
+            if single_image_peak > report["limit_bytes"]:
+                raise RuntimeError(f"Peak reserved VRAM ({single_image_peak} bytes) exceeds the 85% limit")
         alignment, swapped_candidates = verify_spatial_alignment(
             model, processor=processor, device=device, tiny=False
         )
@@ -716,6 +739,7 @@ def main(argv=None):
             raise FileExistsError(args.out)
         if not args.out.parent.is_dir():
             raise FileNotFoundError(args.out.parent)
+        _check_hardlink_support(args.out.parent)
     if args.tiny or image:
         import torch
         import transformers
@@ -731,9 +755,9 @@ def main(argv=None):
         capacity = args.vram_bytes if args.vram_bytes is not None else 16 * 2**30
         report = dict(mode="snapshot_only", **verify_snapshot(args.model_dir, capacity))
     final_report = dict(report, python=platform.python_version(), gate_verdict_allowed=False)
+    print(json.dumps(final_report, indent=2, ensure_ascii=False, allow_nan=False))
     if args.out is not None:
         _write_json_atomic(args.out, final_report)
-    print(json.dumps(final_report, indent=2, ensure_ascii=False, allow_nan=False))
 
 
 if __name__ == "__main__":

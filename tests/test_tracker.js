@@ -195,6 +195,7 @@ const importJSON = async obj=>{
   await importJSON(migrated);
   assert.deepEqual(state(),migrated);
   await importJSON(copy);
+  assert(question.includes('現在の旧版の記録は置き換えられます'));
   assert.deepEqual(state(),copy);
   assert.equal(element('archive').hidden,true);
   const prior = JSON.parse(JSON.stringify(copy));

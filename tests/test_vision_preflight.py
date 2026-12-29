@@ -135,6 +135,26 @@ class PreflightTests(unittest.TestCase):
             pf.main(["--model-dir", str(self.root), "--vram-bytes", "100",
                      "--out", str(self.root.parent / "missing_dir" / "out.json")])
 
+        # R1-A3 / R1-F4: hardlink-unsupported rejected before image_smoke with zero leftover file
+        import errno
+        blocked_out = self.root.parent / "blocked_out.json"
+        with patch.object(pf.os, "link", side_effect=OSError(errno.ENOTSUP, "unsupported")), \
+                patch.object(pf, "image_smoke") as smoke:
+            with self.assertRaisesRegex(OSError, "Hard links are required"):
+                pf.main(["--model-dir", str(self.root), "--image", "img.png", "--out", str(blocked_out)])
+            smoke.assert_not_called()
+        self.assertFalse(blocked_out.exists())
+
+        # Mid-run _write_json_atomic failure still emits valid JSON to stdout
+        fail_out = self.root.parent / "fail_out.json"
+        with redirect_stdout(io.StringIO()) as stream, \
+                patch.object(pf, "_write_json_atomic", side_effect=OSError(errno.EIO, "disk error")):
+            with self.assertRaisesRegex(OSError, "disk error"):
+                pf.main(["--model-dir", str(self.root), "--vram-bytes", "100", "--out", str(fail_out)])
+        emitted = json.loads(stream.getvalue())
+        self.assertEqual(emitted["mode"], "snapshot_only")
+        self.assertFalse(fail_out.exists())
+
     @unittest.skipUnless(HAS_NUMPY, "NumPy required for quadrant oracle test")
     def test_quadrant_pixel_features_exact_oracles(self):
         import numpy as np
@@ -176,6 +196,31 @@ class PreflightTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 pf.quadrant_pixel_features(bad)
 
+        # R1-A1: 4 distinct flat monochromatic quadrants -> exact 0.0 tie for contrast & detail
+        mono = np.zeros((448, 448, 3), dtype=np.uint8)
+        mono[:224, :224] = (100, 100, 100)
+        mono[:224, 224:] = (0, 0, 0)
+        mono[224:, :224] = (50, 80, 20)
+        mono[224:, 224:] = (200, 200, 200)
+        mfeats = pf.quadrant_pixel_features(mono)
+        for feat in ("contrast", "detail"):
+            self.assertEqual(list(mfeats[feat]["values"].values()), [0.0, 0.0, 0.0, 0.0])
+            self.assertTrue(mfeats[feat]["tie"])
+            self.assertIsNone(mfeats[feat]["argmax"])
+            self.assertEqual(mfeats[feat]["top1_minus_top2"], 0.0)
+
+        # R1-F3: pin _synthetic_textured_canvas() geometry, gray neutrality, range, and SHA-256
+        tex = pf._synthetic_textured_canvas()
+        self.assertEqual(tex.shape, (448, 448, 3))
+        self.assertEqual(tex.dtype, np.uint8)
+        self.assertTrue(np.array_equal(tex[..., 0], tex[..., 1]))
+        self.assertTrue(np.array_equal(tex[..., 1], tex[..., 2]))
+        self.assertEqual((int(tex.min()), int(tex.max())), (56, 230))
+        self.assertEqual(
+            hashlib.sha256(tex.tobytes()).hexdigest(),
+            "f4d44d27372533c23a34ef4094df35d58eb6d0a5b789e2cc75c974110598ef45",
+        )
+
     @unittest.skipUnless(HAS_QWEN and importlib.util.find_spec("torchvision"),
                          "Requires PyTorch, torchvision and Transformers 5.27.1")
     def test_cpu_and_gpu_budget_are_separate(self):
@@ -193,24 +238,36 @@ class PreflightTests(unittest.TestCase):
                 patch.object(pf, "_load_resized_rgb", return_value=fake_rgb), \
                 patch.object(pf, "_encode_pil_image", return_value=fake_batch), \
                 patch.object(pf, "inspect_features", return_value={}), \
-                patch.object(pf, "verify_spatial_alignment", return_value=({"passed": True}, fake_batch)), \
-                patch.object(pf, "verify_receiver_injection", return_value={"passed": True}), \
+                patch.object(pf, "verify_spatial_alignment", return_value=({"passed": True}, fake_batch)) as vsa, \
+                patch.object(pf, "verify_receiver_injection", return_value={"passed": True}) as vri, \
                 patch.object(Qwen3VLForConditionalGeneration, "from_pretrained",
                              return_value=(model, {})) as from_pt, \
                 patch.object(pf, "gpu_lock") as lock, patch.object(torch.cuda, "is_available", return_value=True), \
                 patch.object(torch.cuda, "is_bf16_supported", return_value=True), \
                 patch.object(torch.cuda, "get_device_properties", return_value=SimpleNamespace(total_memory=100)), \
                 patch.object(torch.cuda, "reset_peak_memory_stats"), patch.object(torch.cuda, "synchronize"), \
-                patch.object(torch.cuda, "max_memory_reserved", return_value=86):
+                patch.object(torch.cuda, "max_memory_reserved", return_value=86) as max_mem:
             report = pf.image_smoke(self.root, image, cpu=True)
             self.assertIs(from_pt.call_args.kwargs["trust_remote_code"], False)
             self.assertIsNone(report["limit_bytes"])
             self.assertNotIn("peak_reserved_bytes", report)
             self.assertIn("v5_01_verification", report)
             lock.assert_not_called()
+            # R1-A2: single_image_peak=86 > 85 stops BEFORE V5-01 calls
+            vsa.reset_mock()
+            vri.reset_mock()
             with self.assertRaisesRegex(RuntimeError, "Peak reserved VRAM"):
                 pf.image_smoke(self.root, image, cpu=False)
             lock.assert_called_once()
+            vsa.assert_not_called()
+            vri.assert_not_called()
+            # R1-A2: post-V5-01 peak=86 > 85 also raises RuntimeError
+            max_mem.return_value = None
+            max_mem.side_effect = [80, 86]
+            with self.assertRaisesRegex(RuntimeError, "Peak reserved VRAM"):
+                pf.image_smoke(self.root, image, cpu=False)
+            vsa.assert_called_once()
+            vri.assert_called_once()
 
     @unittest.skipUnless(HAS_QWEN, "Requires PyTorch and Transformers 5.27.1")
     def test_pool_spatial_grid_and_tiny_v5_01(self):
@@ -252,6 +309,61 @@ class PreflightTests(unittest.TestCase):
         self.assertGreater(inj["decoder_4layer_vs_zero_max_abs_logit_diff"], 0.0)
         self.assertGreater(inj["decoder_4layer_vs_swapped_max_abs_logit_diff"], 0.0)
 
+        # R1-F3: strict argmax tie rejection
+        with self.assertRaisesRegex(ValueError, "tie"):
+            pf._argmax_and_margin(torch.tensor([1.0, 2.0, 2.0, 0.5]), strict=True)
+
+        # R1-F3: fast CPU unit test for real-mode verify_spatial_alignment(tiny=False)
+        if importlib.util.find_spec("PIL") and HAS_NUMPY:
+            import numpy as np
+
+            class FakeBatch(dict):
+                def to(self, device):
+                    return self
+
+            def fake_encode(proc, img):
+                arr = np.asarray(img, dtype=np.float32)
+                # Downsample 448x448x3 -> 14x14x1 so each merged token tracks its exact cell
+                grid14 = arr.reshape(14, 32, 14, 32, 3).mean(axis=(1, 3, 4))
+                pv = torch.from_numpy(grid14.reshape(196, 1)).repeat(1, 4)
+                return FakeBatch(pixel_values=pv)
+
+            def make_mock_model(corrupt_merger: bool):
+                class FakeVisualModel:
+                    rope_deltas = None
+
+                    def __call__(self, *, pixel_values, **kw):
+                        feat = pixel_values[:, :1].repeat(1, 2)
+                        ds0 = feat.clone()
+                        if corrupt_merger and float(feat[0, 0]) != float(feat[195, 0]):
+                            # Flip corner signal to bin 7 when top_left differs
+                            feat = feat.clone()
+                            feat[0] = 0.0
+                            feat[195] = 0.0
+                        if corrupt_merger:
+                            feat = torch.zeros_like(feat)
+                            feat[14 * 1 + 13] = pixel_values[:, :1].sum()
+                        return SimpleNamespace(
+                            image_outputs=SimpleNamespace(
+                                deepstack_features=[[ds0]],
+                                pooler_output=[feat],
+                            )
+                        )
+
+                return SimpleNamespace(model=FakeVisualModel())
+
+            with patch.object(pf, "_encode_pil_image", side_effect=fake_encode):
+                res, cands = pf.verify_spatial_alignment(
+                    make_mock_model(False), processor=object(), device="cpu", tiny=False
+                )
+                self.assertTrue(res["passed"])
+                self.assertEqual(res["vision_merger_argmax_bins"], [0, 3, 12, 15])
+                self.assertEqual(len(cands), 2)
+                with self.assertRaisesRegex(ValueError, "Textured spatial alignment mismatch"):
+                    pf.verify_spatial_alignment(
+                        make_mock_model(True), processor=object(), device="cpu", tiny=False
+                    )
+
     def test_committed_preflight_records_integrity(self):
         catalog = json.loads((ROOT / "experiments" / "vision" / "models.json").read_text(encoding="utf-8"))
         expected_img = "cf89da112c01a94faeb4a03f64cd32609225d797c0938f9d3153f3ddf941cab2"
@@ -277,8 +389,12 @@ class PreflightTests(unittest.TestCase):
                 self.assertFalse(rec["gate_verdict_allowed"])
                 self.assertEqual(rec["mode"], "single_image_cuda")
                 self.assertEqual(rec["image_sha256"], expected_img)
+                self.assertEqual(rec["repo"], catalog[key]["repo"])
+                self.assertEqual(rec["revision"], catalog[key]["revision"])
+                self.assertEqual(rec["transformers"], "5.27.1")
                 self.assertEqual(rec["sha256"], catalog[key]["sha256"])
                 self.assertEqual(rec["bf16_weight_bytes"], catalog[key]["bf16_weight_bytes"])
+                self.assertEqual(rec["limit_bytes"], rec["total_vram_bytes"] * 85 // 100)
                 self.assertLessEqual(rec["single_image_peak_reserved_bytes"], rec["peak_reserved_bytes"])
                 self.assertLessEqual(rec["peak_reserved_bytes"], rec["limit_bytes"])
                 feat = rec["features"]

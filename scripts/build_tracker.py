@@ -354,7 +354,7 @@ const number = i => String(i+1).padStart(2, "0");
 const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
                    .map((gid,i) => ({id: "T" + number(i), gid}));
 const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
-// Keep the archived plan's version, counters and CSV independent of visual studies.
+// Keep the 80-task plan version, counters and CSV independent of visual studies; incompatible visual.version blocks overwrite until exported.
 const visualVersion = "signal-visual-__VISUAL_IDENT__";
 const visualCounts = __VISUAL_COUNTS__;
 const visualWork = Object.entries(visualCounts).flatMap(([id,n]) =>
@@ -622,8 +622,9 @@ async function importFile(e) {
       return;
     }
     const candidate = validate(source);
+    const archiveInfo = state.archive ? "現在の旧版の記録は置き換えられます。" : "";
     const visualInfo = "visual" in source ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
-    if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+visualInfo+"このJSONを読み込みますか？")) return;
+    if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+archiveInfo+visualInfo+"このJSONを読み込みますか？")) return;
     if (!("visual" in source)) candidate.visual = state.visual;
     state = candidate;
     blocked = false;
