@@ -286,11 +286,24 @@ class ControlTests(unittest.TestCase):
                 ctl.verify_saved_controls(crlf_dir / out.name)
 
             # Negative verification checks for header, arm summaries, calibration, and full_vocab_* fields
-            def write_mutated(mutate_meta=None, mutate_row=None):
+            def flip_top1_to_inferior(m, rlist):
+                target = rlist[0]
+                valid_ids = MOCK_BUTTON_IDS[target["study"]]
+                target["full_vocab_top1_id"] = valid_ids[1 - target["full_vocab_btn_pred"]]
+                target["full_vocab_top1_is_valid"] = True
+                arm_rows = [r for r in rlist if r["model"] == target["model"] and r["arm"] == target["arm"]]
+                m["models"][target["model"]]["arms"][target["arm"]]["full_vocab_calibration"]["top_tokens"] = [
+                    {"token_id": tid, "text": str(tid), "count": cnt}
+                    for tid, cnt in Counter(r["full_vocab_top1_id"] for r in arm_rows).most_common(5)
+                ]
+
+            def write_mutated(mutate_meta=None, mutate_row=None, mutate_both=None):
                 m = json.loads(raw_json.decode("utf-8"))
                 rlist = [json.loads(ln) for ln in raw_rows.splitlines()]
                 if mutate_row:
                     mutate_row(rlist[0])
+                if mutate_both:
+                    mutate_both(m, rlist)
                 payload = "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in rlist)
                 m["rows_sha256"] = hashlib.sha256(payload.encode("utf-8")).hexdigest()
                 if mutate_meta:
@@ -302,20 +315,21 @@ class ControlTests(unittest.TestCase):
                 return bad_out
 
             cases_bad = [
-                ("accuracy", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"].__setitem__("accuracy", 0.99), None),
-                ("calibration", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"]["full_vocab_calibration"].__setitem__("mean_valid_button_prob_mass", 0.1), None),
-                ("top_tokens", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"]["full_vocab_calibration"].__setitem__("top_tokens", []), None),
-                ("missing_arms", lambda m: m["models"]["baseline"].pop("arms"), None),
-                ("repo", lambda m: m["models"]["baseline"].__setitem__("repo", "other/repo"), None),
-                ("revision", lambda m: m["models"]["4b"].__setitem__("revision", "deadbeef"), None),
-                ("peak_vram_low", lambda m: m["models"]["baseline"].__setitem__("peak_reserved_bytes", 1024), None),
-                ("peak_vram_high", lambda m: m["models"]["4b"].__setitem__("peak_reserved_bytes", m["models"]["4b"]["total_vram_bytes"]), None),
-                ("missing_fv", None, lambda r: r.pop("full_vocab_valid_mass")),
-                ("bad_top1_valid", None, lambda r: r.__setitem__("full_vocab_top1_is_valid", False)),
+                ("accuracy", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"].__setitem__("accuracy", 0.99), None, None),
+                ("calibration", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"]["full_vocab_calibration"].__setitem__("mean_valid_button_prob_mass", 0.1), None, None),
+                ("top_tokens", lambda m: m["models"]["baseline"]["arms"]["h5_none_01_original"]["full_vocab_calibration"].__setitem__("top_tokens", []), None, None),
+                ("missing_arms", lambda m: m["models"]["baseline"].pop("arms"), None, None),
+                ("repo", lambda m: m["models"]["baseline"].__setitem__("repo", "other/repo"), None, None),
+                ("revision", lambda m: m["models"]["4b"].__setitem__("revision", "deadbeef"), None, None),
+                ("peak_vram_low", lambda m: m["models"]["baseline"].__setitem__("peak_reserved_bytes", 1024), None, None),
+                ("peak_vram_high", lambda m: m["models"]["4b"].__setitem__("peak_reserved_bytes", m["models"]["4b"]["total_vram_bytes"]), None, None),
+                ("missing_fv", None, lambda r: r.pop("full_vocab_valid_mass"), None),
+                ("bad_top1_valid", None, lambda r: r.__setitem__("full_vocab_top1_is_valid", False), None),
+                ("inferior_top1_id", None, None, flip_top1_to_inferior),
             ]
-            for label, mm, mr in cases_bad:
+            for label, mm, mr, mb in cases_bad:
                 with self.subTest(case=label), self.assertRaises(ValueError):
-                    ctl.verify_saved_controls(write_mutated(mm, mr))
+                    ctl.verify_saved_controls(write_mutated(mm, mr, mb))
 
             with self.assertRaises(FileExistsError):
                 ctl.main(args)

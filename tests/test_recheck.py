@@ -207,6 +207,29 @@ class RecheckTests(unittest.TestCase):
             bad_total_path.write_text(json.dumps(bad_total, ensure_ascii=False), encoding="utf-8", newline="\n")
             with self.assertRaisesRegex(ValueError, "total_rows_two_models"):
                 recheck.verify_saved_recheck(bad_total_path)
+            # Inferior valid button top1_id contradicting full_vocab_btn_logits fails verification
+            from collections import Counter
+            import hashlib
+            bad_top_meta = json.loads(raw_json.decode("utf-8"))
+            bad_top_rows = [json.loads(ln) for ln in raw_rows.splitlines()]
+            tgt = bad_top_rows[0]
+            valid_ids = MOCK_BUTTON_IDS[tgt["study"]]
+            tgt["full_vocab_top1_id"] = valid_ids[1 - tgt["full_vocab_btn_pred"]]
+            tgt["full_vocab_top1_is_valid"] = True
+            arm_rows = [r for r in bad_top_rows if r["model"] == tgt["model"] and r["arm"] == tgt["arm"]]
+            bad_top_meta["models"][tgt["model"]]["arms"][tgt["arm"]]["full_vocab_calibration"]["top_tokens"] = [
+                {"token_id": tid, "text": str(tid), "count": cnt}
+                for tid, cnt in Counter(r["full_vocab_top1_id"] for r in arm_rows).most_common(5)
+            ]
+            bad_payload = "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in bad_top_rows)
+            bad_top_meta["rows_sha256"] = hashlib.sha256(bad_payload.encode("utf-8")).hexdigest()
+            bad_top_dir = Path(temp) / "bad_top1"
+            bad_top_dir.mkdir()
+            bad_top_out = bad_top_dir / out.name
+            bad_top_out.write_text(json.dumps(bad_top_meta, ensure_ascii=False), encoding="utf-8", newline="\n")
+            (bad_top_dir / info["rows_jsonl"]).write_bytes(bad_payload.encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "contradicts full_vocab_btn_logits"):
+                recheck.verify_saved_recheck(bad_top_out)
             # Tampered rows fail verification
             (crlf_dir / info["rows_jsonl"]).write_bytes(raw_rows.replace(b"96", b"97", 1))
             with self.assertRaisesRegex(ValueError, "rows_sha256"):

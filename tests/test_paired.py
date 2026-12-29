@@ -44,6 +44,17 @@ class PairedTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "diagnostics rows"):
                 paired.replay(root)
 
+    def test_rejects_altered_diagnostic_arm_digest(self):
+        from unittest.mock import patch
+
+        arms, hashes = paired.build_diagnostic_arms()
+        bad_hashes = dict(hashes)
+        first_key = next(iter(bad_hashes))
+        bad_hashes[first_key] = "0" * 64
+        with patch.object(paired, "build_diagnostic_arms", return_value=(arms, bad_hashes)):
+            with self.assertRaisesRegex(ValueError, "Diagnostic arm digest mismatch"):
+                paired.replay()
+
     def test_replay_committed_rows_with_windows_line_endings(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

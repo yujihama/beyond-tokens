@@ -840,8 +840,8 @@ def _publish_diagnostics(report: dict, rows: list[dict], out_path: Path, rows_pa
         # Each temporary file is on its destination's filesystem. link() fails
         # if another run published that path while inference was running.
         with _publish_lock(out_path, rows_path):
-            _link_diagnostic(tmp_rows, rows_path)
             try:
+                _link_diagnostic(tmp_rows, rows_path)
                 _link_diagnostic(tmp_json, out_path)
             except BaseException:
                 try:

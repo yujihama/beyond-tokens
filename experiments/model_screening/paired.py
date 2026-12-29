@@ -15,6 +15,23 @@ from .diagnostics import _build_calib_arms, build_diagnostic_arms
 SOURCE = Path(__file__).resolve().parents[2] / "results" / "model_screening"
 ROWS_SHA256 = "135c7a1321e8a0d5f4182f0e48ce0fb395768884077c6f2ab393b6aa3b3c27e9"
 CASES_SHA256 = "2d8ccccb1783b4572e5c89b3bae6aeadedc050d33a95363ac6fff3424d9ae8bb"
+ARM_SHA256 = {
+    "h5_explicit_arabic": "85dfe1c795d38b94ea028ba6ce9a556fc4ad5733c2fe3a18ada78ffd9019855a",
+    "h5_explicit_isolated": "32c1d1897be76078e39c62732475479f4db166b84d4713ebfedda1cf229e605a",
+    "h5_explicit_swapped": "56d0b054369dae134a4ecf551e18108aae9f3a74f87e030a8e63a4a6f84136fc",
+    "h5_full_swapped": "72821c4bdf8b1776013118317e2525aab61d74ff319c1aa73315a0b441a9405d",
+    "h5_route1_vs_route2_exclusive": "b42394091551c305917212ca23e80766459339b26a2bdb96d3a8473f525221c8",
+    "h5_single_bridge_shared": "e600668410b03abaf78ad4ea9d7c32db6b16598aba1c77d3a4948bb07018620b",
+    "h5_single_route_presence": "cf6f1e19958cdfa61e30d615e51cbe067ad9b30e38b054c3248ffff1f4b39287",
+    "h6_explicit_clause_order_swapped": "7de1ccd2bf507d0a70a8fc0c48f7b9c96bc96d708bd12313d61e4b17f4a6a6f4",
+    "h6_explicit_isolated_membership": "36e4497b01d763e132767328c52476a58bf3499918949783e8e3b783c539328e",
+    "h6_explicit_isolated_membership_swapped": "45f75538992a0582215a34a3d3a2aecf46027dd2b730030bd7ad64571dbf9991",
+    "h6_explicit_swapped": "abdd52cee7007fb7d908a387a8e78abefa45bfeb495343c6595ffa09f2b316e4",
+    "h6_full_swapped": "f33f60ca4901e5923f8deab2c2e82df610c82e4ede4d9408738e437616ff5d01",
+    "h6_mid_bridge_plus_f_membership": "9fea43d0c2d39c544bfe345cbae133d986814a53986f5b5ec10fe4b67575bd50",
+    "h6_one_hop_a_lookup": "f4472e4be599c78c783dd058e5b10220b386c2fd01c6442a05d987e103ad685c",
+    "h6_one_hop_b_lookup": "0bed929e5e4f629d583dd93e8729c32e94853865d2263f396c88b54e39818fb3",
+}
 MODELS = ("baseline", "4b")
 PAIRS = ("h5_full", "h5_explicit", "h6_full", "h6_explicit", "h6_explicit_isolated_membership")
 
@@ -100,7 +117,9 @@ def replay(root: Path = SOURCE) -> dict:
     base = build_cases()
     if case_digest(base) != CASES_SHA256:
         raise ValueError("Development prompt digest mismatch")
-    arms, _ = build_diagnostic_arms()
+    arms, hashes = build_diagnostic_arms()
+    if hashes != ARM_SHA256:
+        raise ValueError("Diagnostic arm digest mismatch")
     arms.update(_build_calib_arms(base))
     groups = defaultdict(list)
     for line in raw.splitlines():

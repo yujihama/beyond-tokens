@@ -227,6 +227,13 @@ def _validate_extra_row_fields(row: dict, model_button_ids: dict[str, list[int]]
     fpred = row["full_vocab_btn_pred"]
     if type(fpred) is not int or fpred != int(flogits[1] > flogits[0]):
         raise ValueError(f"Inconsistent full_vocab_btn_pred: {fpred!r}")
+    if top1_valid:
+        valid_ids = model_button_ids[study]
+        top_idx = valid_ids.index(top1_id)
+        if flogits[top_idx] != max(flogits) or (flogits[0] == flogits[1] and top1_id != min(valid_ids)):
+            raise ValueError(
+                f"full_vocab_top1_id={top1_id} contradicts full_vocab_btn_logits={flogits!r}"
+            )
 
 
 def _verify_arm_summary(model: str, arm_name: str, arm_rows: list[dict], cases: list,

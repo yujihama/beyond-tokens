@@ -434,6 +434,23 @@ class ScreeningTests(unittest.TestCase):
             self.assertFalse(out.exists())
             self.assertFalse(rows.exists())
 
+        # (b2) KeyboardInterrupt right after rows_path is linked removes our rows file.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+
+            def interrupt_after_rows(source, target):
+                real_link(source, target)
+                if target == rows:
+                    raise KeyboardInterrupt("after rows link")
+
+            with patch.object(diagnostics.os, "link", interrupt_after_rows):
+                with self.assertRaises(KeyboardInterrupt):
+                    diagnostics._publish_diagnostics({"ok": True}, [{"x": 1}], out, rows)
+            self.assertFalse(out.exists())
+            self.assertFalse(rows.exists())
+
         # (c) Concurrent calls to _publish_diagnostics are serialized and place no lockfile in output dir.
         with tempfile.TemporaryDirectory() as td:
             out = Path(td) / "summary.json"
