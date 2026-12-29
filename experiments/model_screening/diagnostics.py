@@ -8,17 +8,22 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import errno
 import gc
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
 import random
 import sys
+import tempfile
+import threading
 import time
 
-from experiments.common.gpu_lock import gpu_lock
+from experiments.common.gpu_lock import _acquire_os_lock, _release_os_lock, gpu_lock
 from experiments.common.models import load_causal_lm, load_tokenizer
 from experiments.study5 import data_h5_l5 as d5, l5_text
 from experiments.study6 import data_h6_l6 as d6
@@ -439,8 +444,8 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_
             full_btn_logits = vocab_logits[:, valid_ids].tolist()
             full_logits_chunks.append(vocab_logits.cpu())
             all_valid_masses.extend(valid_mass)
-            for c, (a, b), (fa, fb), vmass, top1 in zip(
-                chunk, logits.tolist(), full_btn_logits, valid_mass, top1_ids
+            for c, seq, (a, b), (fa, fb), vmass, top1 in zip(
+                chunk, seqs, logits.tolist(), full_btn_logits, valid_mass, top1_ids
             ):
                 pred = int(b > a)
                 full_btn_pred = int(fb > fa)
@@ -453,6 +458,7 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_
                     "study": c.study,
                     "parent": c.parent,
                     "question": c.question,
+                    "tokens": len(seq),
                     "true_is_yes": c.true_is_yes,
                     "yes_button": c.yes_button,
                     "correct_button": c.correct,
@@ -518,8 +524,14 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
         top_p=None,
         top_k=None,
     )
+    # In Transformers 4.x the model's sampling defaults can replace even an
+    # explicit False. 5.x removed this parameter. Keep preflight and generation
+    # on the same path so that the reported settings match the actual run.
+    generation_options = {}
     if hasattr(model, "_prepare_generation_config"):
-        prep_res = model._prepare_generation_config(gen_cfg)
+        if "use_model_defaults" in inspect.signature(model._prepare_generation_config).parameters:
+            generation_options["use_model_defaults"] = False
+        prep_res = model._prepare_generation_config(gen_cfg, **generation_options)
         effective_cfg = prep_res[0] if isinstance(prep_res, tuple) else prep_res
     else:
         effective_cfg = gen_cfg
@@ -547,6 +559,7 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
                 input_ids=ids,
                 attention_mask=mask,
                 generation_config=gen_cfg,
+                **generation_options,
             )
             gen_ids = out[0, ids.shape[1]:].tolist()
             text = tok.decode(gen_ids, skip_special_tokens=False)
@@ -717,13 +730,12 @@ def run_diagnostics(
             raise FileExistsError(target)
     if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported():
         raise RuntimeError("A BF16-capable CUDA device is required for diagnostics")
+    _check_hardlink_support(out_path.parent, resolved_rows_out.parent)
 
     base_cases = build_cases()
     arms, arm_digests = build_diagnostic_arms()
     calib_arms = _build_calib_arms(base_cases)
 
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    resolved_rows_out.parent.mkdir(parents=True, exist_ok=True)
     report = {
         "protocol": "receiver_dev_v2_diagnostics",
         "gate_verdict_allowed": False,
@@ -751,28 +763,98 @@ def run_diagnostics(
                 torch.cuda.empty_cache()
             report["models"][name] = model_report
             all_rows.extend(model_rows)
+        _publish_diagnostics(report, all_rows, out_path, resolved_rows_out)
+    return report
 
-    for target in (out_path, resolved_rows_out):
-        if target.exists() or target.is_symlink():
-            raise FileExistsError(target)
 
-    tmp_json = out_path.with_name(f".{out_path.stem}.json.{os.getpid()}.tmp")
-    tmp_rows = resolved_rows_out.with_name(f".{resolved_rows_out.stem}.jsonl.{os.getpid()}.tmp")
+_PUBLISH_THREAD_LOCK = threading.RLock()
+
+
+def _check_hardlink_support(*dirs: Path) -> None:
+    seen: set[Path] = set()
+    for raw_dir in dirs:
+        resolved = raw_dir.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        resolved.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=resolved) as td:
+            probe = Path(td) / "probe"
+            probe.write_bytes(b"")
+            _link_diagnostic(probe, Path(td) / "probe_link")
+
+
+@contextmanager
+def _publish_lock(out_path: Path, rows_path: Path, timeout_seconds: float = 60.0):
+    key = "\0".join(sorted({str(out_path.resolve()), str(rows_path.resolve())}))
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:16]
+    lock_path = Path(tempfile.gettempdir()) / f"beyond_tokens_pub_{digest}.lock"
+    with _PUBLISH_THREAD_LOCK:
+        fd = os.open(str(lock_path), os.O_RDWR | os.O_CREAT, 0o666)
+        acquired = False
+        try:
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\n")
+            start = time.monotonic()
+            while True:
+                try:
+                    _acquire_os_lock(fd)
+                    acquired = True
+                    break
+                except OSError:
+                    if (time.monotonic() - start) >= timeout_seconds:
+                        raise TimeoutError(f"Timed out waiting for publish lock {lock_path}")
+                    time.sleep(0.05)
+            yield
+        finally:
+            try:
+                if acquired:
+                    _release_os_lock(fd)
+            finally:
+                os.close(fd)
+
+
+def _link_diagnostic(source: Path, target: Path) -> None:
     try:
+        os.link(source, target)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM) or getattr(exc, "winerror", None) in (1, 50):
+            raise OSError(exc.errno, "Diagnostic output requires a location allowing hard links", target) from exc
+        raise
+
+
+def _publish_diagnostics(report: dict, rows: list[dict], out_path: Path, rows_path: Path) -> None:
+    """Publish rows before the summary, rolling back our rows only if summary wasn't linked."""
+    with tempfile.TemporaryDirectory(dir=out_path.parent) as json_dir, \
+            tempfile.TemporaryDirectory(dir=rows_path.parent) as rows_dir:
+        tmp_json = Path(json_dir) / "summary.json"
+        tmp_rows = Path(rows_dir) / "rows.jsonl"
         tmp_json.write_text(
             json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
             encoding="utf-8",
+            newline="\n",
         )
-        with tmp_rows.open("w", encoding="utf-8") as stream:
-            for row in all_rows:
+        with tmp_rows.open("w", encoding="utf-8", newline="\n") as stream:
+            for row in rows:
                 stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-        tmp_rows.replace(resolved_rows_out)
-        tmp_json.replace(out_path)
-    finally:
-        for tmp in (tmp_json, tmp_rows):
-            if tmp.exists():
-                tmp.unlink()
-    return report
+        # Each temporary file is on its destination's filesystem. link() fails
+        # if another run published that path while inference was running.
+        with _publish_lock(out_path, rows_path):
+            try:
+                _link_diagnostic(tmp_rows, rows_path)
+                _link_diagnostic(tmp_json, out_path)
+            except BaseException:
+                try:
+                    summary_published = os.path.samestat(tmp_json.stat(), out_path.lstat())
+                except FileNotFoundError:
+                    summary_published = False
+                if not summary_published:
+                    try:
+                        if os.path.samestat(tmp_rows.stat(), rows_path.lstat()):
+                            rows_path.unlink()
+                    except FileNotFoundError:
+                        pass
+                raise
 
 
 def _non_empty_path(value: str) -> Path:

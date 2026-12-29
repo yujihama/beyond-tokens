@@ -342,6 +342,168 @@ class ScreeningTests(unittest.TestCase):
             self.assertEqual(len(sc), 32)
             self.assertEqual(set(sc.values()), {4})
 
+    def test_diagnostic_publication_rolls_back_and_retries(self):
+        import errno
+        import json
+        from experiments.model_screening import diagnostics
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "other" / "rows.jsonl"
+            rows.parent.mkdir()
+            publish = diagnostics._publish_diagnostics
+            link = diagnostics.os.link
+
+            def fail_summary(source, target):
+                if target == out:
+                    self.assertTrue(rows.is_file())
+                    raise OSError(errno.ENOTSUP, "unsupported")
+                link(source, target)
+
+            with patch.object(diagnostics.os, "link", fail_summary):
+                with self.assertRaisesRegex(OSError, "hard links"):
+                    publish({}, [{}], out, rows)
+            self.assertEqual(list(Path(td).rglob("*")), [rows.parent])
+            publish({"ok": True}, [{"x": 1}], out, rows)
+            self.assertEqual(json.loads(out.read_text()), {"ok": True})
+            self.assertEqual(json.loads(rows.read_text()), {"x": 1})
+
+            # Neither a newly occupied target nor a replacement belongs to us.
+            out.unlink()
+            with self.assertRaises(FileExistsError):
+                publish({}, [], out, rows)
+            self.assertEqual(json.loads(rows.read_text()), {"x": 1})
+            self.assertFalse(out.exists())
+            rows.unlink()
+            out.write_text("earlier")
+            with self.assertRaises(FileExistsError):
+                publish({}, [], out, rows)
+            self.assertEqual(out.read_text(), "earlier")
+            self.assertFalse(rows.exists())
+
+            def replace_rows_before_failure(source, target):
+                if target == out:
+                    rows.unlink()
+                    rows.write_text("replacement")
+                link(source, target)
+
+            with patch.object(diagnostics.os, "link", replace_rows_before_failure):
+                with self.assertRaises(FileExistsError):
+                    publish({}, [], out, rows)
+            self.assertEqual(rows.read_text(), "replacement")
+
+    def test_publish_interrupt_locking_and_hardlink_preflight(self):
+        import errno
+        import json
+        import threading
+        import time
+        from experiments.model_screening import diagnostics
+
+        # (a) KeyboardInterrupt right after out_path is linked preserves both files.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+
+            def interrupt_after_summary(source, target):
+                real_link(source, target)
+                if target == out:
+                    raise KeyboardInterrupt("after summary link")
+
+            with patch.object(diagnostics.os, "link", interrupt_after_summary):
+                with self.assertRaises(KeyboardInterrupt):
+                    diagnostics._publish_diagnostics({"ok": True}, [{"x": 1}], out, rows)
+            self.assertEqual(json.loads(out.read_text(encoding="utf-8")), {"ok": True})
+            self.assertEqual(json.loads(rows.read_text(encoding="utf-8")), {"x": 1})
+
+        # (b) KeyboardInterrupt before out_path is linked removes our rows file.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+
+            def interrupt_before_summary(source, target):
+                if target == out:
+                    self.assertTrue(rows.is_file())
+                    raise KeyboardInterrupt("before summary link")
+                real_link(source, target)
+
+            with patch.object(diagnostics.os, "link", interrupt_before_summary):
+                with self.assertRaises(KeyboardInterrupt):
+                    diagnostics._publish_diagnostics({"ok": True}, [{"x": 1}], out, rows)
+            self.assertFalse(out.exists())
+            self.assertFalse(rows.exists())
+
+        # (b2) KeyboardInterrupt right after rows_path is linked removes our rows file.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+
+            def interrupt_after_rows(source, target):
+                real_link(source, target)
+                if target == rows:
+                    raise KeyboardInterrupt("after rows link")
+
+            with patch.object(diagnostics.os, "link", interrupt_after_rows):
+                with self.assertRaises(KeyboardInterrupt):
+                    diagnostics._publish_diagnostics({"ok": True}, [{"x": 1}], out, rows)
+            self.assertFalse(out.exists())
+            self.assertFalse(rows.exists())
+
+        # (c) Concurrent calls to _publish_diagnostics are serialized and place no lockfile in output dir.
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "rows.jsonl"
+            real_link = diagnostics.os.link
+            state_lock = threading.Lock()
+            active = 0
+            max_active = 0
+            outcomes = []
+
+            def serialized_link(source, target):
+                nonlocal active, max_active
+                with state_lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                try:
+                    time.sleep(0.05)
+                    real_link(source, target)
+                finally:
+                    with state_lock:
+                        active -= 1
+
+            def worker(idx):
+                try:
+                    diagnostics._publish_diagnostics({"worker": idx}, [{"w": idx}], out, rows)
+                    outcomes.append("ok")
+                except FileExistsError:
+                    outcomes.append("exists")
+
+            with patch.object(diagnostics.os, "link", serialized_link):
+                threads = [threading.Thread(target=worker, args=(i,)) for i in range(2)]
+                for t in threads:
+                    t.start()
+                for t in threads:
+                    t.join()
+            self.assertEqual(max_active, 1)
+            self.assertEqual(sorted(outcomes), ["exists", "ok"])
+            self.assertEqual({p.name for p in Path(td).iterdir()}, {"summary.json", "rows.jsonl"})
+
+        # (d) Hard-link preflight failure stops run_diagnostics before gpu_lock.
+        if HAS_TORCH:
+            with tempfile.TemporaryDirectory() as td:
+                out = Path(td) / "diag.json"
+                rows = Path(td) / "diag_rows.jsonl"
+                with patch("torch.cuda.is_available", return_value=True), \
+                        patch("torch.cuda.is_bf16_supported", return_value=True), \
+                        patch.object(diagnostics.os, "link",
+                                     side_effect=OSError(errno.ENOTSUP, "unsupported")), \
+                        patch.object(diagnostics, "gpu_lock") as lock:
+                    with self.assertRaisesRegex(OSError, "hard links"):
+                        diagnostics.run_diagnostics({"baseline": Path(".")}, out, 1, rows_out_path=rows)
+                    lock.assert_not_called()
+
     @unittest.skipUnless(HAS_TORCH, "PyTorch is required for calibration stats test")
     def test_diagnostic_calibration_stats_and_guards(self):
         import gc
@@ -465,6 +627,26 @@ class ScreeningTests(unittest.TestCase):
         self.assertEqual(gr["generation_config"]["repetition_penalty"], 1.0)
         self.assertEqual(gr["generation_config"]["suppress_tokens"], [])
         self.assertEqual(gr["generation_config"]["begin_suppress_tokens"], [])
+
+        # Simulate both generation APIs regardless of the installed version.
+        class LegacyDefaults(GenModel):
+            def _prepare_generation_config(self, config, use_model_defaults=None):
+                return (config if use_model_defaults is False else self.generation_config), {}
+
+        class CurrentDefaults(GenModel):
+            def _prepare_generation_config(self, config):
+                return config, {}
+
+        for model_cls in (LegacyDefaults, CurrentDefaults):
+            captured.clear()
+            result = diagnostics._run_greedy_sample(
+                model_cls(), DummyTok(), [sample_c], [(sample_c, 0, [1.0, 0.0])], 16
+            )
+            self.assertFalse(result["generation_config"]["do_sample"])
+            if model_cls is LegacyDefaults:
+                self.assertIs(captured["use_model_defaults"], False)
+            else:
+                self.assertNotIn("use_model_defaults", captured)
 
         # _diagnose_single_model releases head/model on return (weakref check)
         holder = []

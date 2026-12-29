@@ -1,0 +1,2175 @@
+{
+  "protocol": "receiver_recheck_v1",
+  "gate_verdict_allowed": false,
+  "seeds": {
+    "H5": 410505,
+    "H6": 410606
+  },
+  "parents_per_study": 128,
+  "prompts_per_model": 3072,
+  "total_rows_two_models": 6144,
+  "batch_size": 1,
+  "arm_sha256": {
+    "h5_none_original": "3189babb07bf2b72f1d55da79938400564c6df639e1eabdaf2a7f28506ccf917",
+    "h5_none_swapped": "0132d98bb12ebbd767437dce12b3d6624e33dea0da827744faa83da034d0c4f1",
+    "h5_full_original": "3187501644510aa1fef182ca46575141fea3bcf7590d95f531946963ec19cd86",
+    "h5_full_swapped": "a3d0d05bce7ae37c453169e67ca7429f876d51e12a8065ee628cefbba5c966a8",
+    "h5_explicit_original": "cfb6dc183d6c0bc820ca994a7e1bbbf93d3d7d67f67b96c1d68c9757e512ff3b",
+    "h5_explicit_swapped": "15e739c4bdb0959f306e76da97088417cca8b8e9c724d12d8c2fc410ba6fb732",
+    "h6_none_original": "6f282a683baf5abeddd651ef4e5673fed663252b6a66c381e60be955c8b96181",
+    "h6_none_swapped": "186c9e1fb0e95f8d0e796ac7ec8726f515ac487c6112968772888621fbfe50c6",
+    "h6_full_original": "f18cd06c42f5c889c3ea572a1060130dcc832c853402036dbfbae943d8631188",
+    "h6_full_swapped": "ef143719bdfd7ec805757b62dcf38734686520b6f39ab9e9c35bc033dee926bb",
+    "h6_explicit_original": "b6b3d2d2e66437765ca37c5d93a3eb404ef4d8a3c7422314e8591b6dfa4c97d1",
+    "h6_explicit_swapped": "c3f6c47f9ed70f26035fe4de3d9a5107d9a59f216c7216286c9b7a505a4bd635"
+  },
+  "rows_jsonl": "summary_rows.jsonl",
+  "python": "3.13.12 (tags/v3.13.12:1cbe481, Feb  3 2026, 18:22:25) [MSC v.1944 64 bit (AMD64)]",
+  "torch": "2.11.0+cu128",
+  "transformers": "5.27.1",
+  "safetensors": "0.8.0",
+  "numpy": "2.5.5",
+  "device": "NVIDIA GeForce RTX 5060 Ti",
+  "models": {
+    "baseline": {
+      "repo": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
+      "model_artifact_sha256": "4f8652adc59a00e0ff7ed439b7059a87d0f91eaa69695aa812dd3721dbf57c2c",
+      "template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+      "button_ids": {
+        "H5": [
+          15,
+          16
+        ],
+        "H6": [
+          32,
+          33
+        ]
+      },
+      "pad_token_id": 151643,
+      "calibration": {},
+      "arms": {
+        "h5_none_original": {
+          "prompts": 256,
+          "unique_prompts": 6,
+          "accuracy": 0.5,
+          "yes_acc": 0.5,
+          "no_acc": 0.5,
+          "yes_correct_count": 64,
+          "no_correct_count": 64,
+          "btn0_or_A_rate": 0.0,
+          "picked_yes_rate": 0.5,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            21.990931883454323,
+            23.720712199807167
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.999398126732558,
+            "median_valid_button_prob_mass": 0.9994375705718994,
+            "min_valid_button_prob_mass": 0.9991388320922852,
+            "max_valid_button_prob_mass": 0.999629020690918,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 256
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h5_none_swapped": {
+          "prompts": 256,
+          "unique_prompts": 6,
+          "accuracy": 0.5,
+          "yes_acc": 0.5,
+          "no_acc": 0.5,
+          "yes_correct_count": 64,
+          "no_correct_count": 64,
+          "btn0_or_A_rate": 0.0,
+          "picked_yes_rate": 0.5,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            21.986704722046852,
+            23.70741105079651
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9993952419608831,
+            "median_valid_button_prob_mass": 0.9993935823440552,
+            "min_valid_button_prob_mass": 0.9991388320922852,
+            "max_valid_button_prob_mass": 0.999629020690918,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 256
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h5_full_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 0.5,
+          "no_acc": 0.5,
+          "yes_correct_count": 64,
+          "no_correct_count": 64,
+          "btn0_or_A_rate": 0.0,
+          "picked_yes_rate": 0.5,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.686042927205563,
+            22.36947226524353
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9976768472697586,
+            "median_valid_button_prob_mass": 0.9980384707450867,
+            "min_valid_button_prob_mass": 0.9911620616912842,
+            "max_valid_button_prob_mass": 0.9994030594825745,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 256
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h5_full_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 0.5,
+          "no_acc": 0.5,
+          "yes_correct_count": 64,
+          "no_correct_count": 64,
+          "btn0_or_A_rate": 0.0,
+          "picked_yes_rate": 0.5,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.6944520175457,
+            22.333861902356148
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.997594649437815,
+            "median_valid_button_prob_mass": 0.997876912355423,
+            "min_valid_button_prob_mass": 0.9925868511199951,
+            "max_valid_button_prob_mass": 0.9992623925209045,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 255
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 1
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 1
+          },
+          "two_button_vs_full_vocab_disagree_count": 1
+        },
+        "h5_explicit_original": {
+          "prompts": 256,
+          "unique_prompts": 98,
+          "accuracy": 0.58984375,
+          "yes_acc": 0.65625,
+          "no_acc": 0.5234375,
+          "yes_correct_count": 84,
+          "no_correct_count": 67,
+          "btn0_or_A_rate": 0.08984375,
+          "picked_yes_rate": 0.56640625,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 20,
+              "total": 64,
+              "accuracy": 0.3125
+            },
+            "yes_at_1_true_no": {
+              "correct": 3,
+              "total": 64,
+              "accuracy": 0.046875
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 105,
+            "(True, True)": 23
+          },
+          "mean_logits": [
+            21.459429189562798,
+            23.925007082521915
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9992602651473135,
+            "median_valid_button_prob_mass": 0.9995379447937012,
+            "min_valid_button_prob_mass": 0.997680127620697,
+            "max_valid_button_prob_mass": 0.9998560547828674,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 232
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 24
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 1
+          },
+          "two_button_vs_full_vocab_disagree_count": 1
+        },
+        "h5_explicit_swapped": {
+          "prompts": 256,
+          "unique_prompts": 98,
+          "accuracy": 0.6328125,
+          "yes_acc": 0.71875,
+          "no_acc": 0.546875,
+          "yes_correct_count": 92,
+          "no_correct_count": 70,
+          "btn0_or_A_rate": 0.1328125,
+          "picked_yes_rate": 0.5859375,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 28,
+              "total": 64,
+              "accuracy": 0.4375
+            },
+            "yes_at_1_true_no": {
+              "correct": 6,
+              "total": 64,
+              "accuracy": 0.09375
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 94,
+            "(True, True)": 34
+          },
+          "mean_logits": [
+            21.43412049114704,
+            23.86058221012354
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9992178182583302,
+            "median_valid_button_prob_mass": 0.9995330572128296,
+            "min_valid_button_prob_mass": 0.997680127620697,
+            "max_valid_button_prob_mass": 0.9998560547828674,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 220
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 36
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 2
+          },
+          "two_button_vs_full_vocab_disagree_count": 2
+        },
+        "h6_none_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            19.583712875843048,
+            18.9371432736516
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9849272237624973,
+            "median_valid_button_prob_mass": 0.9910478591918945,
+            "min_valid_button_prob_mass": 0.9520838856697083,
+            "max_valid_button_prob_mass": 0.9968945384025574,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 129
+              },
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 127
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 1
+          },
+          "two_button_vs_full_vocab_disagree_count": 1
+        },
+        "h6_none_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            19.581880494952202,
+            18.925421610474586
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9844546534586698,
+            "median_valid_button_prob_mass": 0.991216778755188,
+            "min_valid_button_prob_mass": 0.9428008794784546,
+            "max_valid_button_prob_mass": 0.9971531629562378,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              },
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_full_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.24655731767416,
+            19.50465763360262
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9928731573745608,
+            "median_valid_button_prob_mass": 0.9943159818649292,
+            "min_valid_button_prob_mass": 0.974591076374054,
+            "max_valid_button_prob_mass": 0.9979123473167419,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_full_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.24488503485918,
+            19.498931922018528
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9928759033791721,
+            "median_valid_button_prob_mass": 0.994836837053299,
+            "min_valid_button_prob_mass": 0.9749155044555664,
+            "max_valid_button_prob_mass": 0.9981710910797119,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              },
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_explicit_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.46757309138775,
+            19.47850590199232
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9928179217968136,
+            "median_valid_button_prob_mass": 0.9953712224960327,
+            "min_valid_button_prob_mass": 0.9645235538482666,
+            "max_valid_button_prob_mass": 0.998887300491333,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_explicit_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            20.461336977779865,
+            19.479207150638103
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.9927506600506604,
+            "median_valid_button_prob_mass": 0.994683712720871,
+            "min_valid_button_prob_mass": 0.968347430229187,
+            "max_valid_button_prob_mass": 0.998773455619812,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              },
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        }
+      },
+      "greedy": {},
+      "total_vram_bytes": 17102864384,
+      "peak_reserved_bytes": 3361734656,
+      "elapsed_seconds": 129.7895174000878,
+      "recheck": {
+        "pairs": {
+          "h5_none": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 0.0,
+            "both_correct": 0.0,
+            "averaged_margin_accuracy": 0.5
+          },
+          "h5_full": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 0.0,
+            "both_correct": 0.0,
+            "averaged_margin_accuracy": 0.5
+          },
+          "h5_explicit": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.248046875,
+              "lower95": 0.22265625,
+              "upper95": 0.2734375
+            },
+            "original_accuracy": 0.58984375,
+            "swapped_accuracy": 0.6328125,
+            "semantic_agreement": 0.22265625,
+            "both_correct": 0.22265625,
+            "averaged_margin_accuracy": 0.859375
+          },
+          "h6_none": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 1.0,
+            "both_correct": 0.5,
+            "averaged_margin_accuracy": 0.5
+          },
+          "h6_full": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 1.0,
+            "both_correct": 0.5,
+            "averaged_margin_accuracy": 0.5
+          },
+          "h6_explicit": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 1.0,
+            "both_correct": 0.5,
+            "averaged_margin_accuracy": 0.5
+          }
+        }
+      }
+    },
+    "4b": {
+      "repo": "Qwen/Qwen3-4B-Instruct-2507",
+      "revision": "cdbee75f17c01a7cc42f958dc650907174af0554",
+      "model_artifact_sha256": "79a02fa4b04bd8bcf48599c8339b6e55620e2bc6cb892bd427ee18c64c2e232e",
+      "template_sha256": "64f85b198065d0fba2a81f37e10ed68161ce2c19a754c7100e67e0ca2ee9c326",
+      "button_ids": {
+        "H5": [
+          15,
+          16
+        ],
+        "H6": [
+          32,
+          33
+        ]
+      },
+      "pad_token_id": 151643,
+      "calibration": {},
+      "arms": {
+        "h5_none_original": {
+          "prompts": 256,
+          "unique_prompts": 6,
+          "accuracy": 0.5,
+          "yes_acc": 0.0,
+          "no_acc": 1.0,
+          "yes_correct_count": 0,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 0.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            40.930846124887466,
+            46.02157327532768
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 1.0,
+            "median_valid_button_prob_mass": 1.0,
+            "min_valid_button_prob_mass": 1.0,
+            "max_valid_button_prob_mass": 1.0,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 128
+              },
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h5_none_swapped": {
+          "prompts": 256,
+          "unique_prompts": 6,
+          "accuracy": 0.5,
+          "yes_acc": 0.0,
+          "no_acc": 1.0,
+          "yes_correct_count": 0,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 0.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            41.110711336135864,
+            45.89362356066704
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 1.0,
+            "median_valid_button_prob_mass": 1.0,
+            "min_valid_button_prob_mass": 1.0,
+            "max_valid_button_prob_mass": 1.0,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 128
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h5_full_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.55078125,
+          "yes_acc": 0.515625,
+          "no_acc": 0.5859375,
+          "yes_correct_count": 66,
+          "no_correct_count": 75,
+          "btn0_or_A_rate": 0.06640625,
+          "picked_yes_rate": 0.46484375,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 4,
+              "total": 64,
+              "accuracy": 0.0625
+            },
+            "yes_at_1_true_no": {
+              "correct": 11,
+              "total": 64,
+              "accuracy": 0.171875
+            },
+            "yes_at_1_true_yes": {
+              "correct": 62,
+              "total": 64,
+              "accuracy": 0.96875
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 115,
+            "(True, True)": 13
+          },
+          "mean_logits": [
+            36.246098279953,
+            41.07929427921772
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9999943810980767,
+            "median_valid_button_prob_mass": 0.9999991655349731,
+            "min_valid_button_prob_mass": 0.9998341202735901,
+            "max_valid_button_prob_mass": 1.0,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 238
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 18
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 1
+          },
+          "two_button_vs_full_vocab_disagree_count": 1
+        },
+        "h5_full_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.55859375,
+          "yes_acc": 0.53125,
+          "no_acc": 0.5859375,
+          "yes_correct_count": 68,
+          "no_correct_count": 75,
+          "btn0_or_A_rate": 0.11328125,
+          "picked_yes_rate": 0.47265625,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 61,
+              "total": 64,
+              "accuracy": 0.953125
+            },
+            "yes_at_0_true_yes": {
+              "correct": 8,
+              "total": 64,
+              "accuracy": 0.125
+            },
+            "yes_at_1_true_no": {
+              "correct": 14,
+              "total": 64,
+              "accuracy": 0.21875
+            },
+            "yes_at_1_true_yes": {
+              "correct": 60,
+              "total": 64,
+              "accuracy": 0.9375
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, False)": 3,
+            "(False, True)": 107,
+            "(True, True)": 18
+          },
+          "mean_logits": [
+            36.440614350140095,
+            40.88417784869671
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9999946190509945,
+            "median_valid_button_prob_mass": 0.9999989867210388,
+            "min_valid_button_prob_mass": 0.9999150633811951,
+            "max_valid_button_prob_mass": 1.0,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 222
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 34
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 5
+          },
+          "two_button_vs_full_vocab_disagree_count": 5
+        },
+        "h5_explicit_original": {
+          "prompts": 256,
+          "unique_prompts": 98,
+          "accuracy": 0.76953125,
+          "yes_acc": 0.5390625,
+          "no_acc": 1.0,
+          "yes_correct_count": 69,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.26953125,
+          "picked_yes_rate": 0.26953125,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 5,
+              "total": 64,
+              "accuracy": 0.078125
+            },
+            "yes_at_1_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 59,
+            "(True, True)": 69
+          },
+          "mean_logits": [
+            36.74216032773256,
+            41.570581905543804
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9999999573919922,
+            "median_valid_button_prob_mass": 1.0,
+            "min_valid_button_prob_mass": 0.9999991655349731,
+            "max_valid_button_prob_mass": 1.0,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 187
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 69
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h5_explicit_swapped": {
+          "prompts": 256,
+          "unique_prompts": 98,
+          "accuracy": 0.76953125,
+          "yes_acc": 0.5390625,
+          "no_acc": 1.0,
+          "yes_correct_count": 69,
+          "no_correct_count": 128,
+          "btn0_or_A_rate": 0.26953125,
+          "picked_yes_rate": 0.26953125,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 5,
+              "total": 64,
+              "accuracy": 0.078125
+            },
+            "yes_at_1_true_no": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 59,
+            "(True, True)": 69
+          },
+          "mean_logits": [
+            36.75685140490532,
+            41.705923557281494
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              15,
+              16
+            ],
+            "valid_button_texts": [
+              "0",
+              "1"
+            ],
+            "mean_valid_button_prob_mass": 0.9999999611172825,
+            "median_valid_button_prob_mass": 1.0,
+            "min_valid_button_prob_mass": 0.9999991655349731,
+            "max_valid_button_prob_mass": 1.0,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 16,
+                "text": "1",
+                "count": 187
+              },
+              {
+                "token_id": 15,
+                "text": "0",
+                "count": 69
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_none_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            24.893735237419605,
+            25.793636716902256
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.43356532771213097,
+            "median_valid_button_prob_mass": 0.3915625512599945,
+            "min_valid_button_prob_mass": 0.00970232393592596,
+            "max_valid_button_prob_mass": 0.9589756727218628,
+            "top1_in_valid_buttons_rate": 0.46484375,
+            "top_tokens": [
+              {
+                "token_id": 15322,
+                "text": "は",
+                "count": 137
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 62
+              },
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 57
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_none_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            24.907657101750374,
+            25.80402198433876
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.44159079965538695,
+            "median_valid_button_prob_mass": 0.40690766274929047,
+            "min_valid_button_prob_mass": 0.009699755348265171,
+            "max_valid_button_prob_mass": 0.9714022278785706,
+            "top1_in_valid_buttons_rate": 0.46875,
+            "top_tokens": [
+              {
+                "token_id": 15322,
+                "text": "は",
+                "count": 136
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 60
+              },
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 60
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_full_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            24.9263334274292,
+            24.849201679229736
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.8895845625083894,
+            "median_valid_button_prob_mass": 0.9168984889984131,
+            "min_valid_button_prob_mass": 0.6084166765213013,
+            "max_valid_button_prob_mass": 0.9936051964759827,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_full_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            24.93261568248272,
+            24.887349978089333
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.8862412367016077,
+            "median_valid_button_prob_mass": 0.912985235452652,
+            "min_valid_button_prob_mass": 0.5632323622703552,
+            "max_valid_button_prob_mass": 0.9922162890434265,
+            "top1_in_valid_buttons_rate": 1.0,
+            "top_tokens": [
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 128
+              },
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_explicit_original": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.50390625,
+          "yes_acc": 1.0,
+          "no_acc": 0.0078125,
+          "yes_correct_count": 128,
+          "no_correct_count": 1,
+          "btn0_or_A_rate": 0.49609375,
+          "picked_yes_rate": 0.99609375,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 1,
+              "total": 64,
+              "accuracy": 0.015625
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 127,
+            "(True, True)": 1
+          },
+          "mean_logits": [
+            26.359771378338337,
+            28.501683190464973
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.8596797917271033,
+            "median_valid_button_prob_mass": 0.9138832092285156,
+            "min_valid_button_prob_mass": 0.243248850107193,
+            "max_valid_button_prob_mass": 0.9981087446212769,
+            "top1_in_valid_buttons_rate": 0.97265625,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 129
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 120
+              },
+              {
+                "token_id": 15322,
+                "text": "は",
+                "count": 5
+              },
+              {
+                "token_id": 15600,
+                "text": "�",
+                "count": 2
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        },
+        "h6_explicit_swapped": {
+          "prompts": 256,
+          "unique_prompts": 256,
+          "accuracy": 0.5,
+          "yes_acc": 1.0,
+          "no_acc": 0.0,
+          "yes_correct_count": 128,
+          "no_correct_count": 0,
+          "btn0_or_A_rate": 0.5,
+          "picked_yes_rate": 1.0,
+          "by_yes_button": {
+            "yes_at_0_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_0_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            },
+            "yes_at_1_true_no": {
+              "correct": 0,
+              "total": 64,
+              "accuracy": 0.0
+            },
+            "yes_at_1_true_yes": {
+              "correct": 64,
+              "total": 64,
+              "accuracy": 1.0
+            }
+          },
+          "parent_correct_patterns": {
+            "(False, True)": 128
+          },
+          "mean_logits": [
+            26.449651181697845,
+            28.488578289747238
+          ],
+          "full_vocab_calibration": {
+            "prompts": 256,
+            "valid_button_ids": [
+              32,
+              33
+            ],
+            "valid_button_texts": [
+              "A",
+              "B"
+            ],
+            "mean_valid_button_prob_mass": 0.8754485547542572,
+            "median_valid_button_prob_mass": 0.9214617013931274,
+            "min_valid_button_prob_mass": 0.29309508204460144,
+            "max_valid_button_prob_mass": 0.9962356686592102,
+            "top1_in_valid_buttons_rate": 0.98828125,
+            "top_tokens": [
+              {
+                "token_id": 33,
+                "text": "B",
+                "count": 128
+              },
+              {
+                "token_id": 32,
+                "text": "A",
+                "count": 125
+              },
+              {
+                "token_id": 15322,
+                "text": "は",
+                "count": 2
+              },
+              {
+                "token_id": 15600,
+                "text": "�",
+                "count": 1
+              }
+            ],
+            "two_button_vs_full_vocab_disagree_count": 0
+          },
+          "two_button_vs_full_vocab_disagree_count": 0
+        }
+      },
+      "greedy": {},
+      "total_vram_bytes": 17102864384,
+      "peak_reserved_bytes": 8277458944,
+      "elapsed_seconds": 378.96283670002595,
+      "recheck": {
+        "pairs": {
+          "h5_none": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 1.0,
+            "both_correct": 0.5,
+            "averaged_margin_accuracy": 0.5
+          },
+          "h5_full": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0625,
+              "lower95": 0.021484375,
+              "upper95": 0.103515625
+            },
+            "original_accuracy": 0.55078125,
+            "swapped_accuracy": 0.55859375,
+            "semantic_agreement": 0.1796875,
+            "both_correct": 0.14453125,
+            "averaged_margin_accuracy": 0.6171875
+          },
+          "h5_explicit": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.19140625,
+              "lower95": 0.171875,
+              "upper95": 0.2109375
+            },
+            "original_accuracy": 0.76953125,
+            "swapped_accuracy": 0.76953125,
+            "semantic_agreement": 0.5390625,
+            "both_correct": 0.5390625,
+            "averaged_margin_accuracy": 0.9609375
+          },
+          "h6_none": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 1.0,
+            "both_correct": 0.5,
+            "averaged_margin_accuracy": 0.5
+          },
+          "h6_full": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": 0.0,
+              "lower95": 0.0,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.5,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 1.0,
+            "both_correct": 0.5,
+            "averaged_margin_accuracy": 0.5
+          },
+          "h6_explicit": {
+            "questions": 256,
+            "parents": 128,
+            "ties": 0,
+            "delta_vs_mean": {
+              "mean": -0.001953125,
+              "lower95": -0.005859375,
+              "upper95": 0.0
+            },
+            "original_accuracy": 0.50390625,
+            "swapped_accuracy": 0.5,
+            "semantic_agreement": 0.99609375,
+            "both_correct": 0.5,
+            "averaged_margin_accuracy": 0.5
+          }
+        }
+      }
+    }
+  },
+  "results": {
+    "H5": {
+      "models": {
+        "baseline": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.5,
+            "explicit": 0.859375
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "central_00": 10,
+              "central_01": 11,
+              "central_10": 11,
+              "central_11": 11,
+              "north_00": 10,
+              "north_01": 11,
+              "north_10": 10,
+              "north_11": 11,
+              "south_00": 10,
+              "south_01": 11,
+              "south_10": 11,
+              "south_11": 11
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "full_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "explicit_minus_none": {
+                "mean": 0.359375,
+                "lower95": 0.33984375,
+                "upper95": 0.37890625
+              }
+            }
+          },
+          "passes_task_criteria": false,
+          "eligible": false
+        },
+        "4b": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.6171875,
+            "explicit": 0.9609375
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "central_00": 10,
+              "central_01": 11,
+              "central_10": 11,
+              "central_11": 11,
+              "north_00": 10,
+              "north_01": 11,
+              "north_10": 10,
+              "north_11": 11,
+              "south_00": 10,
+              "south_01": 11,
+              "south_10": 11,
+              "south_11": 11
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.1171875,
+                "lower95": 0.078125,
+                "upper95": 0.15625
+              },
+              "full_minus_none": {
+                "mean": 0.1171875,
+                "lower95": 0.078125,
+                "upper95": 0.15625
+              },
+              "explicit_minus_none": {
+                "mean": 0.4609375,
+                "lower95": 0.44140625,
+                "upper95": 0.48046875
+              }
+            }
+          },
+          "passes_task_criteria": false,
+          "eligible": false
+        }
+      },
+      "candidate_for_retest": null
+    },
+    "H6": {
+      "models": {
+        "baseline": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.5,
+            "explicit": 0.5
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "s00": 8,
+              "s01": 8,
+              "s02": 8,
+              "s03": 8,
+              "s04": 8,
+              "s05": 8,
+              "s06": 8,
+              "s07": 8,
+              "s08": 8,
+              "s09": 8,
+              "s10": 8,
+              "s11": 8,
+              "s12": 8,
+              "s13": 8,
+              "s14": 8,
+              "s15": 8
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "full_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "explicit_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              }
+            }
+          },
+          "passes_task_criteria": false,
+          "eligible": false
+        },
+        "4b": {
+          "accuracy": {
+            "none": 0.5,
+            "full": 0.5,
+            "explicit": 0.5
+          },
+          "bootstrap": {
+            "parents": 128,
+            "strata": {
+              "s00": 8,
+              "s01": 8,
+              "s02": 8,
+              "s03": 8,
+              "s04": 8,
+              "s05": 8,
+              "s06": 8,
+              "s07": 8,
+              "s08": 8,
+              "s09": 8,
+              "s10": 8,
+              "s11": 8,
+              "s12": 8,
+              "s13": 8,
+              "s14": 8,
+              "s15": 8
+            },
+            "seed": 20261227,
+            "draws": 10000,
+            "differences": {
+              "full_minus_baseline": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "full_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              },
+              "explicit_minus_none": {
+                "mean": 0.0,
+                "lower95": 0.0,
+                "upper95": 0.0
+              }
+            }
+          },
+          "passes_task_criteria": false,
+          "eligible": false
+        }
+      },
+      "candidate_for_retest": null
+    }
+  },
+  "rows_sha256": "f24455f740c7d2a302320aa8369a2b649f45d8dda5a4ec494dbf2893872345fb"
+}
