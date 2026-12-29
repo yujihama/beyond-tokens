@@ -342,6 +342,56 @@ class ScreeningTests(unittest.TestCase):
             self.assertEqual(len(sc), 32)
             self.assertEqual(set(sc.values()), {4})
 
+    def test_diagnostic_publication_rolls_back_and_retries(self):
+        import errno
+        import json
+        from experiments.model_screening import diagnostics
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "summary.json"
+            rows = Path(td) / "other" / "rows.jsonl"
+            rows.parent.mkdir()
+            publish = diagnostics._publish_diagnostics
+            link = diagnostics.os.link
+
+            def fail_summary(source, target):
+                if target == out:
+                    self.assertTrue(rows.is_file())
+                    raise OSError(errno.ENOTSUP, "unsupported")
+                link(source, target)
+
+            with patch.object(diagnostics.os, "link", fail_summary):
+                with self.assertRaisesRegex(OSError, "hard links"):
+                    publish({}, [{}], out, rows)
+            self.assertEqual(list(Path(td).rglob("*")), [rows.parent])
+            publish({"ok": True}, [{"x": 1}], out, rows)
+            self.assertEqual(json.loads(out.read_text()), {"ok": True})
+            self.assertEqual(json.loads(rows.read_text()), {"x": 1})
+
+            # Neither a newly occupied target nor a replacement belongs to us.
+            out.unlink()
+            with self.assertRaises(FileExistsError):
+                publish({}, [], out, rows)
+            self.assertEqual(json.loads(rows.read_text()), {"x": 1})
+            self.assertFalse(out.exists())
+            rows.unlink()
+            out.write_text("earlier")
+            with self.assertRaises(FileExistsError):
+                publish({}, [], out, rows)
+            self.assertEqual(out.read_text(), "earlier")
+            self.assertFalse(rows.exists())
+
+            def replace_rows_before_failure(source, target):
+                if target == out:
+                    rows.unlink()
+                    rows.write_text("replacement")
+                link(source, target)
+
+            with patch.object(diagnostics.os, "link", replace_rows_before_failure):
+                with self.assertRaises(FileExistsError):
+                    publish({}, [], out, rows)
+            self.assertEqual(rows.read_text(), "replacement")
+
     @unittest.skipUnless(HAS_TORCH, "PyTorch is required for calibration stats test")
     def test_diagnostic_calibration_stats_and_guards(self):
         import gc
@@ -465,6 +515,26 @@ class ScreeningTests(unittest.TestCase):
         self.assertEqual(gr["generation_config"]["repetition_penalty"], 1.0)
         self.assertEqual(gr["generation_config"]["suppress_tokens"], [])
         self.assertEqual(gr["generation_config"]["begin_suppress_tokens"], [])
+
+        # Simulate both generation APIs regardless of the installed version.
+        class LegacyDefaults(GenModel):
+            def _prepare_generation_config(self, config, use_model_defaults=None):
+                return (config if use_model_defaults is False else self.generation_config), {}
+
+        class CurrentDefaults(GenModel):
+            def _prepare_generation_config(self, config):
+                return config, {}
+
+        for model_cls in (LegacyDefaults, CurrentDefaults):
+            captured.clear()
+            result = diagnostics._run_greedy_sample(
+                model_cls(), DummyTok(), [sample_c], [(sample_c, 0, [1.0, 0.0])], 16
+            )
+            self.assertFalse(result["generation_config"]["do_sample"])
+            if model_cls is LegacyDefaults:
+                self.assertIs(captured["use_model_defaults"], False)
+            else:
+                self.assertNotIn("use_model_defaults", captured)
 
         # _diagnose_single_model releases head/model on return (weakref check)
         holder = []

@@ -9,13 +9,16 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from dataclasses import asdict, dataclass
+import errno
 import gc
 import hashlib
+import inspect
 import json
 import os
 from pathlib import Path
 import random
 import sys
+import tempfile
 import time
 
 from experiments.common.gpu_lock import gpu_lock
@@ -439,8 +442,8 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_
             full_btn_logits = vocab_logits[:, valid_ids].tolist()
             full_logits_chunks.append(vocab_logits.cpu())
             all_valid_masses.extend(valid_mass)
-            for c, (a, b), (fa, fb), vmass, top1 in zip(
-                chunk, logits.tolist(), full_btn_logits, valid_mass, top1_ids
+            for c, seq, (a, b), (fa, fb), vmass, top1 in zip(
+                chunk, seqs, logits.tolist(), full_btn_logits, valid_mass, top1_ids
             ):
                 pred = int(b > a)
                 full_btn_pred = int(fb > fa)
@@ -453,6 +456,7 @@ def _score_diag_batch(model, tok, items: list[DiagCase], batch_size: int, model_
                     "study": c.study,
                     "parent": c.parent,
                     "question": c.question,
+                    "tokens": len(seq),
                     "true_is_yes": c.true_is_yes,
                     "yes_button": c.yes_button,
                     "correct_button": c.correct,
@@ -518,8 +522,14 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
         top_p=None,
         top_k=None,
     )
+    # In Transformers 4.x the model's sampling defaults can replace even an
+    # explicit False. 5.x removed this parameter. Keep preflight and generation
+    # on the same path so that the reported settings match the actual run.
+    generation_options = {}
     if hasattr(model, "_prepare_generation_config"):
-        prep_res = model._prepare_generation_config(gen_cfg)
+        if "use_model_defaults" in inspect.signature(model._prepare_generation_config).parameters:
+            generation_options["use_model_defaults"] = False
+        prep_res = model._prepare_generation_config(gen_cfg, **generation_options)
         effective_cfg = prep_res[0] if isinstance(prep_res, tuple) else prep_res
     else:
         effective_cfg = gen_cfg
@@ -547,6 +557,7 @@ def _run_greedy_sample(model, tok, sample_items: list[DiagCase], logit_rows, max
                 input_ids=ids,
                 attention_mask=mask,
                 generation_config=gen_cfg,
+                **generation_options,
             )
             gen_ids = out[0, ids.shape[1]:].tolist()
             text = tok.decode(gen_ids, skip_special_tokens=False)
@@ -752,27 +763,44 @@ def run_diagnostics(
             report["models"][name] = model_report
             all_rows.extend(model_rows)
 
-    for target in (out_path, resolved_rows_out):
-        if target.exists() or target.is_symlink():
-            raise FileExistsError(target)
+    _publish_diagnostics(report, all_rows, out_path, resolved_rows_out)
+    return report
 
-    tmp_json = out_path.with_name(f".{out_path.stem}.json.{os.getpid()}.tmp")
-    tmp_rows = resolved_rows_out.with_name(f".{resolved_rows_out.stem}.jsonl.{os.getpid()}.tmp")
+
+def _link_diagnostic(source: Path, target: Path) -> None:
     try:
+        os.link(source, target)
+    except OSError as exc:
+        if exc.errno in (errno.ENOTSUP, errno.ENOSYS, errno.EPERM) or getattr(exc, "winerror", None) in (1, 50):
+            raise OSError(exc.errno, "Diagnostic output requires a location allowing hard links", target) from exc
+        raise
+
+
+def _publish_diagnostics(report: dict, rows: list[dict], out_path: Path, rows_path: Path) -> None:
+    """Publish rows before the summary, rolling back our rows on failure."""
+    with tempfile.TemporaryDirectory(dir=out_path.parent) as json_dir, \
+            tempfile.TemporaryDirectory(dir=rows_path.parent) as rows_dir:
+        tmp_json = Path(json_dir) / "summary.json"
+        tmp_rows = Path(rows_dir) / "rows.jsonl"
         tmp_json.write_text(
             json.dumps(report, indent=2, ensure_ascii=False, allow_nan=False) + "\n",
             encoding="utf-8",
         )
         with tmp_rows.open("w", encoding="utf-8") as stream:
-            for row in all_rows:
+            for row in rows:
                 stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-        tmp_rows.replace(resolved_rows_out)
-        tmp_json.replace(out_path)
-    finally:
-        for tmp in (tmp_json, tmp_rows):
-            if tmp.exists():
-                tmp.unlink()
-    return report
+        # Each temporary file is on its destination's filesystem. link() fails
+        # if another run published that path while inference was running.
+        _link_diagnostic(tmp_rows, rows_path)
+        try:
+            _link_diagnostic(tmp_json, out_path)
+        except BaseException:
+            try:
+                if os.path.samestat(tmp_rows.stat(), rows_path.lstat()):
+                    rows_path.unlink()
+            except FileNotFoundError:
+                pass
+            raise
 
 
 def _non_empty_path(value: str) -> Path:
