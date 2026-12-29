@@ -36,3 +36,15 @@
 | `R2-A2`・`R2-F2` | `scripts/build_tracker.py:357` のコメント表現不整合 | 採択・完了 | コミット `0365b0a` で `until exported.` を `until a compatible JSON is imported.`（`importFile` 630行の `blocked = false` に整合）へ修正し、`Signal_Tracker.html` を再生成。`node tests/test_tracker.js` 通過。 |
 | `R2-A3` | `docs/plan.md` 620行への首位・次点差の併記 | 採択・完了 | [plan.md](../../docs/plan.md) の `[7, 9, 4, 15]` 直後に `（首位と次点の差 0.0064〜0.3403）` を追記。 |
 | `R2-F1` | `R1-A1` 前の保存済みJSON浮動小数点値との差の記録 | 採択・完了 | `quadrant_pixel_features` で保存済み `vision_preflight_{2b,4b}_cuda.json` と照合し、差が `1.2e-16` 以内（実測最大差 `1.110e-16`）、全4特徴の `argmax` と `tie=false` が一致する旨を [README.md](../../experiments/vision/README.md) に追記。 |
+
+## オーナーレビュー（f18127a）への対応記録
+
+2026-12-29 に受領したオーナーレビュー（[`pullrequestreview-6539831497`](https://github.com/yujihama/beyond-tokens/pull/4#pullrequestreview-6539831497)、`PRR_kwDOWjsp3M8AAAABhc3oyQ`、対象 HEAD: `f18127a`）の全4件のインライン項目およびレビュー本文（`V5-02〜V5-05` 残作業・PDF測定前版の注記）への対応を記録します。PR #3（`f503b7c`）をマージコミット `a853706` で統合した後、コード・進捗表・テストの修正をコミット `71685c6`（`71685c6838368c3bfae4c7869a9813fa89f02269`）に反映しました。GPU再測定、`records/vision_preflight_*.json`、`docs/Signal_Research_Plan.pdf`、および `results/model_screening/*` の変更は行っていません。
+
+| ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+|---|---|---|---|
+| `5081708823` | `[P2]` 進捗表 `localStorage` の `visual` キー分離と移行・保護 | 採択・完了 | `scripts/build_tracker.py` に `visualKey = "local.signal-visual"`、`blocked`/`visualBlocked` 分離、`validatePlan`/`validateVisual` 分割（`validate(x)` 契約維持）、旧 `key` からの移行、独立 `persist()`、`importFile` での `visualBlocked` 制御を実装し、`Signal_Tracker.html` を再生成。`tests/test_tracker.js` に旧移行・PR #3 往復・復元不能 `visual.version` 保護（`visualKey`/旧 `key` 双方）の3回帰テストを追加し通過。 |
+| `5081708829` | `[P2]` 同一画像・異特徴で正解象限が分かれる質問対の検査 | 採択・完了 | `experiments/vision/preflight.py` に `FEATURES`、`build_four_way_decoupled_stimulus()`、`evaluate_same_image_feature_contrasts()` を追加。`tests/test_vision_preflight.py` で分離4象限刺激（6組・短絡基準 `0.25`/`0.0`・オラクル `1.0`/`1.0`）と交絡4画像群（0組・`brightness` 短絡 `1.0`・`has_decoupled_pairs=False`）等を検証。[plan.md](../../docs/plan.md) 16節と [README.md](../../experiments/vision/README.md) に追記。 |
+| `5081708836` | `[P3]` リサイズ前 ICC→sRGB 変換と非 sRGB EXIF 拒否 | 採択・完了 | `preflight.py` `_load_resized_rgb` で高ビット深度・浮動小数・アルファ付きモードを拒否し、`ImageCms.profileToProfile` によるリサイズ前 sRGB 変換、ICCなし非 sRGB EXIF `ColorSpace` 拒否、タグなし sRGB 扱い、リサイズ後 `icc_profile` 除去を実装。`tests/test_vision_preflight.py` で Adobe RGB ICC PNG、破損 ICC、EXIF `ColorSpace=65535`、RGBA、16-bit PNG、およびオラクル・エンコーダー同一入力を検証。両文書に追記。 |
+| `5081708842` | `[P3]` `inject_slots` による恒等性・スロット境界の直接検証 | 採択・完了 | `preflight.py` にモジュール関数 `inject_slots` を切り出し、恒等性検査（`reinjected_base == base_emb`）と相異なる BF16 厳密値での接頭・接尾保持・書込値検査を追加（JSONキー不変）。`tests/test_vision_preflight.py` に右1シフト・スロット入替のモンキーパッチ失敗テストを追加し通過（`vision-venv`: `test_vision_preflight.py` 9/9 スキップ0、`tests` 73/73、`pilot` 16/16、`experiments` 68/68、`main-venv`: 73/73［2スキップ］・16/16・68/68）。 |
+| 本文 | `V5-02〜V5-05` 残作業リストと PDF 測定前版の明記 | 採択・完了 | [README.md](../../README.md) と [plan.md](../../docs/plan.md)（02節・28節）に `docs/Signal_Research_Plan.pdf` がCUDA測定前版である旨を追記し、PR #4 本文に `V5-01` `[x]`・`V5-02`〜`V5-05` `[ ]` の未実施リストと開始条件を追加。 |

@@ -33,14 +33,14 @@ Transformers `5.27.1` の `Qwen3VLModel` では、`inputs_embeds` 単独呼び�
 
 ### テキスト専用受信側Bへの16スロット注入と16節の画素特徴オラクルを確認する
 
-`slot_token_id=32`、`n_slots=16`、`receiver_tokens=34`、`swapped_candidate_index=1` の条件で、全値有限（`all_finite=true`）と零入力・入替入力に対するロジット変化が確認されました。
+`slot_token_id=32`、`n_slots=16`、`receiver_tokens=34`、`swapped_candidate_index=1` の条件で、全値有限（`all_finite=true`）と零入力・入替入力に対するロジット変化が確認されました。注入処理はモジュール関数 `inject_slots(base_emb, slot_start, slot_end, signal)` に切り出され、元のスロット値を再注入した恒等性検査（`reinjected_base == base_emb`）に加え、BF16 で厳密表現できる相異なる値を使った検査でスロット前後の接頭・接尾トークンが保持され、スロット位置に値が正しく書き込まれることが確認されます。
 
 | モデル | 抽出デコーダー層 | `identity` 差 | `vm` 対零差 | `vm` 対入替差 | `decoder_4layer` 対零差 | `decoder_4layer` 対入替差 |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | 2B | `[7, 14, 21, 28]` | `0.0` | `3.1640625` | `1.703125` | `7.9375` | `6.703125` |
 | 4B | `[9, 18, 27, 36]` | `0.0` | `1.875` | `4.8125` | `8.375` | `5.25` |
 
-検査用PNGに対する16節4象限画素特徴オラクル（`quadrant_pixel_features`、NumPy・整数キーによる厳密な順位と同点判定）では、`redness=bottom_right`、`brightness=bottom_right`、`contrast=top_right`、`detail=top_left` が同点なし（`tie=false`）で算出されました。保存済み `vision_preflight_{2b,4b}_cuda.json` の `input_image_quadrant_features_preflight_only` における浮動小数点値は `R1-A1` の整数和除算順序へ変更される前に記録された値であり、現行実装との差は `1.2e-16` 以内（実測最大差 `1.110e-16`）で、4特徴すべての `argmax` と `tie=false` が一致しています。これは前処理検査用PNGに対するオラクル動作確認であり、実写真データセットでの識別正答率ではありません。
+検査用PNGに対する16節4象限画素特徴オラクル（`quadrant_pixel_features`、NumPy・整数キーによる厳密な順位と同点判定）では、`redness=bottom_right`、`brightness=bottom_right`、`contrast=top_right`、`detail=top_left` が同点なし（`tie=false`）で算出されました。保存済み `vision_preflight_{2b,4b}_cuda.json` の `input_image_quadrant_features_preflight_only` における浮動小数点値は `R1-A1` の整数和除算順序へ変更される前に記録された値であり、現行実装との差は `1.2e-16` 以内（実測最大差 `1.110e-16`）で、4特徴すべての `argmax` と `tie=false` が一致しています。これは前処理検査用PNGに対するオラクル動作確認であり、実写真データセットでの識別正答率ではありません。同一画像・同一信号で尋ねる特徴だけを切り替えたときに正解象限が変わる質問対を検査する補助関数として、`build_four_way_decoupled_stimulus()`（4特徴を分離した6組の逆正解対を持ち、単一特徴・定数象限の基準率は `0.25`／`0.0`、正解オラクルは `1.0`／`1.0`）および `evaluate_same_image_feature_contrasts(oracles, predictions=None)` が追加されました。
 
 ## 実行環境を用意する
 
@@ -74,7 +74,7 @@ python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --image i
 python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --cpu-image input.png
 ```
 
-`--out` は親ディレクトリが存在していることを要求するため、Windows 環境を含め事前に `runs` ディレクトリを作成してください（PowerShell では `New-Item -ItemType Directory -Force runs`）。保存済みの実測記録は[2B CUDA記録](../../records/vision_preflight_2b_cuda.json)と[4B CUDA記録](../../records/vision_preflight_4b_cuda.json)にあります。最初のコマンドではCUDAで実行します。画像は `ImageOps.exif_transpose` 後にRGB `448×448` へ変換され、モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後に `single_image_peak_reserved_bytes` が85%上限を超えた場合は `V5-01` 検証前に停止します。`V5-01` 検証後にも最大予約VRAMが85%上限を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。結果は常に標準出力へJSON（`ensure_ascii=False, allow_nan=False`）として出力されます。`--out` を指定した場合は、`image_smoke` および `gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）、およびハードリンク非対応保存先（`OSError`）が拒否されます。ハードリンク非対応の保存先では部分ファイルを残さず事前停止し、保存時には標準出力の後に一時ファイルから `os.link` だけでLF改行のJSONが原子的に公開されます。
+`--out` は親ディレクトリが存在していることを要求するため、Windows 環境を含め事前に `runs` ディレクトリを作成してください（PowerShell では `New-Item -ItemType Directory -Force runs`）。保存済みの実測記録は[2B CUDA記録](../../records/vision_preflight_2b_cuda.json)と[4B CUDA記録](../../records/vision_preflight_4b_cuda.json)にあります。最初のコマンドではCUDAで実行します。`_load_resized_rgb` は高ビット深度・浮動小数・アルファ付き・透過付きモードを拒否し、`ImageOps.exif_transpose` 前にEXIF `ColorSpace` と `icc_profile` を取得します。埋め込みICCプロファイルはリサイズ前に `ImageCms.profileToProfile` でsRGBへ変換され（壊れたICCは `ValueError`）、ICCなしでsRGB以外を示すEXIF `ColorSpace` を持つ画像は拒否され、タグなし画像はsRGBとして扱われます。リサイズ後に `icc_profile` は除去され、同じ変換済みRGB `448×448` 画像が正解オラクルとモデル前処理の双方に渡されます。モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後に `single_image_peak_reserved_bytes` が85%上限を超えた場合は `V5-01` 検証前に停止します。`V5-01` 検証後にも最大予約VRAMが85%上限を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。結果は常に標準出力へJSON（`ensure_ascii=False, allow_nan=False`）として出力されます。`--out` を指定した場合は、`image_smoke` および `gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）、およびハードリンク非対応保存先（`OSError`）が拒否されます。ハードリンク非対応の保存先では部分ファイルを残さず事前停止し、保存時には標準出力の後に一時ファイルから `os.link` だけでLF改行のJSONが原子的に公開されます。
 
 ### 検査用画像を再現する
 
