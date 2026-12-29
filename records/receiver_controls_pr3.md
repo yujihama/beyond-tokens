@@ -40,7 +40,7 @@
 | 1.5B | `989aa7980e4cf806f80c7fef2b1adb7bc71aa306` | `4f8652adc59a` | `cd8e9439f057` | `[15, 16]` / `[32, 33]` | `151643` |
 | 4B | `cdbee75f17c01a7cc42f958dc650907174af0554` | `79a02fa4b04b` | `64f85b198065` | `[15, 16]` / `[32, 33]` | `151643` |
 
-両実行とも `batch_size=1`、非有限値0件、同点0件で完了しました。各出力はLF改行で保存され、CPU上の `--verify` で整合性が確認されました。`.gitignore` が `results/` を除外しているため、4つの保存ファイルは `git add -f` で追跡されています。
+両実行とも `batch_size=1`、非有限値0件、主採点の2ボタン `logits` および2配置統合判定で同点0件で完了しました。各出力はLF改行で保存され、CPU上の `--verify`（固定期待値の `template_sha256` および `model_artifact_sha256` を含む）で整合性が確認されました。`.gitignore` が `results/` を除外しているため、4つの保存ファイルは `git add -f` で追跡されています。
 
 | 実行 | シード（⑤ / ⑥） | 条件数 / モデルあたり入力数 / 総行数 | 1.5B 最大予約VRAM（対容量比） / 所要時間 | 4B 最大予約VRAM（対容量比） / 所要時間 | `summary_rows.jsonl` の SHA-256 |
 |---|---|---|---:|---:|---|
@@ -128,7 +128,7 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 | なし | `00` 部品番号のみ | `01` 出発区画、部品番号 |
 | あり | `10` 対応表、部品番号 | `11` 対応表、出発区画、部品番号 |
 
-各組の採点と統合結果を次に示します。
+各組の採点と統合結果を次に示します。`other` 条件の正答率は元の正しい部品番号を基準に採点されています。
 
 | 条件 | モデル | 元配置正答率 | 入替正答率 | 意味一致率 | 統合正答率 | `delta_vs_mean` [95%CI] |
 |---|---|---:|---:|---:|---:|---|
@@ -152,6 +152,19 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 | `h6_10_other` | 4B | 0.5000 | 0.4961 | 0.9805 | 0.4961 | -0.0020 [-0.0098, 0.0059] |
 | `h6_11_true` | 4B | 0.5039 | 0.5000 | 0.9961 | 0.5000 | -0.0020 [-0.0059, 0.0000] |
 | `h6_11_other` | 4B | 0.5000 | 0.5000 | 0.9922 | 0.5000 | 0.0000 [-0.0059, 0.0059] |
+
+`other_changes_truth` が真の問で統合得点を `1 - score` に変換した、提示部品番号との一致率を次に示します。
+
+| 条件 | モデル | 提示番号一致数 / 256 | 一致率 | 所属変化126問の内訳（元番号基準 / 提示番号一致） |
+|---|---|---:|---:|---|
+| `h6_00_other` | 1.5B | 234 / 256 | 0.9141 | 7/126 / 119/126 |
+| `h6_01_other` | 1.5B | 202 / 256 | 0.7891 | — |
+| `h6_10_other` | 1.5B | 128 / 256 | 0.5000 | — |
+| `h6_11_other` | 1.5B | 128 / 256 | 0.5000 | — |
+| `h6_00_other` | 4B | 143 / 256 | 0.5586 | 59/126 / 67/126 |
+| `h6_01_other` | 4B | 175 / 256 | 0.6836 | — |
+| `h6_10_other` | 4B | 129 / 256 | 0.5039 | — |
+| `h6_11_other` | 4B | 128 / 256 | 0.5000 | — |
 
 `h6_contrasts` の統合正答率差を次に示します。
 
@@ -195,20 +208,20 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 
 集計では、全語彙で最も高い確率を得たトークンが有効な回答ボタンに含まれる割合（`top1_in_valid_buttons_rate`、`full_vocab_top1_is_valid` の平均）と、有効な2ボタンの確率質量の合計（`full_vocab_valid_mass` の平均 `mean_valid_button_prob_mass` と最小 `min_valid_button_prob_mass`）が別々に記録されています。各実行の全条件を通じた極値と不一致件数（`two_button_vs_full_vocab_disagree_count`）を次に示します。
 
-| 実行 | モデル | 最小 `mean_valid_button_prob_mass`（条件） | 最小 `min_valid_button_prob_mass`（条件） | 最小 `top1_in_valid_buttons_rate`（条件） | 最大不一致件数（条件） / 総計 |
-|---|---|---|---|---|---:|
-| `receiver_controls_v1` | 1.5B | 0.9830（`h6_none_swapped`） | 0.8733（`h5_arabic_10_original`） | 1.0000（全36条件） | 21（`h5_full_10_swapped`） / 89 |
-| `receiver_controls_v1` | 4B | 0.4493（`h6_none_original`） | 0.0019（`h6_10_other_original`） | 0.4922（`h6_none_original`） | 4（`h5_full_01_swapped`） / 10 |
-| `receiver_recheck_v1` | 1.5B | 0.9845（`h6_none_swapped`） | 0.9428（`h6_none_swapped`） | 1.0000（全12条件） | 2（`h5_explicit_swapped`） / 5 |
-| `receiver_recheck_v1` | 4B | 0.4336（`h6_none_original`） | 0.0097（`h6_none_swapped`） | 0.4648（`h6_none_original`） | 5（`h5_full_swapped`） / 6 |
+| 実行 | モデル | 最小 `mean_valid_button_prob_mass`（条件） | 最小 `min_valid_button_prob_mass`（条件） | 最小 `top1_in_valid_buttons_rate`（条件） | 最大不一致件数（条件） / 総計 | `full_vocab_btn_logits` 同点件数 |
+|---|---|---|---|---|---:|---:|
+| `receiver_controls_v1` | 1.5B | 0.9830（`h6_none_swapped`） | 0.8733（`h5_arabic_10_original`） | 1.0000（全36条件） | 21（`h5_full_10_swapped`） / 89 | 158 |
+| `receiver_controls_v1` | 4B | 0.4493（`h6_none_original`） | 0.0019（`h6_10_other_original`） | 0.4922（`h6_none_original`） | 4（`h5_full_01_swapped`） / 10 | 29 |
+| `receiver_recheck_v1` | 1.5B | 0.9845（`h6_none_swapped`） | 0.9428（`h6_none_swapped`） | 1.0000（全12条件） | 2（`h5_explicit_swapped`） / 5 | 5 |
+| `receiver_recheck_v1` | 4B | 0.4336（`h6_none_original`） | 0.0097（`h6_none_swapped`） | 0.4648（`h6_none_original`） | 5（`h5_full_swapped`） / 6 | 10 |
 
-4Bでは、⑤の全条件で `top1_in_valid_buttons_rate=1.0000` でしたが、⑥の `h6_none`（`0.4648〜0.5234`）および `h6_10`（`0.7227〜0.7539`）で有効ボタン外のトークンが最上位に選ばれる入力が多く発生しました。
+4Bでは、⑤の全条件で `top1_in_valid_buttons_rate=1.0000` でしたが、⑥の `h6_none`（`0.4648〜0.5234`）および `h6_10`（`0.7227〜0.7539`）で有効ボタン外のトークンが最上位に選ばれる入力が多く発生しました。全語彙ボタン同点件数は `receiver_controls_v1` で計187件、`receiver_recheck_v1` で計15件であり、予測不一致（計99件・計11件）はすべてこの同点時に発生しました（非同点時の不一致は0件）。
 
 ## 独立開発群での再確認（receiver_recheck_v1）を示す
 
 実験担当者は[recheck.py](../experiments/model_screening/recheck.py)で、`cases.py` および `controls.py` と異なる開発用シード（⑤: `410505`、⑥: `410606`、`eval_pairs=0`、`split_sizes={"dev": 128}`）を用いました。⑤（表示順 `01`）と⑥の `none`、`full`、`explicit` に `original` と `swapped` を組み合わせた計12条件が構成され、両モデルとも1問につき推論2回の統合採点（3,072入力/モデル、総計6,144行）が適用されました。`original` と `swapped` の入力長不一致は両モデルとも0件でした。
 
-入力文の重複を照合すると、`h5_full` および⑥の3条件（`h6_none`、`h6_full`、`h6_explicit`）はPR #2および `receiver_controls_v1` と0/256問（256種類）で重複がありませんでした。一方、`h5_none` は6種類中6種類が既出（PR #2・対照実験とも256/256問一致）、`h5_explicit_original` は98種類中、PR #2の `explicit` 条件と90種類（244/256問）、`receiver_controls_v1` の `h5_explicit_01_original` 条件と94種類（250/256問）が一致しました。入替配置（PR #2の `h5_explicit_swapped` および対照実験の `h5_explicit_01_swapped`）を含めると、両方とも98/98種類（256/256問）が既出です。
+入力文の重複と地図構造の重複を分けて照合しました。入力文の完全一致では、`h5_full` および⑥の3条件（`h6_none`、`h6_full`、`h6_explicit`）はPR #2および `receiver_controls_v1` と0/256問（256種類）で重複がありませんでした。一方、`h5_none` は6種類中6種類が既出（PR #2・対照実験とも256/256問一致）、`h5_explicit_original` は98種類中、PR #2の `explicit` 条件と90種類（244/256問）、`receiver_controls_v1` の `h5_explicit_01_original` 条件と94種類（250/256問）が一致しました。入替配置（PR #2の `h5_explicit_swapped` および対照実験の `h5_explicit_01_swapped`）を含めると、両方とも98/98種類（256/256問）が既出です。また、地図構造で比較すると、`h5_full` は `d5.unlabeled_incidence_signature` でPR #2と2/256問が一致し（うち `PC8DECAC6` とPR #2の `PB44151B9` は区画名置換で対象区画も対応）、対照実験とは0/256問が一致しました。`d5.coarse_labeled_signature` 一致の12親事例を除いた4Bの `full` 正答率は `144/232`（`0.6207`、`62.07%`）であり、`candidate_for_retest=null` は変わりません。
 
 | 課題 | モデル | `none` | `full` | `explicit` | `full_minus_none` [95%CI] | `explicit_minus_none` [95%CI] | `full_minus_baseline` [95%CI] | `passes_task_criteria` | `eligible` | `candidate_for_retest` |
 |---|---|---:|---:|---:|---|---|---|---|---|---|
@@ -217,7 +230,9 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 | ⑥ H6 | 1.5B | 0.5000 | 0.5000 | 0.5000 | 0.0000 [0.0000, 0.0000] | 0.0000 [0.0000, 0.0000] | 0.0000 [0.0000, 0.0000] | `false` | `false` | `null` |
 | ⑥ H6 | 4B | 0.5000 | 0.5000 | 0.5000 | 0.0000 [0.0000, 0.0000] | 0.0000 [0.0000, 0.0000] | 0.0000 [0.0000, 0.0000] | `false` | `false` | `null` |
 
-[PR #2の選定基準](../experiments/model_screening/cases.py)（`full >= 0.75`、`explicit >= 0.75`、`full - none >= 0.10` かつ `lower95 > 0`、`explicit - none >= 0.10` かつ `lower95 > 0`、モデル変更時はさらに `full_minus_baseline` の `lower95 > 0`）を適用した結果、両モデル・両課題で `passes_task_criteria=false`、`eligible=false` となり、`candidate_for_retest` は⑤・⑥とも `null` でした。⑤の4Bは `explicit` と両差分基準を満たしましたが、`full` の正答率 `0.6172` が `0.75` に達しませんでした。⑥では両モデルとも全条件が `0.5000` にとどまりました。
+[PR #2の選定基準](../experiments/model_screening/cases.py)（`full >= 0.75`、`explicit >= 0.75`、`full - none >= 0.10` かつ `lower95 > 0`、`explicit - none >= 0.10` かつ `lower95 > 0`、モデル変更時はさらに `full_minus_baseline` の `lower95 > 0`）を適用した結果、両モデル・両課題で `passes_task_criteria=false`、`eligible=false` となり、`candidate_for_retest` は⑤・⑥とも `null` でした。⑤の4Bは `explicit` と両差分基準を満たしましたが、`full` の正答率 `0.6172` が `0.75` に達しませんでした。⑥では両モデルとも `none`・`full`・`explicit` の3条件すべてで2配置統合後の回答が256/256問「はい」であり、正答率 `0.5000` の内訳は「はい」正解 `128/128`、「いいえ」正解 `0/128` でした。
+
+選定基準そのものの検査例として、⑤で対象区画を無視する規則（`none`: 常に「いいえ」、`full`・`explicit`: 3区画のどこかに共通橋がちょうど1本の区画があれば「いいえ」、なければ「はい」）を再確認群へ適用した結果を[audit_area_blind_shortcut_and_pairs](../experiments/model_screening/recheck.py)で算出しました。この規則は `full` と `explicit` の各 `202/256`（`78.91%`）に正答し、`explicit` では入力トークン長（1.5B: `149`、4B: `128`）が「一本」の有無と全件一致しました。1.5Bの実測値を基準に4Bをこの規則へ置き換えると、3差分とも `+0.2891`（`+28.91`ポイント、95%CI `[0.2539, 0.3242]` / `+25.39〜+32.42`ポイント）で `eligible=true` となります。ただし、これは判定基準を検査する例であり、実モデルが同じ規則を使ったとは判断できません。重複を除いた同一本文・異区画・逆正解の18組（同一本文は複数組で再利用される参考値）で両問とも正答した組数は、4Bが `16/18`、1.5Bが `11/18`、対象区画無視規則が `0/18` でした。`compare_recheck` の `area_contrast_scores` 引数（既定閾値 `min_area_contrast=0.5`）を有効にすると、同規則は `0/18` により `eligible=false`・`candidate_for_retest=null` で拒否されます。
 
 [ロードマップ](../protocol/roadmap.json)では、`G0` が通過した後に `G1` が開始される順序が定義されています。今回の結果はいずれも `gate_verdict_allowed=false` であり、`G0` と `G1` の公式判定および[報告書](REPORT.md)は更新されません。
 
@@ -229,7 +244,8 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 - ⑥で対応表や初回の説明を削除したときの、入力長の変化と情報内容の変化の分離
 - ⑤で算用数字と漢数字を比較したときの、表記の違いと入力トークン数増加（+1〜3トークン）の分離
 - 4Bの `float32` での挙動（実測はBF16のみ）および `Qwen3-8B` での挙動（未測定）
-- ⑤の `explicit` と `none` は入力文の種類が限られ、別シードでも未見文面での独立な再現性の証拠にならない範囲（ただし、`candidate_for_retest=null` は重複のない `full < 0.75` によって独立に決定）
+- ⑤の `explicit` と `none` は入力文の種類が限られ、別シードでも未見文面での独立な再現性の証拠にならない範囲（ただし、`candidate_for_retest=null` は入力文重複のない `full < 0.75` によって独立に決定。なお地図構造では `d5.unlabeled_incidence_signature` がPR #2と2/256問一致し、`d5.coarse_labeled_signature` 一致12親事例を除いても `144/232`（`62.07%`）で不変）
+- ⑤の対象区画無視規則は選定基準の検査例であり、実モデルが同じ規則を使ったかは判断できない範囲
 - `receiver_recheck_v1` に含まれていない表示順 `10` および算用数字条件の独立開発群での再現性
 - 内部状態の送受信（G0・G1・H5・H6・L5・L6）の効果と参加者試験の結果
 
@@ -240,7 +256,7 @@ PR #2の入力文との重複を確認すると、⑤の `full`（`01_original`�
 
 未実施の計画を段階と開始条件で次に示します。
 
-1. 段階1（開始条件: 本PRのマージ後）: 実験担当者は⑤の `full` で経路ごとの橋の特定・照合・本数計数を個別に採点し、⑥で長さを揃えた対照文と表の書式変更を用いて対応表の影響を分解します。選定に使う場合は、表示順 `10` や算用数字条件も独立開発群で再検査します。
+1. 段階1（開始条件: 本PRのマージ後）: 実験担当者は⑤の `full` で経路ごとの橋の特定・照合・本数計数を個別に採点し、⑥で長さを揃えた対照文と表の書式変更を用いて対応表の影響を分解します。選定に使う場合は、表示順 `10` や算用数字条件も独立開発群で再検査し、次回の⑤候補選定では同一地図で対象区画だけを変えて正解が逆になる2問を両方解けるかを確認条件に加えます。
 2. 段階2（開始条件: 事前登録した同一推論回数の開発群再確認で、少なくとも1課題の `candidate_for_retest` が非 `null` になること）: 実験担当者はモデルとチャットテンプレートを固定し、まず `G0` の置換検査を実行し、`G0` の通過後に `G1` の通信検査を開始します。
 3. 段階3（開始条件: `G0` および `G1` の通過）: 実験担当者は自然文の送信上限と実トークン数を分けて記録し、同じ内容を異なる長さで渡す条件と同じ長さで記載項目を変える条件で、事実の復元率と受信正答率を分けて測定します。内部状態の送信も同じ質問と受信方法で、通信なし、別事例の信号、自然文と比較します。特定条件で自然文の成績が低くても、自然言語で表現できないとは結論づけません。
 
@@ -265,4 +281,4 @@ python -m experiments.model_screening.controls --baseline /path/to/Qwen2.5-1.5B-
 python -m experiments.model_screening.recheck --baseline /path/to/Qwen2.5-1.5B-Instruct --qwen4b /path/to/Qwen3-4B-Instruct-2507 --out results/model_screening/receiver_recheck_v1/summary.json
 ```
 
-保存済みファイルの追跡対象は[対照実験の要約](../results/model_screening/receiver_controls_v1/summary.json)、[対照実験の明細](../results/model_screening/receiver_controls_v1/summary_rows.jsonl)、[再確認の要約](../results/model_screening/receiver_recheck_v1/summary.json)、および[再確認の明細](../results/model_screening/receiver_recheck_v1/summary_rows.jsonl)の4ファイルです。Round 1 および Round 2 外部レビューへの対応記録は[PR #3 外部レビュー対応記録](reviews/pr3_triage.md)にまとめられています。
+保存済みファイルの追跡対象は[対照実験の要約](../results/model_screening/receiver_controls_v1/summary.json)、[対照実験の明細](../results/model_screening/receiver_controls_v1/summary_rows.jsonl)、[再確認の要約](../results/model_screening/receiver_recheck_v1/summary.json)、および[再確認の明細](../results/model_screening/receiver_recheck_v1/summary_rows.jsonl)の4ファイルです。Round 1・Round 2 外部レビューおよびオーナーレビューへの対応記録は[PR #3 外部レビュー対応記録](reviews/pr3_triage.md)にまとめられています。
