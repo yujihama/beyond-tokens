@@ -22,3 +22,20 @@
 | `R1-F2` | `R1-A3` と同じ `--verify` 検証範囲の不足 | 採択・完了 | `R1-A3` と同一修正および改変負例テストで完了。保存済み2ファイルとも `--verify` 通過。 |
 | `R1-F3` | `receiver_recheck_v1` の `h5_none`・`h5_explicit` 重複の明記と解釈限定 | 採択・完了 | 実データ照合で `h5_none`（6種類、PR #2・対照実験とも `256/256` 問・`6/6` 種類一致）、`h5_explicit`（98種類、PR #2と `244/256` 問・`90/98` 種類、対照実験と `250/256` 問・`94/98` 種類一致）、`h5_full`・`h6_none`・`h6_full`・`h6_explicit`（各 `0/256` 問）を確認。[receiver_controls_pr3.md](../receiver_controls_pr3.md) と [README.md](../../experiments/model_screening/README.md) に、未見文面での独立再現性の証拠にならない旨と `full < 0.75` が独立に `candidate_for_retest=null` を決定した旨を追記。 |
 | `R1-F4` | `R1-A2` と同じ公開処理・ハードリンク検査・割り込み耐性 | 採択・完了 | `R1-A2` と同一修正および単体テスト (a)〜(d) で完了。 |
+
+## Round 2 差分レビュの採否記録
+
+2026-12-29 に受領した Round 2 差分レビュー2件（差分: `9fd8534..4d5cf63`、全5項目）への対応を記録します。両スレッドとも `P0=0`、保存済み開発用ログ34,304行の数値一致、GPU測定の無効化なしと判定されました。コードとテストの修正はコミット `c353c8b`（`c353c8b3dafd1f302f47084b435fd2301e27a4f0`）に反映されました。外部レビューは2ラウンドで収束し、Round 3 は実施しません。
+
+- [Review PR3 R2 (GPT-6.3-Astra): Delta Verification](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:fda5a1b570304cc9b250d0e9936425c2e9975b1ba8fc170eca6ed2f047acb759)
+- [Review PR3 R2 (Claude Fable 5.2): Delta Verification](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:442a90dc6652ea6fb6650684671ad39ded5461498285e693ab995aab644d6e4f)
+
+重要度の原文表記および Fable 5.2 スレッド内の原文表記番号（`R2-A1`・`R2-A2`）は各スレッドを参照してください。
+
+| ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+|---|---|---|---|
+| `R2-A1` | `paired.py` における15条件 `ARM_SHA256` 固定と照合 | 採択・完了 | `paired.py` に15条件の `ARM_SHA256` を固定し（`diagnostics_v2.json["arm_sha256"]` と一致確認）、`replay()` 内で `hashes != ARM_SHA256` を `ValueError` で拒否。`tests/test_paired.py` に改変負例テストを追加し通過。 |
+| `R2-A2` | `_link_diagnostic(tmp_rows, rows_path)` の `try:` 内移動 | 採択・完了 | `diagnostics.py` `_publish_diagnostics` で `rows_path` リンク作成を `try:` ブロックの内側へ移し、リンク直後の `KeyboardInterrupt` でも `rows_path` が削除されるよう修正。`tests/test_model_screening.py` に割り込みロールバックテスト `(b2)` を追加し通過。 |
+| `R2-A3` | `full_vocab_top1_is_valid=True` 時の `top1_id` と `full_vocab_btn_logits` 整合検査 | 採択・完了 | `controls.py` `_validate_extra_row_fields` で `flogits[top_idx] != max(flogits)` および同点時の最小ID規約違反を `ValueError` で拒否。`tests/test_receiver_controls.py` と `tests/test_recheck.py` に負例テストを追加し通過（`tests` 62/62、`pilot` 16/16、`experiments` 68/68、両 `--verify` 通過）。 |
+| `R2-F1`（原文 `R2-A1`） | `receiver_recheck_v1` の `h5_explicit_original` 重複比較対象と入替配置合算の明示 | 採択・完了 | 比較対象条件名を明記し、PR #2の `explicit` と `244/256` 問（`90/98` 種類）、対照実験の `h5_explicit_01_original` と `250/256` 問（`94/98` 種類）、各入替配置（`h5_explicit_swapped` / `h5_explicit_01_swapped`）を含めると両方とも `256/256` 問（`98/98` 種類）が既出である事実を [receiver_controls_pr3.md](../receiver_controls_pr3.md) と [README.md](../../experiments/model_screening/README.md) に追記。 |
+| `R2-F2`（原文 `R2-A2`） | `R2-A1` と同じ `paired.py` の診断アームダイジェスト固定 | 採択・完了 | `R2-A1` と同一修正および改変負例テストで完了。 |
