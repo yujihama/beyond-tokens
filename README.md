@@ -7,9 +7,9 @@
 | PR #4・⑤ 一方向（V5） | 16 GBのGPUで試すモデルを選び、質問を知らないAから届いた情報を比較します。自然文を長くした場合と、同じ長さで記載項目を変えた場合を分けます。 |
 | PR #5・⑥ 双方向（V6） | AがBの返信を受けて画像を見直す効果を測ります。別の場面でも再現した特徴を調べ、条件を満たせば概念カードを作り、入力トークンとして試します。 |
 
-第一候補はQwen3-VL-2B-Instruct、比較候補は4Bです。両モデルの全配布ファイル（2B: 10/10、4B: 12/12）をSHA-256照合し、RTX 5060 Ti（CUDA BF16）で画像1枚の読み出し、`14×14 -> 4×4` 空間プーリングの位置対応、および16スロットのテキスト専用受信側Bへの注入（`V5-01`）を85% VRAM上限内で検証しました。画像を使う通信の正答率、実写真での識別正答率、および人間の印象評価は未測定／未評価です。
+第一候補はQwen3-VL-2B-Instruct、比較候補は4Bです。両モデルの全配布ファイル（2B: 10/10、4B: 12/12）をSHA-256照合し、RTX 5060 Ti（CUDA BF16）で事前検証（`V5-01`）に加えて、CC0自然写真 `384` 親による `V5-02`〜`V5-05` の一方向比較を4Bで実施しました（`gate_verdict_allowed=false`）。開始検査 `V5-03` で `direct_image >= 0.75` が未達（`2B`: `0.329688`、`4B`: `0.332031`）のため、主比較の正式判定は事前登録に従い**保留**とします。評価群 `v5_eval`（`96` 親）では `post_image_tail_4x4_linear` が `none_text`・別親交換・`structured_ja_2048` のいずれも補正後 `98.33%` 信頼区間で上回りませんでした。人手5名以上による印象評価は未評価、双方向通信（V6）は未実施です。
 
-[2B CPU検査結果](records/vision_preflight_2b_cpu.json)、[2B CUDA検査結果](records/vision_preflight_2b_cuda.json)、[4B CUDA検査結果](records/vision_preflight_4b_cuda.json)、および[モデルの検査手順](experiments/vision/README.md)を公開しています。実験の条件とモデルの選定基準は[実証計画の16節・28節](docs/plan.md)を参照してください。
+[2B CPU検査結果](records/vision_preflight_2b_cpu.json)、[2B CUDA検査結果](records/vision_preflight_2b_cuda.json)、[4B CUDA検査結果](records/vision_preflight_4b_cuda.json)、[V5 事前登録票](records/preregistration_V5.md)、[V5 実測報告](records/visual_v5_pr4.md)、[V5 集計JSON](results/vision/v5_study/v5_summary.json)、および[モデルの検査・実行手順](experiments/vision/README.md)を公開しています。実験の条件とモデルの選定基準は[実証計画の16節・28節](docs/plan.md)を参照してください。
 
 ## 地図と部品で通信と採点を検査する
 
@@ -29,10 +29,10 @@
 ## 計画を確認する
 
 - [実証計画書をMarkdownで読む](docs/plan.md)
-- [図表を含むPDFを開く](docs/Signal_Research_Plan.pdf)（CUDA測定前の版であり、4Bは画像の前処理まで検査済み、実モデルの正答率と最大予約VRAMは未測定と記載されています。測定後の V5-01 結果と16節・28節の更新は[実証計画書](docs/plan.md)と[検査手順](experiments/vision/README.md)を参照してください。）
+- [図表を含むPDFを開く](docs/Signal_Research_Plan.pdf)（CUDA測定前の版であり、4Bは画像の前処理まで検査済み、実モデルの正答率と最大予約VRAMは未測定と記載されています。測定後の `V5-01`〜`V5-05` 結果と16節・28節の更新は[実証計画書](docs/plan.md)、[V5 実測報告](records/visual_v5_pr4.md)、および[検査手順](experiments/vision/README.md)を参照してください。）
 - [進捗表のHTMLを取得する](Signal_Tracker.html)
 
-進捗表はファイルをダウンロードし、ブラウザーで開いてください。実験担当者が作業の完了と判定を別々に記録します。ブラウザーの設定によっては記録が保持されないため、端末間の移行やバックアップにはJSONを使ってください。画像試験の10作業と記録は独立した `localStorage` キー（`local.signal-visual`）に保存され、従来の `v3` 進捗表との切り替え時にも `V5`・`V6` の記録が保持されます。JSONには両方が保存されます。CSVと従来の達成件数は、地図と部品などの80作業と11判定が対象です。旧版のJSONを読み込むと、旧版の記録は参照用に保存され、現行版の判定とは別に表示されます。
+進捗表はファイルをダウンロードし、ブラウザーで開いてください。実験担当者が作業の完了と判定を別々に記録します。ブラウザーの設定によっては記録が保持されないため、端末間の移行やバックアップにはJSONを使ってください。画像試験の10作業と記録は独立した `localStorage` キー（`local.signal-visual`）に保存され、片側の編集・取込では他方のキーを上書きせず、両キーに異なる `visual` 記録がある場合は競合として双方を保持します（従来の `v3` 進捗表との切り替え時にも `V5`・`V6` の記録が保持されます）。JSONには両方が保存されます。CSVと従来の達成件数は、地図と部品などの80作業と11判定が対象です。旧版のJSONを読み込むと、旧版の記録は参照用に保存され、現行版の判定とは別に表示されます。
 
 ## 従来の検査を実行する
 

@@ -1,0 +1,100 @@
+{
+  "protocol": "v5_extract_v1",
+  "gen_format_version": "tiered_batched_v2",
+  "gate_verdict_allowed": false,
+  "model_key": "4b",
+  "gen_batch_size": 8,
+  "tiered_schedule": [
+    [
+      8,
+      512,
+      1
+    ],
+    [
+      8,
+      2048,
+      2
+    ],
+    [
+      1,
+      8192,
+      3
+    ]
+  ],
+  "structured_ja_v5_eval_schedule": [
+    [
+      8,
+      2048,
+      2
+    ],
+    [
+      1,
+      8192,
+      3
+    ]
+  ],
+  "repo": "Qwen/Qwen3-VL-4B-Instruct",
+  "revision": "ebb281ec70b05090aa6165b016eac8ec08e71b17",
+  "layer_indices": [
+    9,
+    18,
+    27,
+    36
+  ],
+  "manifest_sha256": "7fd2a6062065fbaa153da6f3f6ec40d6442f80ad89775520940d172ce64679d1",
+  "splits": [
+    "v5_eval"
+  ],
+  "count": 128,
+  "elapsed_seconds_this_run": 4484.55,
+  "stop_counts": {
+    "v5_eval": {
+      "free_ja": {
+        "eos": 128
+      },
+      "structured_ja": {
+        "eos": 127,
+        "max_new_tokens": 1
+      },
+      "free_ja_regen_32": {
+        "eos": 29,
+        "max_new_tokens": 99
+      },
+      "free_ja_regen_256": {
+        "eos": 127,
+        "max_new_tokens": 1
+      }
+    }
+  },
+  "tiered_pass_counts": {
+    "v5_eval": {
+      "free_ja": {
+        "1": 126,
+        "2": 2
+      },
+      "structured_ja": {
+        "2": 125,
+        "3": 3
+      },
+      "free_ja_regen_32": {
+        "1": 128
+      },
+      "free_ja_regen_256": {
+        "1": 128
+      }
+    }
+  },
+  "unprompted_prefix_identity_16": {
+    "32": {
+      "matches": 0,
+      "total": 0
+    },
+    "256": {
+      "matches": 0,
+      "total": 0
+    }
+  },
+  "peak_extract_reserved_bytes": 9122611200,
+  "peak_generate_reserved_bytes": 12989759488,
+  "limit_bytes": 14537434726
+}

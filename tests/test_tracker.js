@@ -288,5 +288,168 @@ const importJSON = async obj=>{
   assert.equal(run('hasUnmigratedVisual'), false);
   assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '未移行メモ');
   assert(!('visual' in JSON.parse(storage.get(planKey))));
+  // Regression 5 (5082174562 & 5082174571): multi-tab target-selective persist and conflict preservation.
+  let setItemHook = (k,v)=>storage.set(k,v);
+  function createTab() {
+    const tabNodes = new Map();
+    for (const match of html.matchAll(/<[^>]*?\sid="([^"]+)"[^>]*>/g)) {
+      const [, id] = match;
+      const attrs = {};
+      const handlers = {};
+      const classes = new Set();
+      tabNodes.set(id, {
+        id, value:'', checked:false, textContent:id, hidden:false, attrs, handlers,
+        dataset: {record: match[0].match(/data-record="([^"]+)"/)?.[1],
+                  field: match[0].match(/data-field="([^"]+)"/)?.[1]},
+        classList: {toggle:(name,enabled)=>enabled?classes.add(name):classes.delete(name)},
+        addEventListener:(type,fn)=>handlers[type]=fn,
+        setAttribute:(name,value)=>attrs[name]=value
+      });
+    }
+    const el = id => {
+      assert(tabNodes.has(id), 'Missing element: '+id);
+      return tabNodes.get(id);
+    };
+    const ctx = vm.createContext({
+      document: {getElementById:el, querySelectorAll:()=>[], documentElement:{classList:{add(){}}}},
+      localStorage: {getItem:k=>storage.get(k)??null, setItem:(k,v)=>setItemHook(k,v)},
+      confirm:()=>true
+    });
+    const exec = js=>vm.runInContext(js, ctx);
+    exec(code);
+    return {
+      run: exec,
+      element: el,
+      state: ()=>JSON.parse(exec('JSON.stringify(state)')),
+      set: (id, value)=>{
+        const node = el(id);
+        if (node.dataset.field==='done') node.checked = value;
+        else node.value = value;
+        el(id.startsWith('V')?'visual':'stages').handlers.input({target:node});
+      },
+      importJSON: async obj=>{
+        const text = JSON.stringify(obj);
+        const file = {size:Buffer.byteLength(text),text:async()=>text};
+        await el('file').onchange({target:{files:[file],value:'data.json'}});
+      }
+    };
+  }
+  // (A) 2-tab forward, reverse, PR #3 key-only writer, and stale import without visual / legacy archive.
+  storage.clear();
+  let tabA = createTab();
+  let tabB = createTab();
+  tabA.set('T01-note', '結果A');
+  tabB.set('V5-note', '結果B');
+  let tabC = createTab();
+  assert.equal(tabC.state().tasks[0].note, '結果A');
+  assert.equal(tabC.state().visual.studies[0].note, '結果B');
+  tabB.set('V5-note', '結果B2');
+  tabA.set('T01-note', '結果A2');
+  tabC = createTab();
+  assert.equal(tabC.state().tasks[0].note, '結果A2');
+  assert.equal(tabC.state().visual.studies[0].note, '結果B2');
+  // PR #3 key-only writer + PR #4 V5 editor
+  const pr3Only = {
+    version: copy.version,
+    archive: null,
+    tasks: copy.tasks.map((t,i)=>i===1?{...t,done:true}:t),
+    gates: copy.gates
+  };
+  storage.set(planKey, JSON.stringify(pr3Only));
+  tabB.set('V5-note', '結果B3');
+  tabC = createTab();
+  assert.equal(tabC.state().tasks[1].done, true);
+  assert.equal(tabC.state().visual.studies[0].note, '結果B3');
+  // Stale Tab B imports PR #3 v3 JSON without visual + legacy archive while Tab A edited V5
+  const staleTabB = createTab();
+  tabA.set('V5-note', '結果A-tab');
+  await staleTabB.importJSON(prior);
+  assert.equal(staleTabB.state().visual.studies[0].note, '結果A-tab');
+  await staleTabB.importJSON(legacy);
+  tabC = createTab();
+  assert.equal(tabC.state().visual.studies[0].note, '結果A-tab');
+  assert.equal(tabC.state().archive.version, legacy.version);
+  // (B) Conflicting visualKey vs key.visual preserved across plan and visual edits until full JSON import.
+  const oldVis = {
+    ...copy.visual,
+    studies: [{id:'V5',note:'旧メモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  const newVis = {
+    ...copy.visual,
+    studies: [{id:'V5',note:'新メモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  storage.clear();
+  storage.set(visKey, JSON.stringify(oldVis));
+  storage.set(planKey, JSON.stringify({...prior, visual: newVis}));
+  const conflictTab = createTab();
+  assert.notEqual(conflictTab.run('conflictVisual'), undefined);
+  assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '旧メモ');
+  assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '新メモ');
+  conflictTab.set('T01-note', '編集後も保持');
+  assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '新メモ');
+  assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '旧メモ');
+  conflictTab.set('V6-note', 'V6メモ');
+  assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '新メモ');
+  assert.equal(JSON.parse(storage.get(visKey)).studies[1].note, 'V6メモ');
+  await conflictTab.importJSON(copy);
+  assert.equal(conflictTab.run('conflictVisual'), undefined);
+  assert(!('visual' in JSON.parse(storage.get(planKey))));
+  assert.deepEqual(JSON.parse(storage.get(visKey)), copy.visual);
+  // Regression 6 (#115 / #116): hasUnmigratedVisual + concurrent visualKey write + persist("plan")
+  storage.clear();
+  const pendingVis = {
+    ...copy.visual,
+    studies: [{id:'V5',note:'未移行側メモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  const concurrentVis = {
+    ...copy.visual,
+    studies: [{id:'V5',note:'別タブメモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  storage.set(planKey, JSON.stringify({...prior, visual: pendingVis}));
+  setItemHook = (k, v) => {
+    if (k===visKey) throw new Error('QuotaExceededError');
+    return storage.set(k, v);
+  };
+  let migTab;
+  try {
+    migTab = createTab();
+    assert.equal(migTab.run('hasUnmigratedVisual'), true);
+    assert.equal(storage.has(visKey), false);
+  } finally {
+    setItemHook = (k, v) => storage.set(k, v);
+  }
+  storage.set(visKey, JSON.stringify(concurrentVis));
+  migTab.set('T01-note', '同時書込後の編集');
+  assert.equal(migTab.run('hasUnmigratedVisual'), false);
+  assert.notEqual(migTab.run('conflictVisual'), undefined);
+  assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '別タブメモ');
+  assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '未移行側メモ');
+  // Regression 7 (#115 / #116): hasUnmigratedVisual && visualBlocked never writes visualKey or strips key.visual.
+  storage.clear();
+  const badPending = {
+    ...copy.visual,
+    version: 'signal-visual-incompatible',
+    studies: [{id:'V5',note:'破損未移行メモ',evidence:''},{id:'V6',note:'',evidence:''}]
+  };
+  storage.set(planKey, JSON.stringify({...prior, visual: badPending}));
+  setItemHook = (k, v) => {
+    if (k===visKey) throw new Error('QuotaExceededError');
+    return storage.set(k, v);
+  };
+  let blockedMigTab;
+  try {
+    blockedMigTab = createTab();
+    assert.equal(blockedMigTab.run('hasUnmigratedVisual'), true);
+    assert.equal(blockedMigTab.run('visualBlocked'), true);
+    assert.equal(storage.has(visKey), false);
+  } finally {
+    setItemHook = (k, v) => storage.set(k, v);
+  }
+  blockedMigTab.set('T01-note', '計画編集');
+  blockedMigTab.set('V5-note', '画面編集');
+  assert.equal(storage.has(visKey), false);
+  assert.equal(JSON.parse(storage.get(planKey)).visual.studies[0].note, '破損未移行メモ');
+  assert.equal(blockedMigTab.run('hasUnmigratedVisual'), true);
+  assert.equal(blockedMigTab.run('visualBlocked'), true);
   console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives, v3 import and separate V5/V6 records.');
 })().catch(error=>{console.error(error);process.exitCode=1;});

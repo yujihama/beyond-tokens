@@ -1,6 +1,6 @@
 # ローカルVLMの画像処理と内部状態の読み出し・注入を検査する
 
-[実証計画](../../docs/plan.md)の16節で画像試験の条件、28節でモデルの選定方法を定めています。このコマンドではモデルのファイル、重みの容量、画像1枚に対する内部状態の取得、空間プーリング後の位置対応、およびテキストのみの受信側Bへの16スロット注入（`V5-01`）を検査します。文章生成、実写真での識別正答率、通信課題の正答率、人間の印象評価は含みません。全実行で `gate_verdict_allowed=false` が維持されます。
+[実証計画](../../docs/plan.md)の16節で画像試験の条件、28節でモデルの選定方法を定めています。`preflight.py` ではモデルのファイル、重みの容量、画像1枚に対する内部状態の取得、空間プーリング後の位置対応、およびテキストのみの受信側Bへの16スロット注入（`V5-01`）を検査します。続く `V5-02`〜`V5-05` の実写真実験は `dataset.py` および `v5_study.py` で実装・実行し、[事前登録票](../../records/preregistration_V5.md)と[実測報告](../../records/visual_v5_pr4.md)にまとめました（人間の印象評価は未評価）。全実行で `gate_verdict_allowed=false` が維持されます。
 
 ## 確認できた範囲を示す
 
@@ -12,7 +12,7 @@
 | 学習済み重みでのCPU推論 | [CPUで1入力を検査しました。](../../records/vision_preflight_2b_cpu.json) | 未測定です。 |
 | RTX 5060 Ti（CUDA）での推論・`V5-01` | [CUDAで検査しました。](../../records/vision_preflight_2b_cuda.json) | [CUDAで検査しました。](../../records/vision_preflight_4b_cuda.json) |
 | CUDA最大予約VRAM（単一画像 / `V5-01` 全体） | `4,429,185,024` B / `4,429,185,024` B（総容量比 `25.90%`、85%上限比 `30.47%`）。 | `9,133,096,960` B / `9,133,096,960` B（総容量比 `53.40%`、85%上限比 `62.82%`）。 |
-| 実写真での識別正答率・通信正答率・人間の印象評価 | 未測定／未評価です。 | 未測定／未評価です。 |
+| 実写真での識別正答率・通信正答率・人間の印象評価 | `V5-03` `dev` `direct_image=0.329688`（開始条件未達、不採用）。印象評価は未評価です。 | `V5-03` `dev` `direct_image=0.332031`（未達・判定保留）、`V5-04`/`V5-05` は[実測報告](../../records/visual_v5_pr4.md)を参照してください。印象評価は未評価です。 |
 
 RTX 5060 Ti の総容量は `17,102,864,384` B、85%上限（`limit_bytes`）は `14,537,434,726` B です。両モデルとも結合直後の視覚出力、DeepStack 3出力、デコーダー各層の画像位置で有限値（`torch.bfloat16`）が取得されました。入力画像はPR #3の計画書の先頭ページ（`image_sha256`: `cf89da112c01a94faeb4a03f64cd32609225d797c0938f9d3153f3ddf941cab2`）です。写真を見分ける能力はこの検査から判断できません。
 
@@ -74,7 +74,22 @@ python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --image i
 python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --cpu-image input.png
 ```
 
-`--out` は親ディレクトリが存在していることを要求するため、Windows 環境を含め事前に `runs` ディレクトリを作成してください（PowerShell では `New-Item -ItemType Directory -Force runs`）。保存済みの実測記録は[2B CUDA記録](../../records/vision_preflight_2b_cuda.json)と[4B CUDA記録](../../records/vision_preflight_4b_cuda.json)にあります。最初のコマンドではCUDAで実行します。`_load_resized_rgb` は高ビット深度・浮動小数・アルファ付き・透過付きモードを拒否し、`ImageOps.exif_transpose` 前に `src.tile` の生モード（16-bit RGB／グレースケールの `RGB;16B`・`I;16` など、`"16"`・`"32"`・`"F"` を含むもの）と TIFF `BitsPerSample`（`tag_v2.get(258)`）、EXIF `ColorSpace`、および `icc_profile` を取得します。埋め込みICCプロファイルはリサイズ前に `ImageCms.profileToProfile` でsRGBへ変換され（壊れたICCは `ValueError`）、ICCなしの `CMYK` 画像（`exif_transpose` 後判定）およびICCなしでsRGB以外を示すEXIF `ColorSpace` を持つ画像は拒否され、非sRGB EXIF `ColorSpace` を持たないタグなし8-bit `RGB`/`L`/`P` 画像はsRGBとして扱われます。リサイズ後に `icc_profile` は除去され、同じ変換済みRGB `448×448` 画像が正解オラクルとモデル前処理の双方に渡されます。モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後に `single_image_peak_reserved_bytes` が85%上限を超えた場合は `V5-01` 検証前に停止します。`V5-01` 検証後にも最大予約VRAMが85%上限を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。結果は常に標準出力へJSON（`ensure_ascii=False, allow_nan=False`）として出力されます。`--out` を指定した場合は、`image_smoke` および `gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）、およびハードリンク非対応保存先（`OSError`）が拒否されます。ハードリンク非対応の保存先では部分ファイルを残さず事前停止し、保存時には標準出力の後に一時ファイルから `os.link` だけでLF改行のJSONが原子的に公開されます。
+`--out` は親ディレクトリが存在していることを要求するため、Windows 環境を含め事前に `runs` ディレクトリを作成してください（PowerShell では `New-Item -ItemType Directory -Force runs`）。保存済みの実測記録は[2B CUDA記録](../../records/vision_preflight_2b_cuda.json)と[4B CUDA記録](../../records/vision_preflight_4b_cuda.json)にあります。最初のコマンドではCUDAで実行します。`_load_resized_rgb` は高ビット深度・浮動小数・アルファ付き・透過付きモードを拒否し、`ImageOps.exif_transpose` 前に `src.tile` の生モード（16-bit RGB／グレースケールの `RGB;16B`・`I;16` など、`"16"`・`"32"`・`"F"` を含むもの）と TIFF `BitsPerSample`（`tag_v2.get(258)`）、EXIF `ColorSpace`、および `icc_profile` を取得します。埋め込みICCプロファイルはキー存在と値の真偽を分けて検査され（`None`・非bytes・空 bytes の切り詰め／空 ICC は `exif_transpose` 前後で `ValueError` として拒否）、有効な埋め込み ICC はリサイズ前に `ImageCms.profileToProfile` でsRGBへ変換されます（壊れたICCも `ValueError`）。ICCなしの `CMYK` 画像（`exif_transpose` 後判定）およびICCなしでsRGB以外を示すEXIF `ColorSpace` を持つ画像は拒否され、非sRGB EXIF `ColorSpace` を持たないタグなし8-bit `RGB`/`L`/`P` 画像はsRGBとして扱われます。リサイズ後に `icc_profile` は除去され、同じ変換済みRGB `448×448` 画像が正解オラクルとモデル前処理の双方に渡されます。モデル読み込みでは `trust_remote_code=False` が明示されます。GPUの実容量を使って重みを事前検査し、画像1枚の処理後に `single_image_peak_reserved_bytes` が85%上限を超えた場合は `V5-01` 検証前に停止します。`V5-01` 検証後にも最大予約VRAMが85%上限を超えていないか検査されます。2番目はCPU用で、VRAM測定値はありません。結果は常に標準出力へJSON（`ensure_ascii=False, allow_nan=False`）として出力されます。`--out` を指定した場合は、`image_smoke` および `gpu_lock` 取得前に空パス、既存ファイル・シンボリックリンク（`FileExistsError`）、存在しない親ディレクトリ（`FileNotFoundError`）、およびハードリンク非対応保存先（`OSError`）が拒否されます。ハードリンク非対応の保存先では部分ファイルを残さず事前停止し、保存時には標準出力の後に一時ファイルから `os.link` だけでLF改行のJSONが原子的に公開されます。
+
+### `V5-02`〜`V5-05` を再現・照合する
+
+`dataset.py` が構築した[マニフェスト](v5_manifest.json)と `v5_study.py` の主要サブコマンド、および[集計JSON](../../results/vision/v5_study/v5_summary.json)のCPU検証コマンドを次に示します（処理済み画像・キャッシュはgit管理外）。
+
+```sh
+python -m experiments.vision.v5_study --stage start-check --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
+python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits train dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
+python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
+python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits v5_eval --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir <v5_eval_extract_meta_dir>
+python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split v5_eval --prereg-path records/preregistration_V5.md --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
+python -m experiments.vision.v5_study --verify results/vision/v5_study/v5_summary.json
+```
+
+`v5_eval` に対する `structured_ja` 生成は `dev` で `512` トークン以下の終了が `0/160` 件だったため2段階スケジュール `[[8, 2048, 2], [1, 8192, 3]]` を使用し、長文推論には `StaticCache` と512トークン分割 prefill、および `_cuda_clearCublasWorkspaces()` を適用します。`v5_eval` 側の抽出要約は事前登録ハッシュ保護のため [extract_summary_4b_v5_eval.json](../../results/vision/v5_study/extract_summary_4b_v5_eval.json) として別名保存しています。
 
 ### 検査用画像を再現する
 

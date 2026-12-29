@@ -64,3 +64,19 @@
 | `D-F2` | 本表の `5081708836` 重要度表記の修正 | 採択・完了 | 本ファイルの `5081708836` 行の表記を `[P3]` から `[P2]` へ修正。 |
 | `D-F4` | `best_question_blind_accuracy` の全規則上界化と `constant_quadrant_accuracy` 公開 | 採択・完了 | コミット `9b7fe56`（`preflight.py`、`tests/test_vision_preflight.py`）で `constant_quadrant_accuracy` を返却し、`best_question_blind_accuracy` を画像ごとの最頻正解象限の上界（`sum(max(Counter(...).values())) / n_questions`）へ変更。混合4画像テスト（`0.75 > 0.625`）・交絡 `1.0`・分離 `0.25` を検証し [README.md](../../experiments/vision/README.md) に追記。 |
 | `D-F5` | `README.md` の PDF 注記表現の統一 | 採択・完了 | [README.md](../../README.md) 32行の注記をPDF 3ページ表記（4Bは前処理まで検査済み、実モデル正答率と最大予約VRAMは未測定）に合わせて修正。 |
+
+## 2回目オーナーレビューおよび `V5-02`〜`V5-05` 実施対応記録
+
+2026-12-29〜2026-12-30 に受領した2回目オーナーレビュー（[`pullrequestreview-6540386831`](https://github.com/yujihama/beyond-tokens/pull/4#pullrequestreview-6540386831)、対象 HEAD: `79a9d01`）の全3インライン指摘、内部静的監査（`#115`）の `[P2]` 2件、および範囲拡張コメント（[`issuecomment-8176254212`](https://github.com/yujihama/beyond-tokens/pull/4#issuecomment-8176254212)）への対応を記録します。`records/vision_preflight_{2b_cpu,2b_cuda,4b_cuda}.json`、`docs/Signal_Research_Plan.pdf`、および凍結された PR #1〜#3 のファイルは変更されていません。コミットハッシュおよび外部レビュー（Astra / Fable）スレッドリンクは、コミット・差分レビュー完了後に確定値へ更新します。
+
+| ID | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+|---|---|---|---|
+| `5082174562` | `[P2]` 進捗表 `persist` の編集側キー限定更新 | 採択・実装済み（コミット前） | `scripts/build_tracker.py` の `persist(target = "both")` を変更し、`edit()` が `"visual"` / `"plan"` を、旧形式・`visual` なし `v3` 取込が `"plan"` のみを書き込むよう分離し、`Signal_Tracker.html` を再生成。`tests/test_tracker.js` に2タブ逆順・並行編集の回帰テストを追加し通過。 |
+| `5082174571` | `[P3]` `key.visual` と `visualKey` の競合時双方保持 | 採択・実装済み（コミット前） | `scripts/build_tracker.py` に `conflictVisual` と `sameVisual()` を追加し、不一致時は `key.visual` を削除せず双方保持して警告を表示し、`visual` 付き `v3` JSON 取込時のみ解除する挙動を実装。回帰テスト追加・`node tests/test_tracker.js` 通過。 |
+| `5082174579` | 切り詰め／空の埋め込み `icc_profile` の拒否 | 採択・実装済み（コミット前） | `experiments/vision/preflight.py` `_load_resized_rgb` で `exif_transpose` 前後に `"icc_profile" in info` の存在確認と値検証を分離し、`None`・非bytes・空 bytes を `ValueError` で拒否。回転＋切り詰め JPEG・空 `b""` ICC テストを追加し、`beyond-tokens-vision-venv` で `test_vision_preflight.py` `9/9 OK`（スキップ0）。 |
+| `#115` `[P2]` 2件 | `hasUnmigratedVisual` 下での `persist("plan")` 上書きおよび `visualBlocked` 時破損データ書込 | 採択・実装済み（コミット前） | `hasUnmigratedVisual && !visualBlocked` ガードと `existingVis = localStorage.getItem(visualKey)` 事前確認（非 null かつ不一致なら `conflictVisual` へ昇格）を追加し、回帰テスト6・7を追加。`node tests/test_tracker.js` 通過。 |
+| `issuecomment-8176254212` | `V5-02`〜`V5-05` の本PR内実施と事前登録・実測報告・V6候補設定の記録 | 採択・計測完了（コミット前） | [dataset.py](../../experiments/vision/dataset.py)・[v5_manifest.json](../../experiments/vision/v5_manifest.json)（CC0 `384` 親・`576` 枚）・[v5_study.py](../../experiments/vision/v5_study.py) を実装し、Stage A（`V5-03`）・Stage B（`dev` 凍結）・Stage C（[preregistration_V5.md](../preregistration_V5.md)）・Stage D（`v5_eval` 再学習なし評価、全 `gate_verdict_allowed=false`、判定**保留**）を完了。[visual_v5_pr4.md](../visual_v5_pr4.md) と `results/vision/v5_study/*` に記録。`test_vision_v5.py` `13/13 OK`（両仮想環境）、`v5_study --verify` `verified=true`。 |
+
+### 外部差分レビュー（予定欄）
+
+- コミット確定後に実施する外部レビュー（Astra / Fable）のリンクと採否をここに追記します（未実施）。

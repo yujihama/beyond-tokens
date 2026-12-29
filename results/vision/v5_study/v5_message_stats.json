@@ -1,0 +1,232 @@
+{
+  "protocol": "v5_message_stats_v1",
+  "gate_verdict_allowed": false,
+  "message_stats": {
+    "free_ja_32": {
+      "count": 128,
+      "mean_sent_tokens": 32.0,
+      "mean_utf8_bytes": 127.7109375,
+      "mean_wire_bits": 1021.6875,
+      "max_utf8_bytes": 162,
+      "truncated_rate": 1.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "free_ja_256": {
+      "count": 128,
+      "mean_sent_tokens": 199.046875,
+      "mean_utf8_bytes": 808.7265625,
+      "mean_wire_bits": 6469.8125,
+      "max_utf8_bytes": 1152,
+      "truncated_rate": 0.265625,
+      "mean_sender_forward_calls": 1.0
+    },
+    "free_ja_2048": {
+      "count": 128,
+      "mean_sent_tokens": 212.5,
+      "mean_utf8_bytes": 865.1953125,
+      "mean_wire_bits": 6921.5625,
+      "max_utf8_bytes": 1787,
+      "truncated_rate": 0.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "free_ja_8192": {
+      "count": 128,
+      "mean_sent_tokens": 212.5,
+      "mean_utf8_bytes": 865.1953125,
+      "mean_wire_bits": 6921.5625,
+      "max_utf8_bytes": 1787,
+      "truncated_rate": 0.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "free_ja_bytes_520": {
+      "count": 128,
+      "mean_sent_tokens": 128.4296875,
+      "mean_utf8_bytes": 517.296875,
+      "mean_wire_bits": 4138.375,
+      "max_utf8_bytes": 520,
+      "truncated_rate": 0.9765625,
+      "mean_sender_forward_calls": 1.0
+    },
+    "free_ja_bytes_2056": {
+      "count": 128,
+      "mean_sent_tokens": 211.4921875,
+      "mean_utf8_bytes": 865.1953125,
+      "mean_wire_bits": 6921.5625,
+      "max_utf8_bytes": 1787,
+      "truncated_rate": 0.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "structured_ja_32": {
+      "count": 128,
+      "mean_sent_tokens": 32.0,
+      "mean_utf8_bytes": 123.6328125,
+      "mean_wire_bits": 989.0625,
+      "max_utf8_bytes": 153,
+      "truncated_rate": 1.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "structured_ja_256": {
+      "count": 128,
+      "mean_sent_tokens": 256.0,
+      "mean_utf8_bytes": 856.75,
+      "mean_wire_bits": 6854.0,
+      "max_utf8_bytes": 936,
+      "truncated_rate": 1.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "structured_ja_2048": {
+      "count": 128,
+      "mean_sent_tokens": 1251.59375,
+      "mean_utf8_bytes": 4034.078125,
+      "mean_wire_bits": 32272.625,
+      "max_utf8_bytes": 6494,
+      "truncated_rate": 0.0078125,
+      "mean_sender_forward_calls": 1.0
+    },
+    "structured_ja_8192": {
+      "count": 128,
+      "mean_sent_tokens": 1299.59375,
+      "mean_utf8_bytes": 4178.078125,
+      "mean_wire_bits": 33424.625,
+      "max_utf8_bytes": 24594,
+      "truncated_rate": 0.0078125,
+      "mean_sender_forward_calls": 1.0
+    },
+    "structured_ja_bytes_520": {
+      "count": 128,
+      "mean_sent_tokens": 149.046875,
+      "mean_utf8_bytes": 518.9375,
+      "mean_wire_bits": 4151.5,
+      "max_utf8_bytes": 520,
+      "truncated_rate": 1.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "structured_ja_bytes_2056": {
+      "count": 128,
+      "mean_sent_tokens": 639.90625,
+      "mean_utf8_bytes": 2055.171875,
+      "mean_wire_bits": 16441.375,
+      "max_utf8_bytes": 2056,
+      "truncated_rate": 1.0,
+      "mean_sender_forward_calls": 1.0
+    },
+    "free_ja_regen_32": {
+      "count": 128,
+      "mean_sent_tokens": 30.828125,
+      "mean_utf8_bytes": 108.765625,
+      "mean_wire_bits": 870.125,
+      "max_utf8_bytes": 144,
+      "truncated_rate": 0.8046875,
+      "mean_sender_forward_calls": 2.0
+    },
+    "free_ja_regen_256": {
+      "count": 128,
+      "mean_sent_tokens": 112.4453125,
+      "mean_utf8_bytes": 435.3125,
+      "mean_wire_bits": 3482.5,
+      "max_utf8_bytes": 783,
+      "truncated_rate": 0.0078125,
+      "mean_sender_forward_calls": 2.0
+    }
+  },
+  "fact_audits": {
+    "free_ja_32": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "free_ja_256": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "free_ja_2048": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "free_ja_8192": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "free_ja_bytes_520": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "free_ja_bytes_2056": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "structured_ja_32": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "structured_ja_256": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "structured_ja_2048": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.375,
+      "mean_fact_recovery_rate": 0.02734375,
+      "claim_accuracy": 0.3958333333333333,
+      "unparseable_rate": 0.9140625
+    },
+    "structured_ja_8192": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.375,
+      "mean_fact_recovery_rate": 0.02734375,
+      "claim_accuracy": 0.3958333333333333,
+      "unparseable_rate": 0.9140625
+    },
+    "structured_ja_bytes_520": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "structured_ja_bytes_2056": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0703125,
+      "mean_fact_recovery_rate": 0.01171875,
+      "claim_accuracy": 0.6666666666666666,
+      "unparseable_rate": 0.953125
+    },
+    "free_ja_regen_32": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    },
+    "free_ja_regen_256": {
+      "reader": "automated_rule_reader_not_human",
+      "mean_extracted_claims": 0.0,
+      "mean_fact_recovery_rate": 0.0,
+      "claim_accuracy": 0.0,
+      "unparseable_rate": 1.0
+    }
+  }
+}

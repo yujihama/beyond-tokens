@@ -380,9 +380,16 @@ def _load_resized_rgb(image: Path):
                     cs = exif_ifd.get(0xA001)
             except (KeyError, ValueError, OSError):
                 cs = None
-        icc = src.info.get("icc_profile")
+        has_src_icc = "icc_profile" in src.info
+        src_icc = src.info.get("icc_profile")
+        if has_src_icc and (not isinstance(src_icc, (bytes, bytearray)) or len(src_icc) == 0):
+            raise ValueError("Truncated or empty embedded ICC profile")
         transposed = ImageOps.exif_transpose(src)
-        icc = transposed.info.get("icc_profile") or icc
+        has_tr_icc = "icc_profile" in transposed.info
+        tr_icc = transposed.info.get("icc_profile")
+        if has_tr_icc and (not isinstance(tr_icc, (bytes, bytearray)) or len(tr_icc) == 0):
+            raise ValueError("Truncated or empty embedded ICC profile")
+        icc = tr_icc if has_tr_icc else src_icc
         if (transposed.mode in ("I", "I;16", "I;16B", "I;16L", "F")
                 or "A" in transposed.mode
                 or "transparency" in transposed.info):

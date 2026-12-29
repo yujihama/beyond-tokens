@@ -481,6 +481,35 @@ class PreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "CMYK"):
             pf._load_resized_rgb(cmyk_tif)
 
+        # 5082174579: intact Adobe RGB ICC JPEG vs truncated (num_markers=2) / empty ICC profile.
+        icc_jpg = self.root.parent / "adobe_icc.jpg"
+        Image.fromarray(arr).save(icc_jpg, format="JPEG", quality=100, subsampling=0, icc_profile=icc_bytes)
+        jpg_conv = pf._load_resized_rgb(icc_jpg)
+        jpg_feats = pf.quadrant_pixel_features(np.asarray(jpg_conv, dtype=np.uint8))
+        self.assertEqual(jpg_feats["redness"]["argmax"], "top_right")
+        raw_jpg = bytearray(icc_jpg.read_bytes())
+        marker_pos = raw_jpg.index(b"ICC_PROFILE\x00") + 13
+        self.assertEqual(raw_jpg[marker_pos], 1)
+        raw_jpg[marker_pos] = 2
+        trunc_icc = self.root.parent / "adobe_icc_truncated.jpg"
+        trunc_icc.write_bytes(bytes(raw_jpg))
+        with Image.open(trunc_icc) as probe:
+            self.assertIn("icc_profile", probe.info)
+            self.assertIsNone(probe.info["icc_profile"])
+        with self.assertRaisesRegex(ValueError, "Truncated or empty embedded ICC profile"):
+            pf._load_resized_rgb(trunc_icc)
+
+        real_open = Image.open
+
+        def open_with_empty_icc(path):
+            im = real_open(path)
+            im.info["icc_profile"] = b""
+            return im
+
+        with patch.object(Image, "open", side_effect=open_with_empty_icc):
+            with self.assertRaisesRegex(ValueError, "Truncated or empty embedded ICC profile"):
+                pf._load_resized_rgb(plain)
+
     @unittest.skipUnless(HAS_QWEN and importlib.util.find_spec("torchvision"),
                          "Requires PyTorch, torchvision and Transformers 5.27.1")
     def test_cpu_and_gpu_budget_are_separate(self):
