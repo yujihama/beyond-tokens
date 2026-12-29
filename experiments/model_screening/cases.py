@@ -27,10 +27,10 @@ class Case:
     correct: int  # index into 0/1 (H5) or A/B (H6)
 
 
-def _bridge_cases():
+def _bridge_cases(seed=SEEDS["H5"]):
     config = dict(train_per_pattern=0, dev_basic_per_pattern=0, probe_train_pairs=0,
                   dev_pairs=N_PARENTS, eval_pairs=0)
-    split = d5.generate_dataset(seed=SEEDS["H5"], config=config)["splits"]["dev_pairs"]
+    split = d5.generate_dataset(seed=seed, config=config)["splits"]["dev_pairs"]
     roads = {s["world_id"]: s["roads"] for s in split["sender_A"]}
     keys = {k["world_id"]: k for k in split["answer_key"]}
     for q in split["receiver_B"]:
