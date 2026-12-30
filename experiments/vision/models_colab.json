@@ -1,0 +1,305 @@
+{
+  "gemma4_12b": {
+    "repo": "google/gemma-4-12B-it",
+    "revision": "43c9d014b231474fa7212dbb48a762566c2b255d",
+    "model_type": "gemma4_unified",
+    "architecture": "Gemma4UnifiedForConditionalGeneration",
+    "bf16_weight_bytes": 23919549408,
+    "num_weight_shards": 1,
+    "num_hidden_layers": 48,
+    "hidden_size": 3840,
+    "capture_layers_1based": [
+      12,
+      24,
+      36,
+      48
+    ],
+    "tie_word_embeddings": true,
+    "image_token_id": 258880,
+    "video_token_id": 258884,
+    "vision_start_token_id": null,
+    "vision_end_token_id": null,
+    "boi_token_id": 255999,
+    "eoi_token_id": 258882,
+    "audio_token_id": 258881,
+    "scalar_embed_scale": 61.96773353931867,
+    "final_logit_softcapping": 30.0,
+    "use_bidirectional_attention": "vision",
+    "enable_thinking_default": false,
+    "think_prefix_rendered": "<|channel>thought\n<channel|>",
+    "answer_symbols": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "answer_token_ids": [
+      236776,
+      236799,
+      236780,
+      236796
+    ],
+    "post_image_tail_text": "を把握してください。",
+    "post_image_tail_token_ids": [
+      237051,
+      87173,
+      49391,
+      236924
+    ],
+    "eos_token_ids_generation_config": [
+      1,
+      106,
+      50
+    ],
+    "grid_specs": {
+      "768": {
+        "grid_hw": [
+          16,
+          16
+        ],
+        "valid_image_tokens": 256,
+        "padding_image_tokens": 24,
+        "cuts_4x4": [
+          0,
+          4,
+          8,
+          12,
+          16
+        ],
+        "cuts_2x2": [
+          0,
+          8,
+          16
+        ],
+        "expected_corner_bins": [
+          0,
+          3,
+          12,
+          15
+        ]
+      },
+      "448": {
+        "grid_hw": [
+          16,
+          16
+        ],
+        "valid_image_tokens": 256,
+        "padding_image_tokens": 24,
+        "cuts_4x4": [
+          0,
+          4,
+          8,
+          12,
+          16
+        ],
+        "cuts_2x2": [
+          0,
+          8,
+          16
+        ],
+        "expected_corner_bins": [
+          0,
+          3,
+          12,
+          15
+        ]
+      }
+    },
+    "signal_bytes_bf16_16slots": 122880,
+    "file_sizes": {
+      "chat_template.jinja": 18683,
+      "config.json": 4423,
+      "generation_config.json": 260,
+      "model.safetensors": 23919549408,
+      "processor_config.json": 1382,
+      "tokenizer.json": 32157161,
+      "tokenizer_config.json": 3089
+    },
+    "sha256": {
+      "chat_template.jinja": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
+      "config.json": "478c46e8d2c52d5c2d85bf67e3b3e8c90e7c9d91086cee27e3c267907e936bd9",
+      "generation_config.json": "a8349d9bd64cc5841297fcb5002f0fdc4749c473c8f1b10ea337f9ce4ee7014e",
+      "model.safetensors": "5a84cb313260ac447237b890387116dfa8682e49a6b44bc585ae8353abbff18d",
+      "processor_config.json": "6b938e76555b3e9946890770e1abcd442a4718f34041a58e8139dc8ad34545c9",
+      "tokenizer.json": "9788bdb6a021b3170357cd3587b5d622b1177561ad3c5bf43d73728fd71aeacb",
+      "tokenizer_config.json": "a62f4e85a47c0c136edaaa3a4f591fd6783717299a9def47e5ad03a49f6a5eb9"
+    }
+  },
+  "qwen38_27b": {
+    "repo": "Qwen/Qwen3.8-27B",
+    "revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+    "model_type": "qwen3_5",
+    "architecture": "Qwen3_5ForConditionalGeneration",
+    "bf16_weight_bytes": 55563006776,
+    "num_weight_shards": 18,
+    "num_hidden_layers": 64,
+    "hidden_size": 5120,
+    "capture_layers_1based": [
+      16,
+      32,
+      48,
+      64
+    ],
+    "tie_word_embeddings": false,
+    "image_token_id": 248056,
+    "video_token_id": 248057,
+    "vision_start_token_id": 248053,
+    "vision_end_token_id": 248054,
+    "boi_token_id": null,
+    "eoi_token_id": null,
+    "audio_token_id": null,
+    "scalar_embed_scale": 1.0,
+    "final_logit_softcapping": null,
+    "use_bidirectional_attention": null,
+    "enable_thinking_default": false,
+    "think_prefix_rendered": "<think>\n\n</think>\n\n",
+    "answer_symbols": [
+      "A",
+      "B",
+      "C",
+      "D"
+    ],
+    "answer_token_ids": [
+      32,
+      33,
+      34,
+      35
+    ],
+    "post_image_tail_text": "を把握してください。",
+    "post_image_tail_token_ids": [
+      28452,
+      100045,
+      172808,
+      1710
+    ],
+    "eos_token_ids_generation_config": [
+      248046,
+      248044
+    ],
+    "grid_specs": {
+      "768": {
+        "grid_hw": [
+          24,
+          24
+        ],
+        "image_grid_thw": [
+          1,
+          48,
+          48
+        ],
+        "valid_image_tokens": 576,
+        "padding_image_tokens": 0,
+        "cuts_4x4": [
+          0,
+          6,
+          12,
+          18,
+          24
+        ],
+        "cuts_2x2": [
+          0,
+          12,
+          24
+        ],
+        "expected_corner_bins": [
+          0,
+          3,
+          12,
+          15
+        ]
+      },
+      "448": {
+        "grid_hw": [
+          14,
+          14
+        ],
+        "image_grid_thw": [
+          1,
+          28,
+          28
+        ],
+        "valid_image_tokens": 196,
+        "padding_image_tokens": 0,
+        "cuts_4x4": [
+          0,
+          3,
+          7,
+          10,
+          14
+        ],
+        "cuts_2x2": [
+          0,
+          7,
+          14
+        ],
+        "expected_corner_bins": [
+          0,
+          3,
+          12,
+          15
+        ]
+      }
+    },
+    "signal_bytes_bf16_16slots": 163840,
+    "file_sizes": {
+      "chat_template.jinja": 9004,
+      "config.json": 4312,
+      "generation_config.json": 202,
+      "merges.txt": 3353259,
+      "model-00001-of-00018.safetensors": 3966730552,
+      "model-00002-of-00018.safetensors": 3043080328,
+      "model-00003-of-00018.safetensors": 2542796952,
+      "model-00004-of-00018.safetensors": 3988973152,
+      "model-00005-of-00018.safetensors": 2099339864,
+      "model-00006-of-00018.safetensors": 3979553696,
+      "model-00007-of-00018.safetensors": 2108759344,
+      "model-00008-of-00018.safetensors": 3979553696,
+      "model-00009-of-00018.safetensors": 2108759344,
+      "model-00010-of-00018.safetensors": 3979553696,
+      "model-00011-of-00018.safetensors": 2108759344,
+      "model-00012-of-00018.safetensors": 3979553696,
+      "model-00013-of-00018.safetensors": 2108759344,
+      "model-00014-of-00018.safetensors": 3979553696,
+      "model-00015-of-00018.safetensors": 2108759344,
+      "model-00016-of-00018.safetensors": 3979564040,
+      "model-00017-of-00018.safetensors": 2108759344,
+      "model-00018-of-00018.safetensors": 3392197344,
+      "model.safetensors.index.json": 112216,
+      "preprocessor_config.json": 390,
+      "tokenizer.json": 12809320,
+      "tokenizer_config.json": 9984,
+      "video_preprocessor_config.json": 385,
+      "vocab.json": 6722759
+    },
+    "sha256": {
+      "chat_template.jinja": "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375",
+      "config.json": "191e0af232104ed8b65258cf3fb2b842e288008baca7633c11b82a1ac7203aab",
+      "generation_config.json": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+      "merges.txt": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d",
+      "model-00001-of-00018.safetensors": "ba0ce20aae489ad196733da5064bcdf159a1fe84f53336648196e1ebb7751b1c",
+      "model-00002-of-00018.safetensors": "06a148c01bfbe3faa14a5f184a7ff29a706f7ae1c8b2705d2058e26d17a001fb",
+      "model-00003-of-00018.safetensors": "2e1bf62cbcd406eaa64b60d10353e1f0ef4039d0976e56f05cabe953454f9968",
+      "model-00004-of-00018.safetensors": "511e34063187882659753c4d93f3859f93c019fd438d8813071921c81d9a3f1a",
+      "model-00005-of-00018.safetensors": "635cb53446dc74f219740fc59e18b774f877b803b9722e289ca62575a6efa701",
+      "model-00006-of-00018.safetensors": "0bc5214fac607f0e6cc92eec3789d4b8559410ef9fce66621ba8158e8410dae0",
+      "model-00007-of-00018.safetensors": "80b0c49033e9a0d5762562aa12f4acdb7f54da586f3d0110f28c48d91cf07892",
+      "model-00008-of-00018.safetensors": "7192c5b66185d3592927daabee1cc19e6f6e0ce75988ee20e824b624765fda79",
+      "model-00009-of-00018.safetensors": "af3c48cc37af44f3db6ae0579baf019180d48d9c527caa0a1f03ff85813a56d8",
+      "model-00010-of-00018.safetensors": "163490a76f3bea3a40855b7efc04ce6d27afaf1a34f0bbde495b9491f76457c9",
+      "model-00011-of-00018.safetensors": "5f3ae1b948aeee39da77aec558e8236cd65fe4d7cb7686a76bb007acc563c6d8",
+      "model-00012-of-00018.safetensors": "a3de1c7114677a8f5ac5c4892c90e8238ea5c1e2038c80e757dfc87c3902ca55",
+      "model-00013-of-00018.safetensors": "06ab79a41f74c9c5cb734816feb0c7fc364104b227165ee7391231e1155aa02a",
+      "model-00014-of-00018.safetensors": "4138ed94603065ba884bbcadedb04d7718bb40117e85e6f5c6fc5b9c05b7a85b",
+      "model-00015-of-00018.safetensors": "69224e27b9de4e7dbf6fc936c6eaae08447bda3b80a6c31a871ab451173afd22",
+      "model-00016-of-00018.safetensors": "73cb9a1089fb6155cb648609478d6633be8a5c7d9ca5a05bc8925ce8a553cefe",
+      "model-00017-of-00018.safetensors": "beb51f01056142ac4984bd800507b0dd0fd18de57f8e9ef6ea41d1a3598983a8",
+      "model-00018-of-00018.safetensors": "1d3479509e21494658f9b64d317f5ea8e55c4025d28c702d6c4d0b356ce8ea06",
+      "model.safetensors.index.json": "77042094076611b69791a610065f28b7013b8c621795fa86ddccc8bac7d1b9df",
+      "preprocessor_config.json": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+      "tokenizer.json": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+      "tokenizer_config.json": "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e",
+      "video_preprocessor_config.json": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+      "vocab.json": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+    }
+  }
+}
