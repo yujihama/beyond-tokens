@@ -116,7 +116,7 @@ def visual_card(phase):
         checks.append(f"""
         <li id="{tid}"><label class="work">
           <input type="checkbox" id="{tid}-done" data-record="{tid}" data-field="done" disabled>
-          <span>{escape(task)}</span></label></li>""")
+          <span><b class="id">{tid}</b>　{escape(task)}</span></label></li>""")
     return f"""
       <details id="{gid}" class="visual-card">
         <summary><b class="id">PR #{phase["pr"]} · {gid}</b><span id="{gid}-count" class="interactive"></span>
@@ -137,7 +137,7 @@ PAGE = r"""<!doctype html>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>ローカルLLMの実験と判定を記録する</title>
+<title>モデル間通信の実験と判定を記録する</title>
 <style>
 :root{--ink:#123448;--text:#26485b;--muted:#466377;--subtle:#f0f5f7;--line:#d4e1e6;--sea:#006d64;--mint:#e4f6ef;--alert:#973e0a}
 *{box-sizing:border-box}
@@ -292,7 +292,8 @@ a{color:var(--sea)}
 <p id="feedback" class="interactive" role="status"></p>
 <section id="visual" aria-labelledby="visual-title">
   <h2 id="visual-title">画像を使う⑤と⑥の検証計画を確認する</h2>
-  <p class="tally">各PRを開いて完了した作業と実測結果を記録してください。画像試験の記録はJSONに保存されます。従来の作業数と判定には含まれません。</p>
+  <p class="tally">V5-01～05には初回の検査、V5-06～10にはGoogle Colabでの再検証を記録してください。作業の完了とV6の開始条件を満たしたかどうかは別に判断してください。</p>
+  <p class="tally">画像試験の記録はJSONに保存されます。従来の作業数と判定には含まれません。</p>
   <div class="visual-grid">__VISUAL_CARDS__</div>
 </section>
 <section id="summary" class="interactive" aria-label="従来の実験の進捗">
@@ -328,7 +329,7 @@ a{color:var(--sea)}
   <details><summary>記録の保存方法を確認する</summary>
     <p>入力内容はこのブラウザーに保存されます。ファイルの移動やブラウザーの変更で記録を引き継げない場合があります。終了前にJSONを保存してください。現行版のJSONを読み込むと、確認後に保存済みの記録が置き換えられます。</p>
     <p>CSVには従来の作業__TOTAL__件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
-    <p>旧版のJSONを読み込むと、旧版の内容も現行版のJSONに保存されます。作業内容や判定条件が変わったため、旧版の記録は作業欄や判定欄に転記されません。</p>
+    <p>Colabでの再検証を追加する前の画像試験のJSONを読み込むと、同じIDのチェックと記録が引き継がれ、V5-06～10は未完了になります。計画の第1版と第2版の記録は参考資料として保存され、作業欄や判定欄には転記されません。</p>
   </details>
   <details class="archive" id="archive" hidden>
     <summary>旧版の記録を確認する</summary>
@@ -358,6 +359,9 @@ const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
 const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
 // Keep the 80-task plan version, counters and CSV independent of visual studies; incompatible visual.version blocks overwrite until a compatible JSON is imported.
 const visualVersion = "signal-visual-__VISUAL_IDENT__";
+const preColabVersion = "signal-visual-71dba469c8636f";
+const preColabIds = ["V5-01","V5-02","V5-03","V5-04","V5-05",
+                     "V6-01","V6-02","V6-03","V6-04","V6-05"];
 const visualCounts = __VISUAL_COUNTS__;
 const visualWork = Object.entries(visualCounts).flatMap(([id,n]) =>
   Array.from({length:n},(_,i)=>id+"-"+number(i)));
@@ -402,9 +406,14 @@ function validatePlan(x) {
 }
 
 function validateVisual(v) {
-  if (!v || v.version!==visualVersion) throw Error("画像試験の版が一致しません。");
+  if (!v || ![visualVersion,preColabVersion].includes(v.version)) throw Error("画像試験の版が一致しません。");
   const visual = blank().visual;
-  for (const section of ["tasks","studies"]) readRows(v[section], visual[section]);
+  // Validate the exact old order, but copy by ID so V6 checks never move to V5-06 through V5-10.
+  const tasks = v.version===preColabVersion
+    ? preColabIds.map(id=>visual.tasks.find(t=>t.id===id))
+    : visual.tasks;
+  readRows(v.tasks, tasks);
+  readRows(v.studies, visual.studies);
   return visual;
 }
 
@@ -796,7 +805,8 @@ async function importFile(e) {
     const candidate = validate(source);
     const hasVisual = "visual" in source;
     const archiveInfo = state.archive ? "現在の旧版の記録は置き換えられます。" : "";
-    const visualInfo = hasVisual ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
+    let visualInfo = hasVisual ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
+    if (hasVisual && source.visual.version===preColabVersion) visualInfo += "V5-06～10は未完了になります。";
     if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+archiveInfo+visualInfo+"このJSONを読み込みますか？")) return;
     if (!hasVisual) {
       let preserved = state.visual;

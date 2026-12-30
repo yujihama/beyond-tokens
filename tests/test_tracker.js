@@ -45,7 +45,8 @@ for (const [i,txt] of taskTexts.entries()) {
 for (const p of phases) for (const k of ['name','dep','output','rule','fail']) {
   assert(html.includes('id="'+p.id+'-'+k+'">'+escapeText(p[k])));
 }
-assert.deepEqual(visual.map(p=>[p.pr,p.id]), [[4,'V5'],[5,'V6']]);
+assert.deepEqual(visual.map(p=>[p.pr,p.id,p.tasks.length]), [[4,'V5',10],[5,'V6',5]]);
+for (const name of ['Google Colab','Qwen3.8-27B','Gemma 4-12B']) assert(visual[0].tasks[5].includes(name));
 for (const p of visual) {
   for (const field of ['name','dep','output','rule','fail']) assert(html.includes(escapeText(p[field])));
   for (const task of p.tasks) assert(html.includes(escapeText(task)));
@@ -545,5 +546,72 @@ const importJSON = async obj=>{
   assert.equal(r10Tab.element('conflict-save').hidden, true);
   assert.equal(JSON.parse(storage.get(visKey)).studies[0].note, '新メモ');
   assert(!('visual' in JSON.parse(storage.get(planKey))));
-  console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives, v3 import and separate V5/V6 records.');
+  // The first visual release had five tasks per study, with V6-01 immediately after V5-05.
+  const oldVisual = {
+    version:'signal-visual-71dba469c8636f',
+    tasks:['V5-01','V5-02','V5-03','V5-04','V5-05','V6-01','V6-02','V6-03','V6-04','V6-05']
+      .map(id=>({id,done:!['V6-02','V6-04'].includes(id)})),
+    studies:['V5','V6'].map(id=>({id,note:id+'の結果',evidence:id+'.json'}))
+  };
+  const expectedVisual = {
+    version:copy.visual.version,
+    tasks:[...oldVisual.tasks.slice(0,5),
+           ...['V5-06','V5-07','V5-08','V5-09','V5-10'].map(id=>({id,done:false})),
+           ...oldVisual.tasks.slice(5)],
+    studies:oldVisual.studies
+  };
+  assert.notEqual(expectedVisual.version,oldVisual.version);
+  for (const mode of ['visualKey','legacyKey','json']) {
+    storage.clear();
+    if (mode==='visualKey') {
+      storage.set(planKey, JSON.stringify(prior));
+      storage.set(visKey, JSON.stringify(oldVisual));
+    } else if (mode==='legacyKey') {
+      storage.set(planKey, JSON.stringify({...prior,visual:oldVisual}));
+    }
+    run('state=blank(); restore(); fill()');
+    if (mode==='json') {
+      set('V5-10-done',true);
+      await importJSON({...prior,visual:oldVisual});
+      assert(question.includes('V5-06～10は未完了になります'));
+    }
+    assert.equal(run('visualBlocked'),false,mode);
+    assert.deepEqual(state(),{...prior,visual:expectedVisual},mode);
+    assert.equal(element('V5-count').textContent,'完了 5 / 10');
+    assert.equal(element('V6-count').textContent,'完了 3 / 5');
+    for (const t of expectedVisual.tasks) assert.equal(element(t.id+'-done').checked,t.done,t.id);
+    set('V5-06-done',true);
+    assert.equal(JSON.parse(storage.get(visKey)).version,expectedVisual.version);
+    run('state=blank(); restore(); fill()');
+    assert.equal(element('V5-count').textContent,'完了 6 / 10');
+    assert.equal(element('V6-count').textContent,'完了 3 / 5');
+    assert.equal(element('V5-06-done').checked,true);
+    assert.deepEqual(state().visual.studies,oldVisual.studies);
+  }
+  // Do not infer the version from the number of tasks or silently drop malformed records.
+  for (const corrupt of [
+    v=>{v.version='signal-visual-unknown'},
+    v=>{v.tasks.pop()},
+    v=>{v.tasks[5].id='V5-06'},
+    v=>{v.tasks.reverse()},
+    v=>{v.tasks[2].done=1},
+    v=>{v.studies[1].note=null},
+    v=>{v.studies[0].evidence='X'.repeat(5001)}
+  ]) {
+    const bad = structuredClone(oldVisual);
+    corrupt(bad);
+    storage.clear();
+    storage.set(planKey,JSON.stringify(prior));
+    storage.set(visKey,JSON.stringify(bad));
+    run('state=blank(); restore(); fill()');
+    assert.equal(run('visualBlocked'),true);
+    set('V5-06-done',true);
+    assert.deepEqual(JSON.parse(storage.get(visKey)),bad);
+    await importJSON(copy);
+    await importJSON({...prior,visual:bad});
+    assert.match(element('feedback').textContent,/JSONを読み込めません/);
+    assert.deepEqual(state(),copy);
+    assert.deepEqual(JSON.parse(storage.get(visKey)),copy.visual);
+  }
+  console.log('OK: '+ids.length+' stages, '+total+' tasks, '+primary.length+' primary studies, manual verdicts, filters, persistence, CSV, JSON validation, legacy v1/v2 archives, v3 import and V5/V6 migration (10 + 5 tasks).');
 })().catch(error=>{console.error(error);process.exitCode=1;});

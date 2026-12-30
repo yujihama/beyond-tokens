@@ -1,6 +1,8 @@
 # ローカルVLMの画像処理と内部状態の読み出し・注入を検査する
 
-[実証計画](../../docs/plan.md)の16節で画像試験の条件、28節でモデルの選定方法を定めています。`preflight.py` ではモデルのファイル、重みの容量、画像1枚に対する内部状態の取得、空間プーリング後の位置対応、およびテキストのみの受信側Bへの16スロット注入（`V5-01`）を検査します。続く `V5-02`〜`V5-05` の実写真実験は `dataset.py` および `v5_study.py` で実装・実行し、[事前登録票](../../records/preregistration_V5.md)と[実測報告](../../records/visual_v5_pr4.md)にまとめました（人間の印象評価は未評価）。全実行で `gate_verdict_allowed=false` が維持されます。
+この手順は、RTX 5060 TiでQwen3-VLの2Bと4Bを使った `V5-01`〜`V5-05` を対象にしています。Google ColabでのQwen3.8-27BとGemma 4-12Bの再検証は[実証計画の16節と28節](../../docs/plan.md)を参照してください。以下のコマンドは新しい2モデルには対応していません。
+
+研究者は `preflight.py` で重みの照合、内部状態の抽出、画像内の位置と集計先の対応、Bへの16本の信号の入力を検査しました。実写真を使った試験では `dataset.py` と `v5_study.py` を使いました。開始条件を満たさなかったため、[事前登録票](../../records/preregistration_V5.md)に従って[実測結果](../../records/visual_v5_pr4.md)の判定を保留しました（`gate_verdict_allowed=false`）。
 
 ## 確認できた範囲を示す
 
@@ -78,15 +80,15 @@ python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --cpu-ima
 
 ### `V5-02`〜`V5-05` を再現・照合する
 
-`dataset.py` が構築した[マニフェスト](v5_manifest.json)と `v5_study.py` の主要サブコマンド、および[集計JSON](../../results/vision/v5_study/v5_summary.json)のCPU検証コマンドを次に示します（処理済み画像・キャッシュはgit管理外）。
+初回の[マニフェスト](v5_manifest.json)と `v5_study.py` の主要サブコマンド、および[集計結果](../../results/vision/v5_study/v5_summary.json)をCPUで検証するコマンドを示します。処理済み画像とキャッシュはGitに含めていません。再実行する場合は、元の記録を上書きしないよう作業用のコピーを使ってください。評価群の抽出時には、事前登録票と開発群の出力先にある `dev_selection.json` が参照されます。
 
 ```sh
 python -m experiments.vision.v5_study --stage start-check --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
 python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits train dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
 python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
-python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits v5_eval --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir <v5_eval_extract_meta_dir>
+python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits v5_eval --prereg-path records/preregistration_V5.md --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
 python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split v5_eval --prereg-path records/preregistration_V5.md --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
-python -m experiments.vision.v5_study --verify results/vision/v5_study/v5_summary.json
+python -m experiments.vision.v5_study --verify results/vision/v5_study/v5_summary.json --manifest experiments/vision/v5_manifest.json
 ```
 
 `v5_eval` に対する `structured_ja` 生成は `dev` で `512` トークン以下の終了が `0/160` 件だったため2段階スケジュール `[[8, 2048, 2], [1, 8192, 3]]` を使用し、長文推論には `StaticCache` と512トークン分割 prefill、および `_cuda_clearCublasWorkspaces()` を適用します。`v5_eval` 側の抽出要約は事前登録ハッシュ保護のため [extract_summary_4b_v5_eval.json](../../results/vision/v5_study/extract_summary_4b_v5_eval.json) として別名保存しています。
