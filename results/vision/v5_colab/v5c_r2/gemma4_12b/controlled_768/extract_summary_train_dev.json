@@ -1,0 +1,38 @@
+{
+  "protocol": "v5_colab_extract_v1",
+  "gate_verdict_allowed": false,
+  "gen_format_version": "colab_greedy_nocache_v1",
+  "exp_id": "v5c_r2",
+  "model_key": "gemma4_12b",
+  "task": "controlled_768",
+  "repo": "google/gemma-4-12B-it",
+  "revision": "43c9d014b231474fa7212dbb48a762566c2b255d",
+  "layer_indices_1based": [
+    12,
+    24,
+    36,
+    48
+  ],
+  "manifest_sha256": "351572ad846e4e5078888c8348163774971aa3f73a54679bb4925120c3b38c30",
+  "prereg_sha256": null,
+  "prompt_hashes": {
+    "free_ja": "af08c1d385250fa2cff0ab6c5ffd54312fb02a2d5d1ffa59cdfb1feb2614027d",
+    "structured_ja": "3002f18b3cc6e1e548e2227395fe93e0aae4a7b74a44aff3e24a4e87c84935a8",
+    "post_image_tail": "64591456af07b7ae0d2097198a48c683f67704a39f513958fb0bffbc529f212a"
+  },
+  "splits": [
+    "train",
+    "dev"
+  ],
+  "count": 256,
+  "gen_batch_size": 4,
+  "env_sig": {
+    "python": "3.13.18",
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.1",
+    "gpu_name": "NVIDIA A100-SXM4-40GB"
+  },
+  "peak_extract_reserved_bytes": 24261951488,
+  "peak_generate_reserved_bytes": 26684162048,
+  "limit_bytes": 36044976947
+}

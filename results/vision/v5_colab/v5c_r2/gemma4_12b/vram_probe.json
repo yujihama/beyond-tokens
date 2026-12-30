@@ -1,0 +1,28 @@
+{
+  "gate_verdict_allowed": false,
+  "limit_bytes": 36044976947,
+  "total_vram_bytes": 42405855232,
+  "errors": {},
+  "gen8192_generated_tokens": 713,
+  "gen8192_elapsed_sec": 69.82,
+  "gen8192_peak_reserved_bytes": 24656216064,
+  "train1_elapsed_sec": 3.95,
+  "train1_micro1_peak_reserved_bytes": 32593936384,
+  "train1_meta": {
+    "in_dim": 3840,
+    "out_dim": 3840,
+    "params": 14749440,
+    "epochs_run": 1,
+    "best_dev_loss": 2.358036,
+    "history": [
+      {
+        "epoch": 1,
+        "train_loss": 3.076989,
+        "dev_loss": 2.358036
+      }
+    ],
+    "scalar_embed_scale": 61.967734,
+    "target_emb_rms_scaled": 1.031678,
+    "logits_via_model_softcapping": true
+  }
+}

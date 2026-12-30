@@ -1,0 +1,56 @@
+{
+  "gate_verdict_allowed": false,
+  "chosen_gen_batch_size": 4,
+  "peak_reserved_bytes": 26728202240,
+  "elapsed_sec": 164.89,
+  "total_gen_tokens": 6122,
+  "tok_per_sec": 37.13,
+  "row0_child_id": "P_c5_dev_indoor_000_c768",
+  "row0_exact_text_match": false,
+  "row0_exact_ids_match": false,
+  "row0_first_diff_idx": 58,
+  "per_prompt_row0": {
+    "free_ja": {
+      "exact_text_match": false,
+      "exact_ids_match": false,
+      "first_diff_idx": 58,
+      "b1_len": 279,
+      "batch_len": 266
+    },
+    "structured_ja": {
+      "exact_text_match": false,
+      "exact_ids_match": false,
+      "first_diff_idx": 154,
+      "b1_len": 713,
+      "batch_len": 725
+    },
+    "free_ja_regen_32": {
+      "exact_text_match": false,
+      "exact_ids_match": false,
+      "first_diff_idx": 10,
+      "b1_len": 32,
+      "batch_len": 32
+    },
+    "free_ja_regen_256": {
+      "exact_text_match": false,
+      "exact_ids_match": false,
+      "first_diff_idx": 35,
+      "b1_len": 170,
+      "batch_len": 162
+    },
+    "structured_ja_regen_32": {
+      "exact_text_match": true,
+      "exact_ids_match": true,
+      "first_diff_idx": null,
+      "b1_len": 32,
+      "batch_len": 32
+    },
+    "structured_ja_regen_256": {
+      "exact_text_match": false,
+      "exact_ids_match": false,
+      "first_diff_idx": 115,
+      "b1_len": 256,
+      "batch_len": 256
+    }
+  }
+}

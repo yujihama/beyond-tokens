@@ -7,11 +7,11 @@
 | PR #4・⑤ 一方向（V5） | Google ColabでQwen3.8-27BとGemma 4-12Bを個別に検証します。画像を直接見た場合と正しい数値表を読んだ場合の正答率を確かめてから、日本語と内部状態を比較します。 |
 | PR #5・⑥ 双方向（V6） | V5で信号の内容が回答に役立ったモデルと課題に限り、Bの返信に応じてAが画像を見直す効果を測ります。別の場面でも再現した特徴を調べ、条件を満たせば概念カードを作り、入力トークンとして試します。 |
 
-[実証計画の16節と28節](docs/plan.md)と[ロードマップ](protocol/roadmap.json)の `V5-06`〜`V5-10` に、Colabでの再検証を追加しました。新しい2モデルでの推論は未実施です。開発群で画像の直接入力が75%以上、正しい数値表が90%以上のモデルと課題の組だけを新しい評価群で検証します。日本語の上限を増やしたときは、実際の文章の長さと、文章から正解を復元できた割合を比べます。
+[実証計画の16節と28節](docs/plan.md)と[ロードマップ](protocol/roadmap.json)の `V5-06`〜`V5-10` に、Colabでの再検証を追加しました。開発群で画像の直接入力が75%以上、正しい数値表が90%以上、`none_text` が `0.25±0.10` 以内かつ95%信頼区間下限が0.25以下のモデルと課題の組だけを新しい評価群で検証します。日本語の上限を増やしたときは、実際の文章の長さと、文章から正解を復元できた割合を比べます。`v1` 刺激による `v5c_r1` では両モデルが不採用となり、`v2` 刺激による `v5c_r2` では `gemma4_12b` の `controlled_768` が開発群の開始条件を満たしました（`direct_image=0.818359`、`numeric_table=1.000000`、`none_text=0.250000`）。`v5_eval` の評価と `qwen38_27b` の `v5c_r2` 再検証は未実施です。
 
 **前回の試験では通信の効果の判定を保留しました。** RTX 5060 TiでQwen3-VLの2Bと4Bを試したところ、開発群で画像を直接見たときの正答率はそれぞれ32.97%と33.20%でした。どちらも開始条件を満たさなかったため、4Bでの一方向比較は診断結果として残しました。人による印象評価とV6は未実施です。
 
-前回の `V5-01`〜`V5-05` は[検査・実行手順](experiments/vision/README.md)、[事前登録票](records/preregistration_V5.md)、[実測報告](records/visual_v5_pr4.md)、[集計結果](results/vision/v5_study/v5_summary.json)を参照してください。
+前回の `V5-01`〜`V5-05` は[検査・実行手順](experiments/vision/README.md)、[事前登録票](records/preregistration_V5.md)、[実測報告](records/visual_v5_pr4.md)、[集計結果](results/vision/v5_study/v5_summary.json)、および[事後診断](results/vision/v5_study/v5_posthoc_diagnostics.json)（`gate_verdict_allowed=false`）を参照してください。Colab用の固定モデル一覧（[models_colab.json](experiments/vision/models_colab.json)）、データ作成器（[colab_dataset.py](experiments/vision/colab_dataset.py)）、マニフェスト・監査記録（[v1](experiments/vision/v5_colab_manifest.json)・[v1監査](results/vision/v5_colab/dataset_audit.json)、[v2](experiments/vision/v5_colab_v2_manifest.json)・[v2監査](results/vision/v5_colab/dataset_audit_v2.json)）、および実行器（[colab_v5.py](experiments/vision/colab_v5.py)）の実行手順は[検査・実行手順](experiments/vision/README.md)に記しています。
 
 ## 地図と部品で通信と採点を検査する
 

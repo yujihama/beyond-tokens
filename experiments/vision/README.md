@@ -1,6 +1,6 @@
 # ローカルVLMの画像処理と内部状態の読み出し・注入を検査する
 
-この手順は、RTX 5060 TiでQwen3-VLの2Bと4Bを使った `V5-01`〜`V5-05` を対象にしています。Google ColabでのQwen3.8-27BとGemma 4-12Bの再検証は[実証計画の16節と28節](../../docs/plan.md)を参照してください。以下のコマンドは新しい2モデルには対応していません。
+この手順は、RTX 5060 TiでQwen3-VLの2Bと4Bを使った `V5-01`〜`V5-05` と、Google ColabでQwen3.8-27BとGemma 4-12Bを検証する `V5-06`〜`V5-10` を対象にしています。計画の詳細は[実証計画の16節と28節](../../docs/plan.md)を参照してください。`preflight.py` と `v5_study.py` のコマンドは新しい2モデルには対応していません。新しい2モデルには末尾の `colab_dataset.py` と `colab_v5.py` の手順を使います。
 
 研究者は `preflight.py` で重みの照合、内部状態の抽出、画像内の位置と集計先の対応、Bへの16本の信号の入力を検査しました。実写真を使った試験では `dataset.py` と `v5_study.py` を使いました。開始条件を満たさなかったため、[事前登録票](../../records/preregistration_V5.md)に従って[実測結果](../../records/visual_v5_pr4.md)の判定を保留しました（`gate_verdict_allowed=false`）。
 
@@ -93,6 +93,8 @@ python -m experiments.vision.v5_study --verify results/vision/v5_study/v5_summar
 
 `v5_eval` に対する `structured_ja` 生成は `dev` で `512` トークン以下の終了が `0/160` 件だったため2段階スケジュール `[[8, 2048, 2], [1, 8192, 3]]` を使用し、長文推論には `StaticCache` と512トークン分割 prefill、および `_cuda_clearCublasWorkspaces()` を適用します。`v5_eval` 側の抽出要約は事前登録ハッシュ保護のため [extract_summary_4b_v5_eval.json](../../results/vision/v5_study/extract_summary_4b_v5_eval.json) として別名保存しています。
 
+Owner Review #3 への対応として、凍結済みの初回 V5 成果物（11ファイル不変）とローカルの `run_cache/4b/` に対する事後診断を [v5_posthoc_diagnostics.json](../../results/vision/v5_study/v5_posthoc_diagnostics.json)（`gate_verdict_allowed=false`、`allow_legacy_missing=True` で旧キャッシュを読込）に保存しました。`v5_study.py` には、プロンプト末尾一致による抽出位置特定（`resolve_post_image_tail_indices`）、符号付き赤み（`-1〜1`）を含む参照なし一意勝者回復（`audit_japanese_text_winner_recovery`）、送信生成長と受信本文トークン長の分離、質問のみ事前分布規則（`evaluate_question_prior_baseline`）、4×4均等マクロ平均（`compute_feature_quadrant_balanced_accuracy`）、および事前登録票・`dev_selection.json`・変換器ハッシュを照合する `verify_v5_summary` を実装しました。数値の詳細は[実測報告](../../records/visual_v5_pr4.md)を参照してください。
+
 ### 検査用画像を再現する
 
 実験担当者はPR #3のPDFを次のように変換しました。2B CPU記録ではPyMuPDF 1.26.6、今回のCUDA記録ではPyMuPDF 1.28.7系から同じSHA-256（`cf89da112c01a94faeb4a03f64cd32609225d797c0938f9d3153f3ddf941cab2`）が得られました。生成先には未使用のファイル名を指定します。実行後、上のコマンドでこの画像を指定し、記録の `image_sha256` と照合できます。
@@ -109,5 +111,22 @@ with fitz.open(stream=data, filetype="pdf") as doc:
     with Path("input.png").open("xb") as out:
         out.write(pixels.tobytes("png"))
 ```
+
+## Google Colab（`V5-06`〜`V5-10`）の構成とコマンドを示す
+
+研究者は[models_colab.json](models_colab.json)で `google/gemma-4-12B-it`（`43c9d014b231474fa7212dbb48a762566c2b255d`）と `Qwen/Qwen3.8-27B`（`37561816e66b5b9153b1b64c10968c18c1e6f4a0`）の配布版、重みファイルサイズ、抽出層、画像グリッド、およびプロンプト末尾トークンIDを固定しました。データセットは[colab_dataset.py](colab_dataset.py)の `fetch` と `build --stimulus-version v1|v2`（既定は `v1`）で作成されます。`v1` の[v5_colab_manifest.json](v5_colab_manifest.json)と[dataset_audit.json](../../results/vision/v5_colab/dataset_audit.json)は凍結保存され、`v2` の[v5_colab_v2_manifest.json](v5_colab_v2_manifest.json)と[dataset_audit_v2.json](../../results/vision/v5_colab/dataset_audit_v2.json)（`gate_verdict_allowed=false`）は `v5c_r1` 開発群の失敗だけを踏まえた刺激改訂版です。両版とも初回 V5（384親事例・576画像）と重複しない新規416親事例を収録しています。
+
+[colab_v5.py](colab_v5.py)は `--stage` として `preflight`、`start-check`、`extract-and-generate`、`train-and-eval`、`emit-payload` を提供し、CPU検証用に `--verify` を提供します。`extract-and-generate` ではパディングなしバッチ生成の `--gen-batch-size`、`train-and-eval` では受信側バッチ評価の `--eval-batch-size`（既定はいずれも `1`）を指定できます。`v5_eval` を扱う実行では、リポジトリ相対パスの凍結済み事前登録票を `--prereg-path` で指定する必要があります。VRAM負荷検査の結果は、各実験ディレクトリの `vram_probe.json` に `dev_start_check.json` と並べて保存されます。
+
+```sh
+python -m experiments.vision.colab_dataset build --stimulus-version v2 --skip-tarballs
+python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v2_manifest.json --out-dir results/vision/v5_colab
+python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --out-dir results/vision/v5_colab
+python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits train dev --gen-batch-size <N> --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir results/vision/v5_colab
+python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split dev --eval-batch-size <N> --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir results/vision/v5_colab
+python -m experiments.vision.colab_v5 --verify <summary.json> --manifest experiments/vision/v5_colab_v2_manifest.json
+```
+
+`v5c_r1`（`v1`）の開発群記録では `gemma4_12b` と `qwen38_27b` の双方とも不採用となりました（[gemma4_12b](../../results/vision/v5_colab/v5c_r1/gemma4_12b/dev_start_check.json)、[qwen38_27b](../../results/vision/v5_colab/v5c_r1/qwen38_27b/dev_start_check.json)）。`v5c_r2`（`v2`）では `gemma4_12b` の `controlled_768` が開始条件を満たしました（[dev_start_check.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/dev_start_check.json)）。`v5_eval` の本評価と `qwen38_27b` の `v5c_r2` 再検証は未実施です。本節の各記録には `gate_verdict_allowed=false` が付与されており、単独でゲート判定を確定しません。
 
 [TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、および[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)を参照してください。
