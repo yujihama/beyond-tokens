@@ -52,6 +52,33 @@ STRUCTURED_JA_PROMPT = (
     "分かる場合は0〜1の数値の目安も含めてください。"
 )
 POST_IMAGE_TAIL_PROMPT = "この画像から、左上・右上・左下・右下の各領域の赤み、明るさ、明暗差、細かい濃淡を把握してください。"
+POST_IMAGE_TAIL_SUFFIX = "を把握してください。"
+POST_IMAGE_TAIL_N = 4
+TAIL_EXTRACTION_MODE = "prompt_matched_v2"
+_TAIL_TURN_BOUNDARY_MARKERS = (
+    "<|im_end|>",
+    "<|im_start|>",
+    "<|endoftext|>",
+    "<|eot_id|>",
+    "<end_of_turn>",
+    "<start_of_turn>",
+    "<|turn_end|>",
+    "<|turn_start|>",
+    "<turn|>",
+    "<|turn>",
+    "<think>",
+    "</think>",
+    "<|channel>",
+    "<channel|>",
+    "<|channel|>",
+)
+_TAIL_FORBIDDEN_DECODED_SUBSTRINGS = (
+    *_TAIL_TURN_BOUNDARY_MARKERS,
+    "<|vision_start|>",
+    "<|vision_end|>",
+    "<|image_pad|>",
+    "<|video_pad|>",
+)
 TOKEN_LIMITS = (32, 256, 2048, 8192)
 BYTE_BUDGETS = (520, 2056)
 QUANT_DIMS = (32, 128)
@@ -80,6 +107,146 @@ _FEATURE_PATTERNS = {
     "detail": r"(?:細かい濃淡|濃淡|質感|ディテール|テクスチャ|細かさ|精細)",
 }
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
+_SIGNED_NUM_CORE = r"[-－−﹣+＋]?(?:0\.\d+|1\.0+)"
+_MINUS_TRANS = str.maketrans({
+    "\uff0d": "-",
+    "\u2212": "-",
+    "\ufe63": "-",
+    "\uff0b": "+",
+})
+
+
+def _parse_signed_unit_float(raw: str) -> float:
+    return float(raw.translate(_MINUS_TRANS))
+
+
+def _is_valid_feature_value(feat: str, val: float) -> bool:
+    if not math.isfinite(val):
+        return False
+    if feat == "redness":
+        return -1.0 <= val <= 1.0
+    return 0.0 <= val <= 1.0
+
+
+def _find_contiguous_subsequence(haystack: Sequence[int], needle: Sequence[int]) -> list[int]:
+    n = len(needle)
+    if n <= 0 or n > len(haystack):
+        return []
+    target = tuple(needle)
+    return [i for i in range(len(haystack) - n + 1) if tuple(haystack[i:i + n]) == target]
+
+
+def resolve_post_image_tail_indices(
+    input_ids: Sequence[int],
+    tok,
+    image_token_id: int,
+    prompt_text: str = POST_IMAGE_TAIL_PROMPT,
+    *,
+    n_tail: int = POST_IMAGE_TAIL_N,
+) -> list[int]:
+    """Locate exact post-image prompt suffix token indices strictly before turn/assistant markers."""
+    if type(n_tail) is not int or n_tail <= 0:
+        raise ValueError(f"n_tail must be a positive int, got {n_tail!r}")
+    if type(image_token_id) is not int:
+        raise ValueError(f"image_token_id must be an int, got {image_token_id!r}")
+    if not isinstance(prompt_text, str) or not prompt_text:
+        raise ValueError("prompt_text must be a non-empty string")
+    ids = [int(x) for x in input_ids]
+    img_positions = [i for i, tid in enumerate(ids) if tid == image_token_id]
+    if not img_positions:
+        raise ValueError(f"No image_token_id ({image_token_id}) found in input_ids")
+    search_start = img_positions[-1] + 1
+
+    special_ids: set[int] = {int(x) for x in (getattr(tok, "all_special_ids", None) or ()) if type(x) is int}
+    unk_id = getattr(tok, "unk_token_id", None)
+    end_special_ids: set[int] = set()
+    eos_id = getattr(tok, "eos_token_id", None)
+    if type(eos_id) is int and eos_id >= 0:
+        end_special_ids.add(eos_id)
+    conv = getattr(tok, "convert_tokens_to_ids", None)
+    if callable(conv):
+        for marker in _TAIL_TURN_BOUNDARY_MARKERS:
+            tid = conv(marker)
+            if type(tid) is int and tid >= 0 and tid != unk_id:
+                end_special_ids.add(tid)
+
+    search_end = len(ids)
+    for pos in range(search_start, len(ids)):
+        if ids[pos] in end_special_ids:
+            search_end = pos
+            break
+    span = ids[search_start:search_end]
+    if len(span) < n_tail:
+        raise ValueError(
+            f"Post-image prompt span too short before turn boundary: len={len(span)} < n_tail={n_tail}"
+        )
+
+    prompt_ids = [int(x) for x in tok.encode(prompt_text, add_special_tokens=False)]
+    if len(prompt_ids) < n_tail:
+        raise ValueError(f"Encoded prompt_text shorter than n_tail={n_tail}: len={len(prompt_ids)}")
+    matches = _find_contiguous_subsequence(span, prompt_ids)
+    if len(matches) == 1:
+        tail_rel_start = matches[0] + len(prompt_ids) - n_tail
+    elif len(matches) > 1:
+        raise ValueError(f"Ambiguous multiple matches ({len(matches)}) for prompt_text after last image token")
+    else:
+        suffix_text = POST_IMAGE_TAIL_SUFFIX if prompt_text.endswith(POST_IMAGE_TAIL_SUFFIX) else None
+        if suffix_text is None:
+            raise ValueError("Exact post-image prompt_text match not found before chat-template/assistant boundary")
+        suffix_ids = [int(x) for x in tok.encode(suffix_text, add_special_tokens=False)]
+        if len(suffix_ids) != n_tail:
+            raise ValueError(
+                f"Expected suffix {suffix_text!r} to encode to {n_tail} tokens, got {len(suffix_ids)}"
+            )
+        suffix_matches = _find_contiguous_subsequence(span, suffix_ids)
+        if len(suffix_matches) != 1:
+            raise ValueError(
+                f"Expected exactly 1 post-image match for suffix {suffix_text!r}, got {len(suffix_matches)}"
+            )
+        tail_rel_start = suffix_matches[0]
+
+    tail_indices = [search_start + tail_rel_start + offset for offset in range(n_tail)]
+    if len(tail_indices) != n_tail:
+        raise ValueError(f"Expected {n_tail} tail indices, got {len(tail_indices)}")
+    if not all(search_start <= i < search_end for i in tail_indices):
+        raise ValueError(f"Tail indices {tail_indices!r} fall outside [{search_start}, {search_end})")
+    tail_token_ids = [ids[i] for i in tail_indices]
+    for pos, tid in zip(tail_indices, tail_token_ids):
+        if tid in special_ids or tid in end_special_ids:
+            raise ValueError(f"Forbidden special/boundary token id {tid} selected at index {pos}")
+
+    prefix_and_tail_text = tok.decode(ids[search_start:tail_indices[-1] + 1], skip_special_tokens=False)
+    for marker in _TAIL_TURN_BOUNDARY_MARKERS:
+        if marker in prefix_and_tail_text:
+            raise ValueError(f"Boundary marker {marker!r} appeared before or inside selected tail span")
+    decoded_tail = tok.decode(tail_token_ids, skip_special_tokens=False)
+    for bad in _TAIL_FORBIDDEN_DECODED_SUBSTRINGS:
+        if bad in decoded_tail:
+            raise ValueError(f"Forbidden marker {bad!r} decoded in tail span: {decoded_tail!r}")
+    if "assistant" in decoded_tail.lower():
+        raise ValueError(f"Assistant header token decoded in tail span: {decoded_tail!r}")
+    return tail_indices
+
+
+def resolve_expected_tail_token_ids(
+    tok,
+    prompt_text: str = POST_IMAGE_TAIL_PROMPT,
+    *,
+    n_tail: int = POST_IMAGE_TAIL_N,
+) -> list[int]:
+    """Return expected n_tail token IDs for prompt_text, rejecting any special/boundary tokens."""
+    prompt_ids = [int(x) for x in tok.encode(prompt_text, add_special_tokens=False)]
+    if len(prompt_ids) < n_tail:
+        raise ValueError(f"Encoded prompt_text shorter than n_tail={n_tail}: len={len(prompt_ids)}")
+    tail_ids = prompt_ids[-n_tail:]
+    special_ids: set[int] = {int(x) for x in (getattr(tok, "all_special_ids", None) or ()) if type(x) is int}
+    if any(tid in special_ids for tid in tail_ids):
+        raise ValueError(f"Expected prompt tail contains special token ID: {tail_ids!r}")
+    decoded_tail = tok.decode(tail_ids, skip_special_tokens=False)
+    for bad in _TAIL_FORBIDDEN_DECODED_SUBSTRINGS:
+        if bad in decoded_tail:
+            raise ValueError(f"Expected prompt tail contains forbidden marker {bad!r}: {decoded_tail!r}")
+    return tail_ids
 
 
 def _sha256_bytes(data: bytes) -> str:
@@ -413,17 +580,13 @@ def apply_pca_quant_codec(vecs, codec: Mapping[str, Any]):
     return q_latents, recon, packets, {"recon_mse": mse, "mean_cosine": mean_cos}
 
 
-def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str, Any]:
-    """Rule-based Japanese fact reader (NOT a human evaluation)."""
-    comp_claims = 0
-    comp_correct = 0
-    num_claims = 0
-    num_correct = 0
-    num_abs_errs: list[float] = []
-    recovered_features: set[str] = set()
+def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
+    """Parse comparative superlative mentions and signed numeric estimates per (feature, quadrant)."""
+    comp_by_feat: dict[str, list[str]] = {f: [] for f in FEATURES}
+    num_by_feat_quad: dict[str, dict[str, list[float]]] = {f: defaultdict(list) for f in FEATURES}
     superlative = r"(?:最も|一番|もっとも|最大)"
-    p_inline_num = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}(0\.\d+|1\.0+)")
-    p_fallback_num = re.compile(r"(?<![0-9.])(0\.\d+|1\.0+)(?![0-9])")
+    p_inline_num = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}?({_SIGNED_NUM_CORE})(?![0-9])")
+    p_fallback_num = re.compile(rf"(?<![0-9.])({_SIGNED_NUM_CORE})(?![0-9])")
     active_quad: str | None = None
 
     for raw_ln in text.splitlines():
@@ -448,53 +611,66 @@ def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str,
             no_conflict = (active_quad is not None) and not (clause_quads - {active_quad})
             clause_matched_num = False
             for feat, feat_re in _FEATURE_PATTERNS.items():
-                gold = oracle[feat]["argmax"]
                 p1 = re.compile(rf"{superlative}.{{0,8}}{feat_re}.{{0,18}}({_JA_QUAD_PATTERN})")
                 p2 = re.compile(rf"({_JA_QUAD_PATTERN}).{{0,18}}{superlative}.{{0,8}}{feat_re}")
                 matched_quads = [m.group(1) for m in p1.finditer(clause)] + [m.group(1) for m in p2.finditer(clause)]
                 if matched_quads:
-                    pred_q = JA_TO_QUADRANT[matched_quads[0]]
-                    comp_claims += 1
-                    if pred_q == gold:
-                        comp_correct += 1
-                        recovered_features.add(feat)
+                    comp_by_feat[feat].append(JA_TO_QUADRANT[matched_quads[0]])
                 if re.search(feat_re, clause):
                     matched_inline = False
                     for m in p_inline_num.finditer(clause):
-                        val = float(m.group(2))
-                        if 0.0 <= val <= 1.0:
+                        val = _parse_signed_unit_float(m.group(2))
+                        if _is_valid_feature_value(feat, val):
                             q_key = JA_TO_QUADRANT[m.group(1)]
-                            err = abs(val - float(oracle[feat]["values"][q_key]))
-                            num_claims += 1
-                            num_abs_errs.append(err)
+                            num_by_feat_quad[feat][q_key].append(val)
                             matched_inline = True
                             clause_matched_num = True
-                            if err <= 0.15:
-                                num_correct += 1
-                                recovered_features.add(feat)
                     if not matched_inline and no_conflict:
-                        p_ctx = re.compile(rf"{feat_re}[^0-9]{{0,48}}(?<![0-9.])(0\.\d+|1\.0+)(?![0-9])")
+                        p_ctx = re.compile(rf"{feat_re}[^0-9]{{0,48}}?(?<![0-9.])({_SIGNED_NUM_CORE})(?![0-9])")
                         for m in p_ctx.finditer(clause):
-                            val = float(m.group(1))
-                            if 0.0 <= val <= 1.0:
-                                err = abs(val - float(oracle[feat]["values"][active_quad]))
-                                num_claims += 1
-                                num_abs_errs.append(err)
+                            val = _parse_signed_unit_float(m.group(1))
+                            if _is_valid_feature_value(feat, val):
+                                num_by_feat_quad[feat][active_quad].append(val)
                                 clause_matched_num = True
-                                if err <= 0.15:
-                                    num_correct += 1
-                                    recovered_features.add(feat)
             if not clause_matched_num and len(line_feats) == 1 and no_conflict:
                 feat = line_feats[0]
                 for m in p_fallback_num.finditer(clause):
-                    val = float(m.group(1))
-                    if 0.0 <= val <= 1.0:
-                        err = abs(val - float(oracle[feat]["values"][active_quad]))
-                        num_claims += 1
-                        num_abs_errs.append(err)
-                        if err <= 0.15:
-                            num_correct += 1
-                            recovered_features.add(feat)
+                    val = _parse_signed_unit_float(m.group(1))
+                    if _is_valid_feature_value(feat, val):
+                        num_by_feat_quad[feat][active_quad].append(val)
+
+    return {
+        "comparative_winners": comp_by_feat,
+        "numeric_values": {f: {q: list(vs) for q, vs in d.items()} for f, d in num_by_feat_quad.items()},
+    }
+
+
+def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str, Any]:
+    """Rule-based Japanese fact reader (NOT a human evaluation)."""
+    parsed = _extract_japanese_feature_claims(text)
+    comp_claims = 0
+    comp_correct = 0
+    num_claims = 0
+    num_correct = 0
+    num_abs_errs: list[float] = []
+    recovered_features: set[str] = set()
+
+    for feat in FEATURES:
+        gold = oracle[feat]["argmax"]
+        for pred_q in parsed["comparative_winners"][feat]:
+            comp_claims += 1
+            if pred_q == gold:
+                comp_correct += 1
+                recovered_features.add(feat)
+        for q_key, vals in parsed["numeric_values"][feat].items():
+            ref_val = float(oracle[feat]["values"][q_key])
+            for val in vals:
+                err = abs(val - ref_val)
+                num_claims += 1
+                num_abs_errs.append(err)
+                if err <= 0.15:
+                    num_correct += 1
+                    recovered_features.add(feat)
 
     total_claims = comp_claims + num_claims
     total_correct = comp_correct + num_correct
@@ -510,6 +686,295 @@ def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str,
         "fact_recovery_rate": len(recovered_features) / len(FEATURES),
         "unparseable": total_claims == 0,
     }
+
+
+def audit_japanese_text_winner_recovery(
+    text: str, oracle: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """Reference-free unique-winner recovery audit across the 4 features.
+
+    Classifies each feature strictly from the message text (without consulting oracle)
+    into exactly one of: unique_winner, tied_winner, contradictory_winner, missing_winner.
+    """
+    parsed = _extract_japanese_feature_claims(text)
+    per_feature: dict[str, dict[str, Any]] = {}
+    counts = {
+        "unique_winner": 0,
+        "tied_winner": 0,
+        "contradictory_winner": 0,
+        "missing_winner": 0,
+        "unique_winner_correct": 0,
+    }
+    for feat in FEATURES:
+        comp_list = parsed["comparative_winners"][feat]
+        comp_set = set(comp_list)
+        if not comp_set:
+            comp_status, comp_winner = "none", None
+        elif len(comp_set) == 1:
+            comp_status, comp_winner = "unique", next(iter(comp_set))
+        else:
+            comp_status, comp_winner = "contradictory", None
+
+        q_vals = parsed["numeric_values"][feat]
+        if len(q_vals) < len(QUADRANTS):
+            num_status, num_winner = "missing", None
+        else:
+            all_single = all(len(set(q_vals[q])) == 1 for q in QUADRANTS)
+            strict_winners = [
+                q for q in QUADRANTS
+                if min(q_vals[q]) > max(max(q_vals[o]) for o in QUADRANTS if o != q)
+            ]
+            if len(strict_winners) == 1:
+                num_status, num_winner = "unique", strict_winners[0]
+            elif all_single:
+                single_map = {q: q_vals[q][0] for q in QUADRANTS}
+                max_v = max(single_map.values())
+                tied = [q for q in QUADRANTS if single_map[q] == max_v]
+                if len(tied) >= 2:
+                    num_status, num_winner = "tied", None
+                else:
+                    num_status, num_winner = "unique", tied[0]
+            else:
+                num_status, num_winner = "contradictory", None
+
+        if comp_status == "contradictory" or num_status == "contradictory":
+            status, pred_winner = "contradictory_winner", None
+        elif comp_status == "unique" and num_status == "unique":
+            if comp_winner == num_winner:
+                status, pred_winner = "unique_winner", comp_winner
+            else:
+                status, pred_winner = "contradictory_winner", None
+        elif comp_status == "unique" and num_status == "tied":
+            status, pred_winner = "contradictory_winner", None
+        elif comp_status == "unique":
+            status, pred_winner = "unique_winner", comp_winner
+        elif num_status == "unique":
+            status, pred_winner = "unique_winner", num_winner
+        elif num_status == "tied":
+            status, pred_winner = "tied_winner", None
+        else:
+            status, pred_winner = "missing_winner", None
+
+        counts[status] += 1
+        correct: bool | None = None
+        if oracle is not None:
+            gold = oracle[feat]["argmax"]
+            correct = (status == "unique_winner" and pred_winner == gold)
+            if correct:
+                counts["unique_winner_correct"] += 1
+        per_feature[feat] = {
+            "status": status,
+            "pred_winner": pred_winner,
+            "correct": correct,
+            "comparative_claims": len(comp_list),
+            "numeric_quadrants_covered": len(q_vals),
+        }
+
+    n_feat = len(FEATURES)
+    n_unique = counts["unique_winner"]
+    has_oracle = oracle is not None
+    return {
+        "reader": "automated_rule_reader_not_human",
+        "per_feature": per_feature,
+        "counts": {"total": n_feat, **counts},
+        "unique_winner_identifiable_rate": n_unique / n_feat,
+        "unique_winner_accuracy": (counts["unique_winner_correct"] / n_feat) if has_oracle else None,
+        "conditional_winner_accuracy": (
+            (counts["unique_winner_correct"] / n_unique) if (has_oracle and n_unique > 0) else (0.0 if (has_oracle and n_unique == 0) else None)
+        ),
+        "tied_winner_rate": counts["tied_winner"] / n_feat,
+        "missing_winner_rate": counts["missing_winner"] / n_feat,
+        "contradictory_winner_rate": counts["contradictory_winner"] / n_feat,
+    }
+
+
+def summarize_winner_recovery_with_receiver(
+    entries: Sequence[Mapping[str, Any]],
+    msg_map: Mapping[str, Mapping[str, Any]],
+    receiver_records: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    """Aggregate reference-free unique-winner recovery and paired receiver conditional accuracy."""
+    rec_by_key: dict[tuple[str, str], float] = {}
+    if receiver_records is not None:
+        for r in receiver_records:
+            rec_by_key[(r["child_id"], r["feature"])] = float(r["score"])
+
+    counts = {
+        "total": 0,
+        "unique_winner": 0,
+        "unique_winner_correct": 0,
+        "tied_winner": 0,
+        "missing_winner": 0,
+        "contradictory_winner": 0,
+    }
+    recv_correct_scores: list[float] = []
+    recv_not_correct_scores: list[float] = []
+    recv_by_bucket: dict[str, list[float]] = {
+        "unique_winner_correct": [],
+        "unique_winner_wrong": [],
+        "tied_winner": [],
+        "missing_winner": [],
+        "contradictory_winner": [],
+    }
+    for e in entries:
+        cid = e["child_id"]
+        res = audit_japanese_text_winner_recovery(msg_map[cid]["text"], e["oracles"])
+        for feat in FEATURES:
+            pf_item = res["per_feature"][feat]
+            st = pf_item["status"]
+            counts["total"] += 1
+            counts[st] += 1
+            is_corr = bool(pf_item["correct"])
+            if is_corr:
+                counts["unique_winner_correct"] += 1
+            if (cid, feat) in rec_by_key:
+                sc = rec_by_key[(cid, feat)]
+                if is_corr:
+                    recv_correct_scores.append(sc)
+                    recv_by_bucket["unique_winner_correct"].append(sc)
+                else:
+                    recv_not_correct_scores.append(sc)
+                    bname = "unique_winner_wrong" if st == "unique_winner" else st
+                    recv_by_bucket[bname].append(sc)
+
+    total = max(1, counts["total"])
+    n_unique = counts["unique_winner"]
+    out: dict[str, Any] = {
+        "reader": "automated_rule_reader_not_human",
+        "counts": counts,
+        "unique_winner_identifiable_rate": counts["unique_winner"] / total,
+        "unique_winner_accuracy": counts["unique_winner_correct"] / total,
+        "conditional_winner_accuracy": (counts["unique_winner_correct"] / n_unique) if n_unique > 0 else None,
+        "tied_winner_rate": counts["tied_winner"] / total,
+        "missing_winner_rate": counts["missing_winner"] / total,
+        "contradictory_winner_rate": counts["contradictory_winner"] / total,
+    }
+    if receiver_records is not None:
+        out["receiver_accuracy_when_winner_correct"] = (
+            (sum(recv_correct_scores) / len(recv_correct_scores)) if recv_correct_scores else None
+        )
+        out["n_winner_correct"] = len(recv_correct_scores)
+        out["receiver_accuracy_when_winner_not_correct"] = (
+            (sum(recv_not_correct_scores) / len(recv_not_correct_scores)) if recv_not_correct_scores else None
+        )
+        out["n_winner_not_correct"] = len(recv_not_correct_scores)
+        out["receiver_accuracy_by_bucket"] = {
+            k: {
+                "count": len(vs),
+                "mean_score": (sum(vs) / len(vs)) if vs else None,
+            }
+            for k, vs in recv_by_bucket.items()
+        }
+    return out
+
+
+def compute_feature_quadrant_balanced_accuracy(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Compute 4x4 feature x gold_quadrant balanced macro accuracy and per-cell counts."""
+    buckets: dict[tuple[str, str], list[float]] = {
+        (feat, quad): [] for feat in FEATURES for quad in QUADRANTS
+    }
+    for r in records:
+        key = (r["feature"], r["gold_quadrant"])
+        if key not in buckets:
+            raise ValueError(f"Unexpected (feature, gold_quadrant) cell: {key!r}")
+        buckets[key].append(float(r["score"]))
+    cells: dict[str, dict[str, dict[str, Any]]] = {}
+    non_empty_means: list[float] = []
+    per_feature_macro: dict[str, float | None] = {}
+    for feat in FEATURES:
+        row_means: list[float] = []
+        cells[feat] = {}
+        for quad in QUADRANTS:
+            vs = buckets[(feat, quad)]
+            m = (sum(vs) / len(vs)) if vs else None
+            cells[feat][quad] = {"count": len(vs), "mean_score": m}
+            if m is not None:
+                row_means.append(m)
+                non_empty_means.append(m)
+        per_feature_macro[feat] = (sum(row_means) / len(row_means)) if row_means else None
+    return {
+        "balanced_accuracy": (sum(non_empty_means) / len(non_empty_means)) if non_empty_means else None,
+        "non_empty_cells": len(non_empty_means),
+        "total_cells": len(FEATURES) * len(QUADRANTS),
+        "all_16_cells_present": len(non_empty_means) == len(FEATURES) * len(QUADRANTS),
+        "per_feature_balanced_accuracy": per_feature_macro,
+        "cells": cells,
+    }
+
+
+def evaluate_question_prior_baseline(
+    dev_entries: Sequence[Mapping[str, Any]],
+    eval_entries: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Fit per-feature majority quadrant on dev (ties broken by QUADRANTS order) and evaluate on eval."""
+    prior_map: dict[str, str] = {}
+    dev_counts: dict[str, dict[str, int]] = {}
+    for feat in FEATURES:
+        cnt = Counter(e["oracles"][feat]["argmax"] for e in dev_entries)
+        dev_counts[feat] = {q: int(cnt[q]) for q in QUADRANTS}
+        prior_map[feat] = max(QUADRANTS, key=lambda q: (cnt[q], -QUADRANTS.index(q)))
+
+    records: list[dict[str, Any]] = []
+    for e in eval_entries:
+        for feat in FEATURES:
+            gold = e["oracles"][feat]["argmax"]
+            pred = prior_map[feat]
+            sc = 1.0 if pred == gold else 0.0
+            records.append({
+                "child_id": e["child_id"],
+                "parent_id": e["parent_id"],
+                "stratum": e["stratum"],
+                "feature": feat,
+                "gold_quadrant": gold,
+                "pred_quadrant": pred,
+                "score": sc,
+            })
+    correct = int(sum(r["score"] for r in records))
+    total = len(records)
+    pmap = _parent_scores_from_records(records)
+    ordered = sorted(eval_entries, key=lambda x: x["child_id"])
+    contrast_audit = pf.evaluate_same_image_feature_contrasts(
+        [e["oracles"] for e in ordered],
+        [dict(prior_map) for _ in ordered],
+    )
+    pair_both_count = int(round(
+        contrast_audit["decoupled_pair_both_correct_rate"] * contrast_audit["total_decoupled_pairs"]
+    ))
+    per_feature = {
+        feat: sum(r["score"] for r in records if r["feature"] == feat) / max(1, sum(r["feature"] == feat for r in records))
+        for feat in FEATURES
+    }
+    return {
+        "prior_by_feature": prior_map,
+        "dev_counts_by_feature": dev_counts,
+        "correct": correct,
+        "total": total,
+        "accuracy": (correct / total) if total else None,
+        "parent_mean_accuracy": (sum(v["mean_score"] for v in pmap.values()) / len(pmap)) if pmap else None,
+        "per_feature_accuracy": per_feature,
+        "decoupled_pair_both_correct_count": pair_both_count,
+        "total_decoupled_pairs": contrast_audit["total_decoupled_pairs"],
+        "decoupled_pair_both_correct_rate": contrast_audit["decoupled_pair_both_correct_rate"],
+        "same_image_feature_contrasts": contrast_audit,
+        "balanced_4x4": compute_feature_quadrant_balanced_accuracy(records),
+    }
+
+
+def evaluate_start_conditions(
+    direct_accuracy: float,
+    numeric_accuracy: float,
+    none_accuracy: float,
+    none_ci_lower95: float | None = None,
+) -> tuple[bool, bool]:
+    """Evaluate tightened Section 16 start conditions (none_text 95% CI lower bound must be <= 0.25)."""
+    bias_or_leakage_flag = (none_ci_lower95 is not None) and (none_ci_lower95 > 0.25)
+    start_ok = (
+        direct_accuracy >= 0.75
+        and numeric_accuracy >= 0.90
+        and abs(none_accuracy - 0.25) <= 0.10
+        and not bias_or_leakage_flag
+    )
+    return start_ok, bias_or_leakage_flag
 
 
 def stratified_paired_bootstrap_bonferroni(
@@ -1271,13 +1736,30 @@ def _extract_vision_merger_4x4(model, processor, rgb):
         return pf.pool_spatial_grid(out.image_outputs.pooler_output[0], (14, 14), (0, 3, 7, 10, 14)).detach()
 
 
-def _extract_sender_signals(model, processor, rgb, layer_indices: Sequence[int]) -> dict[str, Any]:
+def _extract_sender_signals(
+    model,
+    processor,
+    rgb,
+    layer_indices: Sequence[int],
+    *,
+    expected_tail_token_ids: Sequence[int] | None = None,
+) -> dict[str, Any]:
     import torch
 
     cfg = model.config
+    tok = processor.tokenizer
     chat = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": POST_IMAGE_TAIL_PROMPT}]}]
     rendered = processor.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
     batch = processor(text=[rendered], images=[rgb], return_tensors="pt").to("cuda")
+    input_ids_row = batch["input_ids"][0].tolist()
+    tail_indices = resolve_post_image_tail_indices(
+        input_ids_row, tok, int(cfg.image_token_id), POST_IMAGE_TAIL_PROMPT, n_tail=POST_IMAGE_TAIL_N
+    )
+    tail_token_ids = [int(input_ids_row[i]) for i in tail_indices]
+    if expected_tail_token_ids is not None and tail_token_ids != [int(x) for x in expected_tail_token_ids]:
+        raise ValueError(
+            f"Resolved tail_token_ids mismatch: {tail_token_ids!r} vs expected {list(expected_tail_token_ids)!r}"
+        )
     mask = batch["input_ids"] == cfg.image_token_id
     with torch.inference_mode():
         model.model.rope_deltas = None
@@ -1292,8 +1774,9 @@ def _extract_sender_signals(model, processor, rgb, layer_indices: Sequence[int])
             dim=0,
         ).detach().cpu()
         signals["decoder_4layer_2x2"] = dec_4x2
+        idx_t = torch.tensor(tail_indices, dtype=torch.long, device=batch["input_ids"].device)
         tail_4x4 = torch.cat(
-            [out.hidden_states[idx][0, -4:, :].detach().cpu() for idx in layer_indices],
+            [out.hidden_states[idx][0].index_select(0, idx_t).detach().cpu() for idx in layer_indices],
             dim=0,
         )
         signals["post_image_tail_4x4"] = tail_4x4
@@ -1669,10 +2152,15 @@ def _run_start_check(args) -> dict[str, Any]:
                 d_sum = _summarize_arm_records(dev_direct, entries_by_id, diff_medians, diff_quartiles)
                 n_sum = _summarize_arm_records(dev_numeric, entries_by_id, diff_medians, diff_quartiles)
                 z_sum = _summarize_arm_records(dev_none, entries_by_id, diff_medians, diff_quartiles)
-                start_ok = (
-                    d_sum["accuracy"] >= 0.75
-                    and n_sum["accuracy"] >= 0.90
-                    and abs(z_sum["accuracy"] - 0.25) <= 0.10
+                z_parent = _parent_scores_from_records(dev_none)
+                z_pids = sorted(z_parent)
+                z_boot = stratified_paired_bootstrap_bonferroni(
+                    {"none_text": [z_parent[p]["mean_score"] for p in z_pids]},
+                    [z_parent[p]["stratum"] for p in z_pids],
+                    draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=1,
+                )["differences"]["none_text"]
+                start_ok, none_bias_flag = evaluate_start_conditions(
+                    d_sum["accuracy"], n_sum["accuracy"], z_sum["accuracy"], z_boot["lower95"]
                 )
                 per_feat_start = {
                     feat: {
@@ -1713,6 +2201,8 @@ def _run_start_check(args) -> dict[str, Any]:
                         "vision_merger_4x4_swapped": _summarize_arm_records(dev_vm_swap, entries_by_id, diff_medians, diff_quartiles),
                     },
                     "start_conditions_met": start_ok,
+                    "none_text_bootstrap_95": z_boot,
+                    "none_text_bias_or_leakage_flag": none_bias_flag,
                     "per_feature_start_conditions": per_feat_start,
                     "vram_stress": {
                         "eval_peak_reserved_bytes": peak_after_eval,
@@ -2072,14 +2562,21 @@ def _expected_signal_meta(
     model_key: str,
     revision: str,
     layer_indices: Sequence[int],
+    *,
+    tail_extraction_mode: str = TAIL_EXTRACTION_MODE,
+    tail_token_ids: Sequence[int] | None = None,
 ) -> dict[str, Any]:
-    return {
+    meta: dict[str, Any] = {
         "child_id": entry["child_id"],
         "srgb_448_sha256": entry["srgb_448_sha256"],
         "model_key": model_key,
         "revision": revision,
         "layer_indices": [int(x) for x in layer_indices],
+        "tail_extraction_mode": tail_extraction_mode,
     }
+    if tail_token_ids is not None:
+        meta["tail_token_ids"] = [int(x) for x in tail_token_ids]
+    return meta
 
 
 def _expected_signal_keys(layer_indices: Sequence[int]) -> tuple[str, ...]:
@@ -2196,13 +2693,20 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         layer_indices = [n_layers // 4, n_layers // 2, (3 * n_layers) // 4, n_layers]
         d_dim = int(model.config.text_config.hidden_size)
         eos_ids = _eos_token_ids(model, processor)
+        expected_tail_token_ids = resolve_expected_tail_token_ids(
+            processor.tokenizer, POST_IMAGE_TAIL_PROMPT, n_tail=POST_IMAGE_TAIL_N
+        )
         try:
             t0 = time.perf_counter()
             # Extract internal states (resumable per child_id; re-extract if _meta missing or mismatched).
             for i_s, e in enumerate(sel_entries):
                 cid = e["child_id"]
                 pt_path = sig_dir / f"{cid}.pt"
-                exp_meta = _expected_signal_meta(e, mk, snap["revision"], layer_indices)
+                exp_meta = _expected_signal_meta(
+                    e, mk, snap["revision"], layer_indices,
+                    tail_extraction_mode=TAIL_EXTRACTION_MODE,
+                    tail_token_ids=expected_tail_token_ids,
+                )
                 need_extract = not pt_path.is_file()
                 if not need_extract:
                     try:
@@ -2211,7 +2715,10 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         need_extract = True
                 if need_extract:
                     rgb = _load_pil_image(args.image_dir, e)
-                    sigs = _extract_sender_signals(model, processor, rgb, layer_indices)
+                    sigs = _extract_sender_signals(
+                        model, processor, rgb, layer_indices,
+                        expected_tail_token_ids=expected_tail_token_ids,
+                    )
                     torch.save({"_meta": exp_meta, **sigs}, pt_path)
                 if (i_s + 1) % 64 == 0 or (i_s + 1) == len(sel_entries):
                     print(f"[extract-gen] {mk}: signals {i_s + 1}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
@@ -2433,6 +2940,8 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         "repo": snap["repo"],
         "revision": snap["revision"],
         "layer_indices": layer_indices,
+        "tail_extraction_mode": TAIL_EXTRACTION_MODE,
+        "tail_token_ids": expected_tail_token_ids,
         "manifest_sha256": manifest_sha,
         "prereg_path": prereg_posix,
         "prereg_sha256": prereg_sha,
@@ -2473,29 +2982,60 @@ def _compute_text_mean_embed(model, processor, text: str):
     return torch.stack(pooled, dim=0).to(dtype=torch.bfloat16).detach().cpu()
 
 
+def _compute_receiver_total_input_tokens_mean(
+    tok,
+    msg_map: Mapping[str, Mapping[str, Any]],
+    entries: Sequence[Mapping[str, Any]] | None = None,
+) -> float:
+    """Compute mean total receiver input tokens across all (child_id, feature, cyclic shift) prompts."""
+    cids = [e["child_id"] for e in entries] if entries is not None else sorted(msg_map)
+    total_len = 0
+    count = 0
+    for cid in cids:
+        m_rec = msg_map.get(cid)
+        if m_rec is None:
+            continue
+        m_text = m_rec["text"]
+        prefix = f"送信者からの説明:\n{m_text}\n" if m_text else ""
+        for feat in FEATURES:
+            for shift in range(4):
+                qt, _ = build_feature_question(feat, shift)
+                chat = [{"role": "user", "content": prefix + qt}]
+                rendered = tok.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
+                total_len += len(tok.encode(rendered, add_special_tokens=False))
+                count += 1
+    return (total_len / count) if count else 0.0
+
+
 def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int | None = None, byte_limit: int | None = None) -> dict[str, Any] | None:
     if gen_rec is None:
         return None
     raw_ids = gen_rec["token_ids"]
+    sender_gen_len = len(raw_ids)
+    sender_stop = str(gen_rec["stop_reason"])
+    sender_ended_with_eos = (sender_stop == "eos")
     if token_limit is not None:
         ids = raw_ids[:token_limit]
         text = tok.decode(ids, skip_special_tokens=True)
-        truncated = (len(raw_ids) > token_limit) or (len(raw_ids) == token_limit and gen_rec["stop_reason"] != "eos")
+        body_ids = tok.encode(text, add_special_tokens=False)
+        truncated = (len(raw_ids) > token_limit) or (len(raw_ids) == token_limit and sender_stop != "eos")
         reached = len(raw_ids) >= token_limit
-        stop = "max_new_tokens" if truncated else gen_rec["stop_reason"]
+        stop = "max_new_tokens" if truncated else sender_stop
     elif byte_limit is not None:
         text, _ = truncate_utf8_bytes(gen_rec["text"], byte_limit)
-        ids = tok.encode(text, add_special_tokens=False)
+        body_ids = tok.encode(text, add_special_tokens=False)
+        ids = body_ids
         raw_b = len(gen_rec["text"].encode("utf-8"))
         truncated = raw_b > byte_limit
         reached = raw_b >= byte_limit
-        stop = "byte_limit" if truncated else gen_rec["stop_reason"]
+        stop = "byte_limit" if truncated else sender_stop
     else:
         ids = raw_ids
         text = gen_rec["text"]
-        truncated = gen_rec["stop_reason"] == "max_new_tokens"
+        body_ids = tok.encode(text, add_special_tokens=False)
+        truncated = sender_stop == "max_new_tokens"
         reached = truncated
-        stop = gen_rec["stop_reason"]
+        stop = sender_stop
     utf8_b = len(text.encode("utf-8"))
     tok_id_b = len(ids) * 4
     return {
@@ -2503,16 +3043,34 @@ def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int
         "token_limit": token_limit,
         "byte_limit": byte_limit,
         "generated_tokens": int(gen_rec["generated_tokens"]),
+        "sender_generated_token_ids_len": sender_gen_len,
+        "sender_ended_with_eos": bool(sender_ended_with_eos),
+        "sender_stop_reason": sender_stop,
         "sent_tokens": len(ids),
         "receiver_read_tokens": len(ids),
+        "receiver_body_tokens": len(body_ids),
         "receiver_truncated": bool(truncated),
+        "body_truncated_for_delivery": bool(truncated),
         "reached_limit": bool(reached),
         "stop_reason": stop,
         "utf8_bytes": utf8_b,
+        "sent_utf8_bytes": utf8_b,
         "token_id_bytes": tok_id_b,
         "wire_bits": utf8_b * 8,
         "sender_forward_calls": int(gen_rec["sender_forward_calls"]),
     }
+
+
+def _compute_best_ja_embed_arm(dev_sel: Mapping[str, Any]) -> str:
+    arm_sum_dev = dev_sel.get("arm_summaries_dev")
+    if not isinstance(arm_sum_dev, Mapping):
+        raise ValueError("dev_selection.json missing arm_summaries_dev mapping")
+    embed_cands = ("free_ja_256_embed_linear", "structured_ja_256_embed_linear")
+    for cand in embed_cands:
+        entry = arm_sum_dev.get(cand)
+        if not isinstance(entry, Mapping) or "accuracy" not in entry:
+            raise ValueError(f"dev_selection.json arm_summaries_dev missing accuracy for {cand!r}")
+    return max(embed_cands, key=lambda k: float(arm_sum_dev[k]["accuracy"]))
 
 
 def _run_train_and_eval(args) -> dict[str, Any]:
@@ -2532,19 +3090,29 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     split_mode = args.split
     mk = args.model_key
     prereg_sha = None
+    prereg_text = None
     dev_sel = None
+    dev_sel_sha = None
     if split_mode == "v5_eval":
         if not args.prereg_path or not Path(args.prereg_path).is_file():
             raise ValueError("--prereg-path pointing to a frozen preregistration file is required before running v5_eval")
-        prereg_sha = _sha256_file(Path(args.prereg_path))
+        prereg_file = Path(args.prereg_path)
+        prereg_sha = _sha256_file(prereg_file)
+        prereg_text = prereg_file.read_text(encoding="utf-8")
         dev_sel_path = args.out_dir / "dev_selection.json"
         if not dev_sel_path.is_file():
             raise FileNotFoundError(f"Missing dev_selection.json required for v5_eval: {dev_sel_path}")
-        dev_sel = json.loads(dev_sel_path.read_text(encoding="utf-8"))
+        dev_sel_raw = dev_sel_path.read_bytes()
+        if b"\r" in dev_sel_raw:
+            raise ValueError("CR byte found in dev_selection.json")
+        dev_sel_sha = _sha256_bytes(dev_sel_raw)
+        dev_sel = json.loads(dev_sel_raw.decode("utf-8"))
         if dev_sel.get("manifest_sha256") != manifest_sha:
             raise ValueError("dev_selection.json manifest_sha256 mismatch")
         if dev_sel.get("model_key") != mk:
             raise ValueError(f"dev_selection.json model_key mismatch: {dev_sel.get('model_key')!r} vs {mk!r}")
+        if dev_sel_sha not in prereg_text:
+            raise ValueError(f"dev_selection.json SHA-256 ({dev_sel_sha}) not recorded in preregistration markdown")
     target_entries = dev_entries if split_mode == "dev" else eval_entries
     donors = build_cross_parent_donor_map(target_entries)
 
@@ -2574,12 +3142,20 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 f"Missing frozen dev-trained adapter cache required for v5_eval: {adapter_cache_path}"
             )
         adapters_sha = _sha256_file(adapter_cache_path)
+        if adapters_sha not in prereg_text:
+            raise ValueError(
+                f"Frozen adapter cache {adapter_cache_path.name} SHA-256 ({adapters_sha}) not recorded in preregistration markdown"
+            )
         saved_adapters = torch.load(adapter_cache_path, map_location="cpu", weights_only=True)
         if (saved_adapters.get("manifest_sha256") != manifest_sha
                 or saved_adapters.get("model_key") != mk
                 or saved_adapters.get("best_1layer_key") != dev_sel["best_1layer_key"]
                 or saved_adapters.get("best_decoder_arm") != dev_sel["best_decoder_arm"]):
             raise ValueError("Frozen adapter cache metadata mismatch against dev_selection.json")
+        if saved_adapters.get("tail_extraction_mode") != TAIL_EXTRACTION_MODE:
+            raise ValueError(
+                f"Frozen adapter cache tail_extraction_mode mismatch: {saved_adapters.get('tail_extraction_mode')!r} vs {TAIL_EXTRACTION_MODE!r}"
+            )
 
     with gpu_lock(label="v5_study"):
         model, processor, snap = _load_vl_model(mk, model_dir)
@@ -2591,10 +3167,21 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         d_dim = int(model.config.text_config.hidden_size)
         if snap["revision"] != expected_rev or snap["sha256"] != expected_model_sha:
             raise ValueError("Loaded model metadata mismatch against models.json")
+        expected_tail_token_ids = resolve_expected_tail_token_ids(
+            processor.tokenizer, POST_IMAGE_TAIL_PROMPT, n_tail=POST_IMAGE_TAIL_N
+        )
+        if split_mode == "v5_eval" and saved_adapters.get("tail_token_ids") != expected_tail_token_ids:
+            raise ValueError(
+                f"Frozen adapter cache tail_token_ids mismatch: {saved_adapters.get('tail_token_ids')!r} vs {expected_tail_token_ids!r}"
+            )
         sig_loaded = {
             e["child_id"]: _load_and_validate_signal_pt(
                 sig_dir / f"{e['child_id']}.pt",
-                _expected_signal_meta(e, mk, snap["revision"], layer_indices),
+                _expected_signal_meta(
+                    e, mk, snap["revision"], layer_indices,
+                    tail_extraction_mode=TAIL_EXTRACTION_MODE,
+                    tail_token_ids=expected_tail_token_ids,
+                ),
                 expected_d_dim=d_dim,
             )
             for e in needed
@@ -2672,6 +3259,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 "model_sha256": snap["sha256"],
                 "split_mode": split_mode,
                 "gen_format_version": GEN_FORMAT_VERSION,
+                "tail_extraction_mode": TAIL_EXTRACTION_MODE,
+                "tail_token_ids": expected_tail_token_ids,
                 "prereg_sha256": prereg_sha,
             }
             if split_mode == "v5_eval":
@@ -2854,13 +3443,27 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 else:
                     arm_records[name] = eval_text_arm(m_map)
                     audits = [audit_japanese_text_facts(m_map[e["child_id"]]["text"], e["oracles"]) for e in target_entries]
+                    winner_sum = summarize_winner_recovery_with_receiver(
+                        target_entries, m_map, arm_records[name]
+                    )
+                    first_v = next(iter(m_map.values()))
+                    stop_counts_j = dict(sorted(Counter(v["sender_stop_reason"] for v in m_map.values()).items()))
                     msg_stats[name] = {
                         "count": len(m_map),
+                        "token_limit": first_v["token_limit"],
+                        "byte_limit": first_v["byte_limit"],
                         "mean_sent_tokens": sum(v["sent_tokens"] for v in m_map.values()) / len(m_map),
+                        "mean_sender_generated_token_ids_len": sum(v["sender_generated_token_ids_len"] for v in m_map.values()) / len(m_map),
+                        "sender_ended_with_eos_rate": sum(v["sender_ended_with_eos"] for v in m_map.values()) / len(m_map),
+                        "sender_stop_reason_counts": stop_counts_j,
                         "mean_utf8_bytes": sum(v["utf8_bytes"] for v in m_map.values()) / len(m_map),
+                        "mean_sent_utf8_bytes": sum(v["sent_utf8_bytes"] for v in m_map.values()) / len(m_map),
                         "mean_wire_bits": sum(v["wire_bits"] for v in m_map.values()) / len(m_map),
                         "max_utf8_bytes": max(v["utf8_bytes"] for v in m_map.values()),
                         "truncated_rate": sum(v["receiver_truncated"] for v in m_map.values()) / len(m_map),
+                        "body_truncated_for_delivery_rate": sum(v["body_truncated_for_delivery"] for v in m_map.values()) / len(m_map),
+                        "mean_receiver_body_tokens": sum(v["receiver_body_tokens"] for v in m_map.values()) / len(m_map),
+                        "receiver_total_input_tokens_mean": _compute_receiver_total_input_tokens_mean(tok, m_map, target_entries),
                         "eos_stop_rate": sum(v["stop_reason"] == "eos" for v in m_map.values()) / len(m_map),
                         "limit_stop_rate": sum(v["stop_reason"] in ("max_new_tokens", "byte_limit") for v in m_map.values()) / len(m_map),
                         "mean_sender_forward_calls": sum(v["sender_forward_calls"] for v in m_map.values()) / len(m_map),
@@ -2873,6 +3476,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                             sum(a["claim_correct"] for a in audits) / max(1, sum(a["extracted_claims"] for a in audits))
                         ),
                         "unparseable_rate": sum(a["unparseable"] for a in audits) / len(audits),
+                        "winner_recovery": winner_sum,
                     }
                     _clear_cuda()
                     vtag_j = _vram_te(f"{mk}_s3_{name}")
@@ -3044,10 +3648,16 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 acc_q = sum(r["score"] for r in arm_records[q_name]) / len(arm_records[q_name])
                 print(f"[train-eval] {mk} {split_mode}: step6 {q_name} acc={acc_q:.4f} {_vram_te(f'{mk}_s6_{q_name}')} ({time.perf_counter()-t_te:.1f}s)", flush=True)
             if split_mode == "dev":
+                for t_key in ("post_image_tail_4x4_linear", "quant_32_linear", "quant_128_linear"):
+                    if t_key in train_metas and isinstance(train_metas[t_key], dict):
+                        train_metas[t_key]["tail_extraction_mode"] = TAIL_EXTRACTION_MODE
+                        train_metas[t_key]["tail_token_ids"] = expected_tail_token_ids
                 adapter_cache_path.parent.mkdir(parents=True, exist_ok=True)
                 torch.save({
                     "manifest_sha256": manifest_sha,
                     "model_key": mk,
+                    "tail_extraction_mode": TAIL_EXTRACTION_MODE,
+                    "tail_token_ids": expected_tail_token_ids,
                     "best_1layer_key": best_1layer_key,
                     "best_decoder_arm": best_dec_arm,
                     "best_ja_arm": best_ja_arm,
@@ -3083,6 +3693,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             "gate_verdict_allowed": False,
             "model_key": mk,
             "manifest_sha256": manifest_sha,
+            "tail_extraction_mode": TAIL_EXTRACTION_MODE,
+            "tail_token_ids": expected_tail_token_ids,
             "best_1layer_key": best_1layer_key,
             "layer_dev_accuracies": layer_dev_accs,
             "best_decoder_arm": best_dec_arm,
@@ -3101,7 +3713,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     pids = sorted(parent_by_arm["none_text"])
     strata = [parent_by_arm["none_text"][p]["stratum"] for p in pids]
     best_dec_swap = best_dec_arm.replace("_linear", "_swapped")
-    best_ja_embed = "structured_ja_256_embed_linear" if best_ja_arm.startswith("structured") else "free_ja_256_embed_linear"
+    best_ja_embed = _compute_best_ja_embed_arm(dev_sel)
     diffs = {
         "best_decoder_minus_none": [parent_by_arm[best_dec_arm][p]["mean_score"] - parent_by_arm["none_text"][p]["mean_score"] for p in pids],
         "best_decoder_minus_swapped": [parent_by_arm[best_dec_arm][p]["mean_score"] - parent_by_arm[best_dec_swap][p]["mean_score"] for p in pids],
@@ -3174,6 +3786,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         "manifest_sha256": manifest_sha,
         "prereg_path": Path(args.prereg_path).as_posix(),
         "prereg_sha256": prereg_sha,
+        "tail_extraction_mode": TAIL_EXTRACTION_MODE,
+        "tail_token_ids": expected_tail_token_ids,
         "best_1layer_key": best_1layer_key,
         "best_decoder_arm": best_dec_arm,
         "best_decoder_swapped_arm": best_dec_swap,
@@ -3228,12 +3842,52 @@ def verify_v5_summary(
             raise ValueError("manifest_sha256 mismatch")
         expected_eval_parents = len({e["parent_id"] for e in m_entries if e["split"] == "v5_eval"})
     prereg_p = meta.get("prereg_path")
-    if prereg_p:
-        prereg_file = Path(prereg_p)
-        if not prereg_file.is_file():
-            raise ValueError(f"Recorded prereg_path missing on disk: {prereg_p!r}")
-        if meta.get("prereg_sha256") != _sha256_file(prereg_file):
-            raise ValueError("prereg_sha256 mismatch")
+    if not isinstance(prereg_p, str) or not prereg_p.strip():
+        raise ValueError(f"Non-empty prereg_path is required in v5_summary.json, got {prereg_p!r}")
+    prereg_file = Path(prereg_p)
+    if not prereg_file.is_file():
+        raise ValueError(f"Recorded prereg_path missing on disk: {prereg_p!r}")
+    if meta.get("prereg_sha256") != _sha256_file(prereg_file):
+        raise ValueError("prereg_sha256 mismatch")
+    prereg_text = prereg_file.read_text(encoding="utf-8")
+
+    dev_sel_path = summary_path.parent / "dev_selection.json"
+    if not dev_sel_path.is_file():
+        raise ValueError(f"Missing dev_selection.json alongside summary: {dev_sel_path}")
+    dev_sel_raw = dev_sel_path.read_bytes()
+    if b"\r" in dev_sel_raw:
+        raise ValueError("CR byte found in dev_selection.json")
+    dev_sel_sha = _sha256_bytes(dev_sel_raw)
+    dev_sel = json.loads(dev_sel_raw.decode("utf-8"))
+    if dev_sel.get("manifest_sha256") != meta.get("manifest_sha256"):
+        raise ValueError("dev_selection.json manifest_sha256 mismatch against v5_summary.json")
+    if dev_sel.get("model_key") != mk:
+        raise ValueError(f"dev_selection.json model_key mismatch: {dev_sel.get('model_key')!r} vs {mk!r}")
+    if dev_sel_sha not in prereg_text:
+        raise ValueError(f"dev_selection.json SHA-256 ({dev_sel_sha}) not recorded in preregistration markdown")
+
+    exp_best_1layer = dev_sel.get("best_1layer_key")
+    exp_best_dec = dev_sel.get("best_decoder_arm")
+    if not isinstance(exp_best_1layer, str) or not exp_best_1layer:
+        raise ValueError("Invalid best_1layer_key in dev_selection.json")
+    if not isinstance(exp_best_dec, str) or "_linear" not in exp_best_dec:
+        raise ValueError("Invalid best_decoder_arm in dev_selection.json")
+    exp_best_swap = exp_best_dec.replace("_linear", "_swapped")
+    exp_best_ja = dev_sel.get("best_ja_arm")
+    if not isinstance(exp_best_ja, str) or not exp_best_ja:
+        raise ValueError("Invalid best_ja_arm in dev_selection.json")
+    exp_best_ja_emb = _compute_best_ja_embed_arm(dev_sel)
+    for field, exp_val in (
+        ("best_1layer_key", exp_best_1layer),
+        ("best_decoder_arm", exp_best_dec),
+        ("best_decoder_swapped_arm", exp_best_swap),
+        ("best_ja_arm", exp_best_ja),
+        ("best_ja_embed_arm", exp_best_ja_emb),
+    ):
+        if meta.get(field) != exp_val:
+            raise ValueError(f"{field} mismatch against dev_selection.json: {meta.get(field)!r} vs {exp_val!r}")
+        if exp_val not in prereg_text:
+            raise ValueError(f"{field} value {exp_val!r} not recorded in preregistration markdown")
     csv_name = meta.get("parents_csv")
     if not isinstance(csv_name, str) or Path(csv_name).name != csv_name:
         raise ValueError(f"Invalid parents_csv reference: {csv_name!r}")
@@ -3437,13 +4091,25 @@ def recompute_cached_eval_summaries(
         _check_legacy_ckpt_meta(obj_j["ckpt_meta"], f"s3_{name}.json")
         arm_records[name] = obj_j["records"]
         audits = [audit_japanese_text_facts(m_map[e["child_id"]]["text"], e["oracles"]) for e in eval_entries]
+        winner_sum = summarize_winner_recovery_with_receiver(eval_entries, m_map, arm_records[name])
+        first_v = next(iter(m_map.values()))
+        stop_counts_j = dict(sorted(Counter(v["sender_stop_reason"] for v in m_map.values()).items()))
         msg_stats[name] = {
             "count": len(m_map),
+            "token_limit": first_v["token_limit"],
+            "byte_limit": first_v["byte_limit"],
             "mean_sent_tokens": sum(v["sent_tokens"] for v in m_map.values()) / len(m_map),
+            "mean_sender_generated_token_ids_len": sum(v["sender_generated_token_ids_len"] for v in m_map.values()) / len(m_map),
+            "sender_ended_with_eos_rate": sum(v["sender_ended_with_eos"] for v in m_map.values()) / len(m_map),
+            "sender_stop_reason_counts": stop_counts_j,
             "mean_utf8_bytes": sum(v["utf8_bytes"] for v in m_map.values()) / len(m_map),
+            "mean_sent_utf8_bytes": sum(v["sent_utf8_bytes"] for v in m_map.values()) / len(m_map),
             "mean_wire_bits": sum(v["wire_bits"] for v in m_map.values()) / len(m_map),
             "max_utf8_bytes": max(v["utf8_bytes"] for v in m_map.values()),
             "truncated_rate": sum(v["receiver_truncated"] for v in m_map.values()) / len(m_map),
+            "body_truncated_for_delivery_rate": sum(v["body_truncated_for_delivery"] for v in m_map.values()) / len(m_map),
+            "mean_receiver_body_tokens": sum(v["receiver_body_tokens"] for v in m_map.values()) / len(m_map),
+            "receiver_total_input_tokens_mean": _compute_receiver_total_input_tokens_mean(tok, m_map, eval_entries),
             "eos_stop_rate": sum(v["stop_reason"] == "eos" for v in m_map.values()) / len(m_map),
             "limit_stop_rate": sum(v["stop_reason"] in ("max_new_tokens", "byte_limit") for v in m_map.values()) / len(m_map),
             "mean_sender_forward_calls": sum(v["sender_forward_calls"] for v in m_map.values()) / len(m_map),
@@ -3456,6 +4122,7 @@ def recompute_cached_eval_summaries(
                 sum(a["claim_correct"] for a in audits) / max(1, sum(a["extracted_claims"] for a in audits))
             ),
             "unparseable_rate": sum(a["unparseable"] for a in audits) / len(audits),
+            "winner_recovery": winner_sum,
         }
 
     for stem in ("free_ja", "structured_ja"):
@@ -3536,6 +4203,7 @@ def recompute_cached_eval_summaries(
     with tempfile.TemporaryDirectory() as tmp_dir:
         tmp_root = Path(tmp_dir)
         shutil.copy2(csv_path, tmp_root / csv_path.name)
+        shutil.copy2(out_dir / "dev_selection.json", tmp_root / "dev_selection.json")
         tmp_summary = tmp_root / "v5_summary.json"
         _write_json_lf(tmp_summary, new_summary)
         verified = verify_v5_summary(tmp_summary, manifest_path=manifest_path)

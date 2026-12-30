@@ -230,8 +230,7 @@ class VisionV5Tests(unittest.TestCase):
                 "model_key": "2b",
                 "model_sha256": models["2b"]["sha256"],
                 "manifest_sha256": "0" * 64,
-                "prereg_path": "",
-                "prereg_sha256": None,
+                "best_1layer_key": "decoder_layer12_4x4",
                 "best_decoder_arm": "decoder_1layer_4x4_linear",
                 "best_decoder_swapped_arm": "decoder_1layer_4x4_swapped",
                 "best_ja_arm": "free_ja_256",
@@ -246,6 +245,36 @@ class VisionV5Tests(unittest.TestCase):
                 "peak_reserved_bytes": 1000,
                 "limit_bytes": 2000,
             }
+            dev_sel = {
+                "protocol": "v5_dev_selection_v1",
+                "gate_verdict_allowed": False,
+                "model_key": "2b",
+                "manifest_sha256": "0" * 64,
+                "best_1layer_key": "decoder_layer12_4x4",
+                "best_decoder_arm": "decoder_1layer_4x4_linear",
+                "best_ja_arm": "free_ja_256",
+                "arm_summaries_dev": {
+                    "free_ja_256_embed_linear": {"accuracy": 0.40},
+                    "structured_ja_256_embed_linear": {"accuracy": 0.25},
+                },
+            }
+            dev_sel_path = td / "dev_selection.json"
+            dev_sel_sha = v5._write_json_lf(dev_sel_path, dev_sel)
+            prereg_path = td / "prereg.md"
+            prereg_text = (
+                f"# Frozen Test Prereg\n"
+                f"- dev_selection.json: `{dev_sel_sha}`\n"
+                f"- best_1layer_key: `decoder_layer12_4x4`\n"
+                f"- best_decoder_arm: `decoder_1layer_4x4_linear`\n"
+                f"- best_decoder_swapped_arm: `decoder_1layer_4x4_swapped`\n"
+                f"- best_ja_arm: `free_ja_256`\n"
+                f"- best_ja_embed_arm: `free_ja_256_embed_linear`\n"
+            )
+            prereg_raw = prereg_text.encode("utf-8")
+            prereg_path.write_bytes(prereg_raw)
+            summary["prereg_path"] = prereg_path.as_posix()
+            summary["prereg_sha256"] = hashlib.sha256(prereg_raw).hexdigest()
+
             s_path = td / "v5_summary.json"
             v5._write_json_lf(s_path, summary)
             ok = v5.verify_v5_summary(s_path)
@@ -278,6 +307,33 @@ class VisionV5Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "prereg_path missing"):
                 v5.verify_v5_summary(bad_p_path)
 
+            # prereg_path=None and prereg_path="" must be rejected.
+            for label_p, bad_val in (("none", None), ("empty", "")):
+                bad_np = json.loads(s_path.read_text(encoding="utf-8"))
+                bad_np["prereg_path"] = bad_val
+                bad_np["prereg_sha256"] = None
+                p_np = td / f"bad_prereg_{label_p}.json"
+                v5._write_json_lf(p_np, bad_np)
+                with self.assertRaisesRegex(ValueError, "prereg_path"):
+                    v5.verify_v5_summary(p_np)
+
+            # Swapping best_ja_arm to structured_ja_bytes_520 even WITH recomputed bootstrap must fail.
+            bad_swap_ja = json.loads(s_path.read_text(encoding="utf-8"))
+            bad_swap_ja["best_ja_arm"] = "structured_ja_bytes_520"
+            diffs_swap = dict(diffs)
+            diffs_swap["best_decoder_minus_best_ja"] = [
+                a - b for a, b in zip(col("decoder_1layer_4x4_linear"), col("structured_ja_bytes_520"))
+            ]
+            bad_swap_ja["bootstrap"] = v5.stratified_paired_bootstrap_bonferroni(
+                diffs_swap, strata,
+                primary_keys=("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"),
+                draws=v5.BOOTSTRAP_DRAWS, seed=v5.BOOTSTRAP_SEED, m_bonferroni=3,
+            )
+            p_swap = td / "bad_swap_ja.json"
+            v5._write_json_lf(p_swap, bad_swap_ja)
+            with self.assertRaisesRegex(ValueError, "best_ja_arm mismatch"):
+                v5.verify_v5_summary(p_swap)
+
             # Non-int VRAM bound rejected.
             bad_v = json.loads(s_path.read_text(encoding="utf-8"))
             bad_v["peak_reserved_bytes"] = 1000.0
@@ -285,6 +341,62 @@ class VisionV5Tests(unittest.TestCase):
             v5._write_json_lf(bad_v_path, bad_v)
             with self.assertRaisesRegex(ValueError, "peak_reserved_bytes"):
                 v5.verify_v5_summary(bad_v_path)
+
+            # Tampered dev_selection.json SHA-256 rejected against frozen prereg markdown.
+            tampered_ds = dict(dev_sel, best_ja_arm="structured_ja_bytes_520")
+            v5._write_json_lf(dev_sel_path, tampered_ds)
+            with self.assertRaisesRegex(ValueError, "dev_selection.json SHA-256"):
+                v5.verify_v5_summary(s_path)
+
+            # Tampered adapters_4b.pt rejected before gpu_lock in _run_train_and_eval(split="v5_eval").
+            from types import SimpleNamespace
+            from unittest import mock
+
+            v5._write_json_lf(dev_sel_path, dev_sel)
+            m_entries = [
+                {"child_id": f"e{i}", "parent_id": f"p{i}", "split": sp, "stratum": "indoor",
+                 "image_filename": f"e{i}.png", "srgb_448_sha256": f"{i:064x}",
+                 "raw_file_sha256": f"{i+100:064x}", "wikimedia_pageid": i + 1,
+                 "oracles": _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right")}
+                for i, sp in enumerate(("train", "train", "dev", "dev", "v5_eval", "v5_eval"))
+            ]
+            m_path = td / "manifest.json"
+            m_sha = v5._write_json_lf(m_path, {"protocol": "v5_manifest_v1", "entries": m_entries})
+            ds_eval = dict(dev_sel, model_key="4b", manifest_sha256=m_sha)
+            ds_eval_sha = v5._write_json_lf(dev_sel_path, ds_eval)
+            cache_dir = td / "cache"
+            gen_dir = cache_dir / "4b" / "generations"
+            gen_dir.mkdir(parents=True)
+            gen_lines = []
+            for e in m_entries:
+                if e["split"] == "v5_eval":
+                    gen_lines.append(json.dumps({
+                        "gen_format_version": v5.GEN_FORMAT_VERSION,
+                        "child_id": e["child_id"], "parent_id": e["parent_id"], "split": "v5_eval",
+                        "srgb_448_sha256": e["srgb_448_sha256"], "model_key": "4b",
+                        "revision": models["4b"]["revision"],
+                    }))
+            (gen_dir / "messages.jsonl").write_text("\n".join(gen_lines) + "\n", encoding="utf-8")
+            ad_path = cache_dir / "4b" / "adapters_4b.pt"
+            ad_path.write_bytes(b"tampered-adapter-bytes")
+            fake_ad_sha = "f" * 64
+            prereg_eval = td / "prereg_eval.md"
+            prereg_eval.write_text(
+                f"dev_sel={ds_eval_sha}\nadapters={fake_ad_sha}\n", encoding="utf-8"
+            )
+            args_eval = SimpleNamespace(
+                manifest=m_path, image_dir=td, out_dir=td, cache_dir=cache_dir,
+                model_key="4b", model_dir=None, split="v5_eval", prereg_path=prereg_eval,
+            )
+            with mock.patch.object(v5, "gpu_lock", side_effect=AssertionError("gpu_lock entered")):
+                with self.assertRaisesRegex(ValueError, "adapters_4b.pt SHA-256"):
+                    v5._run_train_and_eval(args_eval)
+
+            # Tampered dev_selection.json SHA-256 also rejected before gpu_lock in _run_train_and_eval.
+            prereg_eval.write_text(f"dev_sel={'a'*64}\nadapters={fake_ad_sha}\n", encoding="utf-8")
+            with mock.patch.object(v5, "gpu_lock", side_effect=AssertionError("gpu_lock entered")):
+                with self.assertRaisesRegex(ValueError, "dev_selection.json SHA-256"):
+                    v5._run_train_and_eval(args_eval)
 
     def test_numeric_table_v2_quartiles_variant_and_selection(self):
         oracle = _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right")
@@ -500,6 +612,7 @@ class VisionV5Tests(unittest.TestCase):
             shutil.copy2(src_out / "v5_summary.json", td / "v5_summary.json")
             shutil.copy2(src_out / "v5_message_stats.json", td / "v5_message_stats.json")
             shutil.copy2(src_out / "v5_eval_parents.csv", td / "v5_eval_parents.csv")
+            shutil.copy2(src_out / "dev_selection.json", td / "dev_selection.json")
             orig_sum = (td / "v5_summary.json").read_bytes()
             orig_msg = (td / "v5_message_stats.json").read_bytes()
             with mock.patch.object(v5, "verify_v5_summary", side_effect=ValueError("forced verify failure")):
@@ -519,7 +632,9 @@ class VisionV5Tests(unittest.TestCase):
 
         layer_idx = [1, 2, 3, 4]
         entry = {"child_id": "c0", "srgb_448_sha256": "a" * 64}
-        exp_meta = v5._expected_signal_meta(entry, "4b", "revA", layer_idx)
+        exp_meta = v5._expected_signal_meta(entry, "4b", "revA", layer_idx, tail_token_ids=[10, 11, 12, 13])
+        self.assertEqual(exp_meta["tail_extraction_mode"], "prompt_matched_v2")
+        self.assertEqual(exp_meta["tail_token_ids"], [10, 11, 12, 13])
         good_sigs = {k: torch.zeros(16, 8, dtype=torch.bfloat16) for k in v5._expected_signal_keys(layer_idx)}
         with tempfile.TemporaryDirectory() as temp:
             td = Path(temp)
@@ -538,6 +653,17 @@ class VisionV5Tests(unittest.TestCase):
             torch.save({"_meta": dict(exp_meta, revision="revB"), **good_sigs}, pt_badmeta)
             with self.assertRaisesRegex(ValueError, "metadata mismatch"):
                 v5._load_and_validate_signal_pt(pt_badmeta, exp_meta, expected_d_dim=8)
+
+            legacy_meta = {k: v for k, v in exp_meta.items() if k not in ("tail_extraction_mode", "tail_token_ids")}
+            pt_legacy = td / "legacy.pt"
+            torch.save({"_meta": legacy_meta, **good_sigs}, pt_legacy)
+            with self.assertRaisesRegex(ValueError, "metadata mismatch"):
+                v5._load_and_validate_signal_pt(pt_legacy, exp_meta, expected_d_dim=8)
+
+            pt_badtail = td / "badtail.pt"
+            torch.save({"_meta": dict(exp_meta, tail_token_ids=[198, 151644, 77091, 198]), **good_sigs}, pt_badtail)
+            with self.assertRaisesRegex(ValueError, "metadata mismatch"):
+                v5._load_and_validate_signal_pt(pt_badtail, exp_meta, expected_d_dim=8)
 
             bad_nan = dict(good_sigs)
             bad_nan["vision_merger_4x4"] = bad_nan["vision_merger_4x4"].clone()
@@ -583,9 +709,10 @@ class VisionV5Tests(unittest.TestCase):
             orig = json.loads(s_path.read_text(encoding="utf-8"))
             with tempfile.TemporaryDirectory() as temp:
                 td = Path(temp)
-                # Copy referenced CSV so verify_v5_summary reads it in temp dir.
+                # Copy referenced CSV and dev_selection.json so verify_v5_summary reads them in temp dir.
                 csv_name = orig["parents_csv"]
                 (td / csv_name).write_bytes((s_path.parent / csv_name).read_bytes())
+                (td / "dev_selection.json").write_bytes((s_path.parent / "dev_selection.json").read_bytes())
 
                 bad_missing = dict(orig)
                 bad_missing.pop("strict_valid_bootstrap")
@@ -718,6 +845,193 @@ class VisionV5Tests(unittest.TestCase):
         # Second line matches inline 右上=0.90 (brightness at top_right is 0.90 -> 1/1 correct).
         self.assertEqual(res_c["numeric_claims"], 1)
         self.assertEqual(res_c["numeric_correct"], 1)
+
+    def test_resolve_post_image_tail_indices_qwen4b(self):
+        model_dir = v5.DEFAULT_MODEL_DIRS["4b"]
+        if not model_dir.is_dir() or importlib.util.find_spec("transformers") is None or importlib.util.find_spec("PIL") is None:
+            self.skipTest("Cached Qwen3-VL-4B processor or PIL not available")
+        from PIL import Image
+        from transformers import AutoProcessor
+
+        proc = AutoProcessor.from_pretrained(model_dir, local_files_only=True, trust_remote_code=False)
+        tok = proc.tokenizer
+        img_id = tok.convert_tokens_to_ids("<|image_pad|>")
+        chat = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": v5.POST_IMAGE_TAIL_PROMPT}]}]
+        rendered = proc.apply_chat_template(chat, tokenize=False, add_generation_prompt=True)
+        dummy = Image.new("RGB", (448, 448), (128, 128, 128))
+        batch = proc(text=[rendered], images=[dummy], return_tensors="pt")
+        ids = batch["input_ids"][0].tolist()
+
+        tail_idx = v5.resolve_post_image_tail_indices(ids, tok, img_id, v5.POST_IMAGE_TAIL_PROMPT, n_tail=4)
+        self.assertEqual(tail_idx, [235, 236, 237, 238])
+        self.assertEqual(tok.decode([ids[i] for i in tail_idx], skip_special_tokens=False), "を把握してください。")
+        self.assertEqual(tok.decode(ids[240:244], skip_special_tokens=False), "\n<|im_start|>assistant\n")
+        self.assertNotEqual(tail_idx, [240, 241, 242, 243])
+        exp_tids = v5.resolve_expected_tail_token_ids(tok, v5.POST_IMAGE_TAIL_PROMPT, n_tail=4)
+        self.assertEqual([ids[i] for i in tail_idx], exp_tids)
+
+        # Reject missing image_token_id, assistant-only tail, and <think>/<|channel> tokens before prompt.
+        with self.assertRaises(ValueError):
+            v5.resolve_post_image_tail_indices(ids[200:], tok, img_id)
+        assistant_only = [img_id, tok.convert_tokens_to_ids("<|vision_end|>"), tok.convert_tokens_to_ids("<|im_end|>"), *ids[240:244]]
+        with self.assertRaises(ValueError):
+            v5.resolve_post_image_tail_indices(assistant_only, tok, img_id)
+        think_ids = tok.encode("<think>", add_special_tokens=False)
+        with_think = [img_id, *think_ids, *tok.encode(v5.POST_IMAGE_TAIL_PROMPT, add_special_tokens=False), tok.convert_tokens_to_ids("<|im_end|>")]
+        with self.assertRaises(ValueError):
+            v5.resolve_post_image_tail_indices(with_think, tok, img_id)
+        chan_ids = tok.encode("<|channel>", add_special_tokens=False)
+        with_chan = [img_id, *chan_ids, *tok.encode(v5.POST_IMAGE_TAIL_PROMPT, add_special_tokens=False), tok.convert_tokens_to_ids("<|im_end|>")]
+        with self.assertRaises(ValueError):
+            v5.resolve_post_image_tail_indices(with_chan, tok, img_id)
+
+    def test_signed_redness_and_unique_winner_recovery(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        _, m_entries, _ = v5.load_manifest(repo_root / "experiments" / "vision" / "v5_manifest.json")
+        by_id = {e["child_id"]: e for e in m_entries}
+        oracle_034 = by_id["P_v5_eval_nature_034_c0"]["oracles"]
+        for sign_ch in ("-", "\uff0d", "\u2212", "\ufe63"):
+            res = v5.audit_japanese_text_facts(f"左下の赤みは{sign_ch}0.352703。", oracle_034)
+            self.assertEqual(res["numeric_claims"], 1, repr(sign_ch))
+            self.assertEqual(res["numeric_correct"], 1, repr(sign_ch))
+            self.assertLess(res["numeric_mean_abs_error"], 1e-6, repr(sign_ch))
+
+        # Optional +/＋ accepted for valid range; negative rejected for non-redness features.
+        pos_o = _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right")
+        for plus_ch in ("+", "\uff0b"):
+            r_p = v5.audit_japanese_text_facts(f"左上の赤みは{plus_ch}0.900000。", pos_o)
+            self.assertEqual(r_p["numeric_claims"], 1)
+            self.assertEqual(r_p["numeric_correct"], 1)
+        for non_red in ("明るさ", "明暗差", "細かい濃淡"):
+            r_neg = v5.audit_japanese_text_facts(f"左下の{non_red}は-0.350000。", oracle_034)
+            self.assertEqual(r_neg["numeric_claims"], 0, non_red)
+
+        # Constant median template across all 4 quadrants must have 0 identifiable unique winners and 1.0 tied.
+        median_tpl = "\n".join([
+            "### 左上", "- 赤み: 0.047", "- 明るさ: 0.456", "- 明暗差: 0.193", "- 細かい濃淡: 0.045",
+            "### 右上", "- 赤み: 0.047", "- 明るさ: 0.456", "- 明暗差: 0.193", "- 細かい濃淡: 0.045",
+            "### 左下", "- 赤み: 0.047", "- 明るさ: 0.456", "- 明暗差: 0.193", "- 細かい濃淡: 0.045",
+            "### 右下", "- 赤み: 0.047", "- 明るさ: 0.456", "- 明暗差: 0.193", "- 細かい濃淡: 0.045",
+        ])
+        w_med = v5.audit_japanese_text_winner_recovery(median_tpl, pos_o)
+        self.assertEqual(w_med["unique_winner_identifiable_rate"], 0.0)
+        self.assertEqual(w_med["unique_winner_accuracy"], 0.0)
+        self.assertEqual(w_med["tied_winner_rate"], 1.0)
+        self.assertEqual(w_med["missing_winner_rate"], 0.0)
+        self.assertEqual(w_med["contradictory_winner_rate"], 0.0)
+        # Reference-free call (oracle=None) produces identical classification.
+        w_med_noref = v5.audit_japanese_text_winner_recovery(median_tpl, None)
+        self.assertEqual(w_med_noref["unique_winner_identifiable_rate"], 0.0)
+        self.assertEqual(w_med_noref["tied_winner_rate"], 1.0)
+        self.assertIsNone(w_med_noref["unique_winner_accuracy"])
+
+        # Mixed status coverage: unique, contradictory (prose vs num), missing (<4 quadrants), tied.
+        mixed = "\n".join([
+            "最も赤みが大きいのは左上です。",
+            "最も明るさが大きいのは右上です。",
+            "### 左上\n- 明るさ: 0.8\n### 右上\n- 明るさ: 0.2\n### 左下\n- 明るさ: 0.2\n### 右下\n- 明るさ: 0.2",
+            "### 左上\n- 明暗差: 0.5\n### 右上\n- 明暗差: 0.2",
+            "### 左上\n- 細かい濃淡: 0.3\n### 右上\n- 細かい濃淡: 0.3\n### 左下\n- 細かい濃淡: 0.3\n### 右下\n- 細かい濃淡: 0.3",
+        ])
+        w_mix = v5.audit_japanese_text_winner_recovery(mixed, pos_o)
+        self.assertEqual(w_mix["per_feature"]["redness"]["status"], "unique_winner")
+        self.assertEqual(w_mix["per_feature"]["redness"]["correct"], True)
+        self.assertEqual(w_mix["per_feature"]["brightness"]["status"], "contradictory_winner")
+        self.assertEqual(w_mix["per_feature"]["contrast"]["status"], "missing_winner")
+        self.assertEqual(w_mix["per_feature"]["detail"]["status"], "tied_winner")
+        self.assertEqual(w_mix["unique_winner_identifiable_rate"], 0.25)
+        self.assertEqual(w_mix["unique_winner_accuracy"], 0.25)
+        self.assertEqual(w_mix["conditional_winner_accuracy"], 1.0)
+
+        fake_entry = {"child_id": "c0", "oracles": pos_o}
+        fake_recs = [
+            {"child_id": "c0", "feature": "redness", "score": 1.0},
+            {"child_id": "c0", "feature": "brightness", "score": 0.0},
+            {"child_id": "c0", "feature": "contrast", "score": 0.5},
+            {"child_id": "c0", "feature": "detail", "score": 0.25},
+        ]
+        paired = v5.summarize_winner_recovery_with_receiver([fake_entry], {"c0": {"text": mixed}}, fake_recs)
+        self.assertEqual(paired["receiver_accuracy_when_winner_correct"], 1.0)
+        self.assertEqual(paired["n_winner_correct"], 1)
+        self.assertEqual(paired["receiver_accuracy_when_winner_not_correct"], 0.25)
+        self.assertEqual(paired["n_winner_not_correct"], 3)
+
+    def test_sender_vs_receiver_body_token_lengths(self):
+        model_dir = v5.DEFAULT_MODEL_DIRS["4b"]
+        if not model_dir.is_dir() or importlib.util.find_spec("transformers") is None:
+            self.skipTest("Cached Qwen3-VL-4B tokenizer not available")
+        from transformers import AutoTokenizer
+
+        tok = AutoTokenizer.from_pretrained(model_dir, local_files_only=True, trust_remote_code=False)
+        body = "赤みは右上です。"
+        body_ids = tok.encode(body, add_special_tokens=False)
+        eos_id = tok.convert_tokens_to_ids("<|im_end|>")
+        gen_rec = {
+            "token_ids": [*body_ids, eos_id],
+            "text": body,
+            "generated_tokens": len(body_ids) + 1,
+            "stop_reason": "eos",
+            "sender_forward_calls": 1,
+        }
+        v_tok = v5._message_variant(tok, gen_rec, token_limit=2048)
+        self.assertEqual(v_tok["sender_generated_token_ids_len"], 8)
+        self.assertEqual(v_tok["receiver_body_tokens"], 7)
+        self.assertTrue(v_tok["sender_ended_with_eos"])
+        self.assertEqual(v_tok["sender_stop_reason"], "eos")
+        self.assertFalse(v_tok["body_truncated_for_delivery"])
+        v_byte = v5._message_variant(tok, gen_rec, byte_limit=2056)
+        self.assertEqual(v_byte["receiver_body_tokens"], 7)
+        self.assertEqual(v_tok["sent_utf8_bytes"], v_byte["sent_utf8_bytes"])
+
+        msg_path = Path(r"C:\Users\nyham\.cache\beyond-tokens-vision-data\run_cache\4b\generations\messages.jsonl")
+        if msg_path.is_file():
+            eval_rows = [
+                json.loads(ln) for ln in msg_path.read_text(encoding="utf-8").splitlines()
+                if ln.strip() and json.loads(ln).get("split") == "v5_eval"
+            ]
+            t_lens = [v5._message_variant(tok, r["free_ja"], token_limit=2048)["receiver_body_tokens"] for r in eval_rows]
+            b_lens = [v5._message_variant(tok, r["free_ja"], byte_limit=2056)["receiver_body_tokens"] for r in eval_rows]
+            self.assertEqual(t_lens, b_lens)
+            self.assertEqual(sum(t_lens) / len(t_lens), 211.4921875)
+
+    def test_question_prior_balanced_macro_and_tightened_start_ok(self):
+        # Tie-breaking uses QUADRANTS order (top_left before top_right).
+        dev_tie = [
+            {"child_id": "d0", "parent_id": "pd0", "stratum": "indoor", "oracles": _mk_oracle("top_right", "top_left", "bottom_left", "bottom_right")},
+            {"child_id": "d1", "parent_id": "pd1", "stratum": "indoor", "oracles": _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right")},
+        ]
+        ev_tie = [
+            {"child_id": "e0", "parent_id": "pe0", "stratum": "indoor", "oracles": _mk_oracle("top_left", "top_left", "bottom_left", "bottom_right")},
+        ]
+        res_tie = v5.evaluate_question_prior_baseline(dev_tie, ev_tie)
+        self.assertEqual(res_tie["prior_by_feature"]["redness"], "top_left")
+        self.assertEqual(res_tie["prior_by_feature"]["brightness"], "top_left")
+
+        # Initial V5 manifest verification.
+        repo_root = Path(__file__).resolve().parents[1]
+        _, m_entries, _ = v5.load_manifest(repo_root / "experiments" / "vision" / "v5_manifest.json")
+        dev_e = [e for e in m_entries if e["split"] == "dev"]
+        eval_e = [e for e in m_entries if e["split"] == "v5_eval"]
+        prior = v5.evaluate_question_prior_baseline(dev_e, eval_e)
+        self.assertEqual(prior["prior_by_feature"], {
+            "redness": "bottom_right",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "bottom_right",
+        })
+        self.assertEqual(prior["correct"], 158)
+        self.assertEqual(prior["total"], 512)
+        self.assertAlmostEqual(prior["parent_mean_accuracy"], 0.30859375)
+        self.assertEqual(prior["decoupled_pair_both_correct_count"], 47)
+        self.assertEqual(prior["total_decoupled_pairs"], 561)
+        self.assertEqual(prior["balanced_4x4"]["total_cells"], 16)
+        self.assertTrue(prior["balanced_4x4"]["all_16_cells_present"])
+
+        # Tightened start_ok check: none_text 95% CI lower bound > 0.25 must fail & flag leakage/bias.
+        self.assertEqual(v5.evaluate_start_conditions(0.80, 0.95, 0.293, 0.251302), (False, True))
+        self.assertEqual(v5.evaluate_start_conditions(0.80, 0.95, 0.293, 0.25), (True, False))
+        self.assertEqual(v5.evaluate_start_conditions(0.80, 0.95, 0.293, 0.249), (True, False))
+        self.assertEqual(v5.evaluate_start_conditions(0.74, 0.95, 0.25, 0.21), (False, False))
 
 
 if __name__ == "__main__":
