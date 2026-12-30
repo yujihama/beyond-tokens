@@ -342,6 +342,73 @@ class VisionV5Tests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "peak_reserved_bytes"):
                 v5.verify_v5_summary(bad_v_path)
 
+            # Missing manifest path raises FileNotFoundError (both direct and via CLI --verify).
+            with self.assertRaises(FileNotFoundError):
+                v5.verify_v5_summary(s_path, manifest_path=td / "no_such_manifest.json")
+            with self.assertRaises(FileNotFoundError):
+                v5.main(["--verify", str(s_path), "--manifest", str(td / "no_such_manifest.json")])
+
+            # Duplicate parent_id in CSV rejected.
+            dup_rows = list(rows)
+            dup_rows[1] = dict(dup_rows[0])
+            dup_csv = td / "dup_parents.csv"
+            dup_csv_sha = v5._write_csv_lf(dup_csv, ["parent_id", "stratum", *arms], dup_rows)
+            bad_dup = json.loads(s_path.read_text(encoding="utf-8"))
+            bad_dup["parents_csv"] = dup_csv.name
+            bad_dup["parents_csv_sha256"] = dup_csv_sha
+            bad_dup_path = td / "bad_dup.json"
+            v5._write_json_lf(bad_dup_path, bad_dup)
+            with self.assertRaisesRegex(ValueError, "Duplicate parent_id"):
+                v5.verify_v5_summary(bad_dup_path)
+
+            # Tampered stratum & parent_id mismatch against manifest rejected.
+            m_v5_entries = [
+                {
+                    "child_id": f"P{i:02}_c0", "parent_id": f"P{i:02}", "split": "v5_eval",
+                    "stratum": strata_names[i % 3], "image_filename": f"P{i:02}.png",
+                    "srgb_448_sha256": f"{i:064x}", "raw_file_sha256": f"{i + 100:064x}",
+                    "wikimedia_pageid": i + 1,
+                    "oracles": _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right"),
+                }
+                for i in range(12)
+            ]
+            m_v5_path = td / "v5_check_manifest.json"
+            m_v5_sha = v5._write_json_lf(m_v5_path, {"protocol": "v5_manifest_v1", "entries": m_v5_entries})
+            ds_m5 = dict(dev_sel, manifest_sha256=m_v5_sha)
+            ds_m5_sha = v5._write_json_lf(dev_sel_path, ds_m5)
+            prereg_m5 = prereg_text.replace(dev_sel_sha, ds_m5_sha).encode("utf-8")
+            prereg_path.write_bytes(prereg_m5)
+            base_m5 = dict(summary, manifest_sha256=m_v5_sha, prereg_sha256=hashlib.sha256(prereg_m5).hexdigest())
+            p_m5 = td / "ok_m5.json"
+            v5._write_json_lf(p_m5, base_m5)
+            self.assertTrue(v5.verify_v5_summary(p_m5, manifest_path=m_v5_path)["verified"])
+            # Tampered stratum with updated CSV SHA & recomputed bootstrap
+            bad_st_rows = [dict(r) for r in rows]
+            bad_st_rows[0]["stratum"] = "nature"
+            bad_st_csv = td / "bad_st.csv"
+            bad_st_sha = v5._write_csv_lf(bad_st_csv, ["parent_id", "stratum", *arms], bad_st_rows)
+            bad_st_boot = v5.stratified_paired_bootstrap_bonferroni(
+                diffs, [r["stratum"] for r in bad_st_rows],
+                primary_keys=("best_decoder_minus_none", "best_decoder_minus_swapped", "best_decoder_minus_best_ja"),
+                draws=v5.BOOTSTRAP_DRAWS, seed=v5.BOOTSTRAP_SEED, m_bonferroni=3,
+            )
+            p_bad_st = td / "bad_st.json"
+            v5._write_json_lf(p_bad_st, dict(base_m5, parents_csv=bad_st_csv.name, parents_csv_sha256=bad_st_sha, bootstrap=bad_st_boot))
+            with self.assertRaisesRegex(ValueError, "stratum mismatch"):
+                v5.verify_v5_summary(p_bad_st, manifest_path=m_v5_path)
+            # Swapped parent_id (P00 -> P_DEV_00) with updated CSV SHA
+            bad_pid_rows = [dict(r) for r in rows]
+            bad_pid_rows[0]["parent_id"] = "P_DEV_00"
+            bad_pid_csv = td / "bad_pid.csv"
+            bad_pid_sha = v5._write_csv_lf(bad_pid_csv, ["parent_id", "stratum", *arms], bad_pid_rows)
+            p_bad_pid = td / "bad_pid.json"
+            v5._write_json_lf(p_bad_pid, dict(base_m5, parents_csv=bad_pid_csv.name, parents_csv_sha256=bad_pid_sha))
+            with self.assertRaisesRegex(ValueError, "parent_id set mismatch"):
+                v5.verify_v5_summary(p_bad_pid, manifest_path=m_v5_path)
+            # Restore dev_sel/prereg for subsequent assertions.
+            v5._write_json_lf(dev_sel_path, dev_sel)
+            prereg_path.write_bytes(prereg_raw)
+
             # Tampered dev_selection.json SHA-256 rejected against frozen prereg markdown.
             tampered_ds = dict(dev_sel, best_ja_arm="structured_ja_bytes_520")
             v5._write_json_lf(dev_sel_path, tampered_ds)
@@ -1014,6 +1081,46 @@ class VisionV5Tests(unittest.TestCase):
         self.assertEqual(f_rng["redness"]["top_left"], [0.3])
         self.assertEqual(f_rng["contrast"]["top_left"], [0.3])
         self.assertEqual(f_rng["brightness"]["top_left"], [0.6])
+
+    def test_canonical_gloss_roundtrip_clause_superlatives_and_polarity(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        _, m_entries, _ = v5.load_manifest(repo_root / "experiments" / "vision" / "v5_manifest.json")
+        ev_entries = [e for e in m_entries if e["split"] == "v5_eval"]
+        self.assertTrue(len(ev_entries) > 0)
+        for e in ev_entries:
+            wr = v5.audit_japanese_text_winner_recovery(
+                v5.build_numeric_table_text(e["oracles"]), e["oracles"]
+            )
+            self.assertEqual(wr["unique_winner_identifiable_rate"], 1.0, e["child_id"])
+            self.assertEqual(wr["unique_winner_accuracy"], 1.0, e["child_id"])
+
+        for sent in (
+            "最も赤みが強いのは左上、最も明るいのは右下です。",
+            "左上が最も赤みが強く、右下が最も明るいです。",
+        ):
+            comp = v5._extract_japanese_feature_claims(sent)["comparative_winners"]
+            self.assertEqual(comp["redness"], ["top_left"], sent)
+            self.assertEqual(comp["brightness"], ["bottom_right"], sent)
+            self.assertEqual(comp["contrast"], [], sent)
+            self.assertEqual(comp["detail"], [], sent)
+
+        pos_o = _mk_oracle("top_left", "top_right", "bottom_left", "bottom_right")
+        for neg_sent in (
+            "最も赤みが弱いのは右下です。",
+            "右下が一番暗い領域です。",
+            "明暗差が最小なのは右上です。",
+            "最も細かい濃淡が少ないのは左下です。",
+        ):
+            wr_n = v5.audit_japanese_text_winner_recovery(neg_sent, pos_o)
+            fa_n = v5.audit_japanese_text_facts(neg_sent, pos_o)
+            self.assertEqual(fa_n["comparative_claims"], 0, neg_sent)
+            self.assertEqual(wr_n["missing_winner_rate"], 1.0, neg_sent)
+
+        wr_mix = v5.audit_japanese_text_winner_recovery(
+            "最も赤みが強いのは左上、最も赤みが弱いのは右下です。", pos_o
+        )
+        self.assertEqual(wr_mix["per_feature"]["redness"]["status"], "unique_winner")
+        self.assertEqual(wr_mix["per_feature"]["redness"]["pred_winner"], "top_left")
 
     def test_sender_vs_receiver_body_token_lengths(self):
         model_dir = v5.DEFAULT_MODEL_DIRS["4b"]

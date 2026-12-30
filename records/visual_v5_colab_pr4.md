@@ -34,7 +34,7 @@
 
 ## `V5-07` データ構築と `v1` から `v2` への刺激改訂を記録する
 
-新規 CC0 写真 `416` 親事例（`smoke=32`［`11/11/10`］、`train=128`・`dev=128`・`v5_eval=128`［各 `43/43/42`］、計 `1,088` エントリ）は初回 V5（`384` 親・`576` 画像）および分割間で ID・ハッシュ重複 `0`、近傍重複閾値（`cos <= 0.985`・`MAD >= 12.0`）を通過した。全分割・全難易度帯の `controlled_768` で各属性の正解象限を厳密に25%均等に配置した（分離対 `6/6`、`question_only_prior=0.25`、`best_question_blind=0.25`、`single_feature_shortcut_pair=0.0`）。
+新規 CC0 写真 `416` 親事例（`smoke=32`［`11/11/10`］、`train=128`・`dev=128`・`v5_eval=128`［各 `43/43/42`］、計 `1,088` エントリ）は、構築時の重複監査（`dataset_audit.json`・`dataset_audit_v2.json`）で初回 V5（`384` 親・`576` 画像）および分割間の `wikimedia_pageid`・`title_stem`・`raw_file_sha256`・`srgb_448_sha256`（分割間は `parent_id`）の重複 `0` 件、ならびに `16×16×3` 知覚ベクトル（`448`・`768`・水平反転 `768` 対初回 V5 `576` 枚および既採用新規 `448` 親）の近傍重複閾値（`cos <= 0.985`・`MAD >= 12.0`）を通過した。なおこの「重複 `0` 件」は Wikimedia Commons wikitext の `Other versions` / `Cropped` / `Extracted` リンク、別撮影・別スキャン間の美術館所蔵番号（accession ID）、および `16×16×3` 全体ベクトル以外の局所切り出し一致を検査していない。全分割・全難易度帯の `controlled_768` で各属性の正解象限を厳密に25%均等に配置した（分離対 `6/6`、`question_only_prior=0.25`、`best_question_blind=0.25`、`single_feature_shortcut_pair=0.0`）。
 
 | 改訂項目 | `v1`（`v5_07_wikimedia_cc0_pd_colab_v1`） | `v2`（`v5_07_wikimedia_cc0_pd_colab_v2`） |
 | --- | --- | --- |
@@ -53,6 +53,32 @@
 | `dev` `448` `joint_comparable`（`natural` / `controlled`） | `125/128`（Gemma `3` 反転） / `127/128`（Gemma `1` 反転） | `125/128`（Gemma `3` 反転） / `128/128`（反転 `0`） |
 
 `v2` 改訂の根拠は `v5c_r1` の `dev` 失敗のみであり、`v5_eval` の画像・正解分布・推論結果は調整に使用していない。凍結済みの `results/vision/v5_colab/dataset_audit.json` と `dataset_audit_v2.json` は生成時のローカル絶対パスを保持しているが、修正後の `colab_dataset.py` は以降の実行でリポジトリ相対の POSIX パスを出力する。
+
+### 事後派生画像・同一対象監査と除外感度分析（`RC 5103904997`）を示す
+
+全 `800` 親（`v5_manifest.json` `384` 親 + `v5_colab_v2_manifest.json` `416` 親）を対象に、題名・接頭辞類似度、隣接 `wikimedia_pageid`（差 `<= 100`）、および Wikimedia Commons API による全 `800` ページ wikitext 読み取り監査（エラー `0` 件）を実施した。全候補一覧と再集計値は [posthoc_diagnostics.json](../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json) に保存した。
+
+- 内部相互リンクが確認された派生切り出し（`Other versions` テンプレート、1対）: `v5_initial:dev:P_dev_nature_070`（`177419561`、`File:Midstate trail blaze attached to tree trunk.jpg`、`4500×3600`）と `v5_colab:v5_eval:P_c5_v5_eval_nature_063`（`177419560`、`File:Midstate trail blaze attached to tree trunk, cropped.jpg`、`1000×1000`）
+- 同一美術館所蔵番号（`accession number` 等）の共有群（5群）:
+  - `06.1335.1a–d`（`Bedroom from the Sagredo Palace`）: `v5_initial:train:P_train_indoor_002`、`v5_colab:v5_eval:P_c5_v5_eval_indoor_001`、`P_c5_v5_eval_indoor_002`
+  - `06.968.1`（`The Swiss Room`）: `v5_initial:v5_eval:P_v5_eval_indoor_001`、`v5_colab:v5_eval:P_c5_v5_eval_indoor_005`
+  - `08.201.1b`（`Tomb chapel of Raemkai- South wall of the entrance corridor`、親対象 `08.201.1` は `v5_colab:train:P_c5_train_indoor_003`）: `v5_colab:train:P_c5_train_indoor_001`、`v5_colab:v5_eval:P_c5_v5_eval_indoor_003`
+  - `35.3.78`（`Marsh-Bowl of Rennefer`）: `v5_colab:dev:P_c5_dev_nature_044`、`v5_colab:v5_eval:P_c5_v5_eval_nature_047`
+  - `50.130.80j`（`Brook and Meadow`）: `v5_initial:v5_eval:P_v5_eval_nature_033`、`v5_colab:smoke:P_c5_smoke_nature_012`、`v5_colab:v5_eval:P_c5_v5_eval_nature_043`
+- その他 wikitext 相互リンクはないがメタデータ上で同一部屋・同一行事・同一連作と疑われた主な候補（`v5_eval` 接触分を含む）: `Nunnington Hall Oak Bedroom`（`P_dev_indoor_035` 対 `P_c5_v5_eval_indoor_035`）、`Instrumental Rock`（`P_c5_smoke_nature_017` 対 `P_c5_v5_eval_nature_061`、撮影差 `6` 秒）、`Taiwan Boulevard`（`P_train_street_119` 対 `P_c5_v5_eval_street_120`、撮影差 `14` 秒）、`DC Alley near Dupont`、`Babcock Theatre Building`、`Croft classroom`、`Forest Creek Golf`、`Sidewalk Mysuru`、`Charlie's Creek`、`Coastal trail 130`、`Riga canal promenade`、`Hung Hom promenade`、`Shenzhen Jiangtang Road N13P`、`Babbacombe Cliff Railway`、`Royal Palace of Monza`、`Valley Stream Hospital`（新規親間最大 cos `0.984177`）、`Kiyosumi Garden` 等
+- 検査の限界: wikitext 未記載の部分切り出しや別アップロードの網羅的画素照合は未実施であり、`16×16×3` 閾値外で局所的に重複する組が残る可能性は除外できない。
+
+`eval_parents.csv` に対する事後除外の層別対応ブートストラップ（`10,000` 回、`seed=20261230`、場面3層）では、全部分集合で `eligible_for_v6=false`（`M=6`・`M=3` とも）は変化しなかった。
+
+| 事後除外部分集合 | `n` | `best_dec - none` 平均（`M=6` 99.17%CI） | `best_dec - swapped` 平均（`M=6` 99.17%CI） | `best_dec - best_ja` 平均（`M=6` 99.17%CI） | `eligible_for_v6`（`M=6` / `M=3`） |
+| --- | ---: | --- | --- | --- | --- |
+| `full_128`（基準） | `128` | `+0.014648`（`[-0.023438, +0.052734]`） | `+0.039063`（`[+0.000977, +0.078125]`） | `-0.571289`（`[-0.641602, -0.498047]`） | `false` / `false` |
+| `excl_confirmed_crop_127`（`nature_063` 除外） | `127` | `+0.016732`（`[-0.022638, +0.053150]`） | `+0.039370`（`[+0.000652, +0.078740]`） | `-0.573819`（`[-0.642064, -0.500000]`） | `false` / `false` |
+| `excl_crop_and_met_35_3_78_126`（+ `nature_047`） | `126` | `+0.016865`（`[-0.021825, +0.054563]`） | `+0.039683`（`[+0.000992, +0.079365]`） | `-0.574405`（`[-0.643192, -0.500992]`） | `false` / `false` |
+| `excl_crop_and_all_same_accession_121`（+ 全5 MET 群 `v5_eval` 分） | `121` | `+0.017562`（`[-0.022727, +0.055785]`） | `+0.043388`（`[+0.004132, +0.082645]`） | `-0.565083`（`[-0.636364, -0.489669]`） | `false` / `false` |
+| `excl_within_eval_dup_rooms_only_125`（`v5_eval` 内同施設3対の片側除外） | `125` | `+0.013000`（`[-0.026000, +0.052000]`） | `+0.038000`（`[0.000000, +0.077000]`） | `-0.575000`（`[-0.644000, -0.502000]`） | `false` / `false` |
+| `excl_crop_same_accession_and_room_event_111`（+ 同一部屋/行事等17親除外） | `111` | `+0.012387`（`[-0.027027, +0.054054]`） | `+0.040541`（`[-0.001126, +0.081081]`） | `-0.573198`（`[-0.645650, -0.495115]`） | `false` / `false` |
+| `excl_all_flagged_v5_eval_incl_series_104`（連作含む24親除外） | `104` | `+0.008413`（`[-0.034856, +0.051683]`） | `+0.038462`（`[-0.004808, +0.079327]`） | `-0.578125`（`[-0.651442, -0.496394]`） | `false` / `false` |
 
 ## `V5-08` 開始検査の実測結果を記録する
 
@@ -76,13 +102,14 @@
 - ※ `qwen38_27b` の `v5c_r1` 診断専用 `legacy_448` では、Wikimedia CDN 配信バイト変化により5親（`P_dev_indoor_006`、`P_dev_nature_050`、`P_dev_nature_067`、`P_dev_street_094`、`P_dev_street_100`）で Windows マークル `480734a4d65a2e0fc97aa74d2562108066ce6b1e14813947791cb63142a14c97` に対し Colab 実測 `b443e2d0bf2e4e59705dc51bbe56f5a9f2dfc3c9cb3105062640e5a114aa9d6c` が生じた。5親の正解象限反転は `0`、`top1_minus_top2` 最大差は `0.000865` と確認された。
 - `v5c_r1` の `qwen38_27b` の `vram_stress` は `errors={}`、`gen8192_peak=55,333,355,520` B、`train1_micro1_peak=64,997,031,936` B（上限 `72,330,602,086` B）、`v5c_r2` の `gemma4_12b` は `errors={}`、`gen8192_peak=24,656,216,064` B、`train1_micro1_peak=32,593,936,384` B（上限 `36,044,976,947` B）と計測された。
 - `v5c_r2` `gemma4_12b` の新規 `dev` `controlled_768` と `controlled_448` の正解反転は `0/512` であり、Colab 再構築時の RGB `uint8` マークル SHA-256 は Windows と完全一致した（`controlled_768`: `c0512331cb12f8c84abc487f9913d89ad70d2bcef6cfde222b1ddf6ed9d9b826`、`controlled_448`: `a2518992a202437b55cd9f493c4bbb1ac1b98e11631cf9a41f0b3a03cc096101`）。
+- 難易度帯列の定義注記（`RC 5103905040`）: 上表の `natural_768`・`natural_448` における難易度帯（`t1`/`t2`/`t3`）は、無加工画像の `top1_minus_top2` 実測値ではなく、対になる `controlled_768` 親へ編集前に割り当てた目標難易度帯をそのまま継承した値である（`colab_dataset.py:1561-1573, 1669`）。各公称範囲内に収まった無加工画像の問数は、`v1` `dev` `natural_768` で `t1=43/176`、`t2=18/176`、`t3=1/160`（`v1` `dev` `natural_448` も同じ `43/176`、`18/176`、`1/160`）、`v2` `dev` `natural_768` で `t1=1/176`、`t2=2/176`、`t3=1/160`（`v2` `dev` `natural_448` も同じ）、`v2` `v5_eval` `natural_768` で `t1=2/176`、`t2=0/176`、`t3=0/160` であった（`controlled_768` は `v1`・`v2` とも全問 `176/176`、`176/176`、`160/160` が公称範囲内）。
 
 ## `V5-09` 事前登録凍結と `gemma4_12b` Stage B 結果を記録する
 
 Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)（SHA-256 `756060b920659010b9989f53572f9f2a3d2757fabf20a5e41fab6e8125181a38`）をコミット `e9f97607cb214522819c8e11cfc0a71112c6ac76` で凍結・push した。多重比較補正は未実施の `qwen38_27b` 枠を含め `num_adopted_pairs=2`、`bonferroni_m=6` と保守的に固定した。
 
 - `dev_selection.json` SHA-256: `63be1489a5e653c87f99492412e8593f3fb1984ea5fc27e15020d80fc7520b0f`
-- 凍結変換器 `adapters_gemma4_12b_controlled_768.pt` SHA-256: `2e997354f6dcedac985eb63d5dbb82acee8fc3563bf1c5a225f2c6cd87166293`（初回 `eval_batch_size=16` 実行時の最終 `_check_vram` で `36,375,101,440` B が上限 `36,044,976,947` B を超過したため、カーネルのみ再起動し `eval_batch_size=4` で保存済みチェックポイントを再読込して `24,249,368,576` B で完了した。再保存時に同一重みのファイルハッシュが `e88c50061458ebfaa107410ddf3f98f30e8c4cc729e8bae87b734b8b006d9c1b` から `2e997354...` へ更新されたため、Stage D では `2e997354...` をそのまま読み込んだ。なお `arm_ckpts_dev` 内の `dev` アーム記録は初回 `eval_batch_size=16` 実行時に算出・保存された値であり、`eval_batch_size=4` の再実行はこれらを再読込した。このため `dev` と `v5_eval`（`eval_batch_size=4`）では受信側バッチサイズが異なり、画像非依存アームにもわずかな BF16 数値差〔例: `none_text` 平均有効確率和 `0.001064` 対 `0.001091`〕が生じた。）
+- 凍結変換器 `adapters_gemma4_12b_controlled_768.pt` SHA-256: `2e997354f6dcedac985eb63d5dbb82acee8fc3563bf1c5a225f2c6cd87166293`（初回 `eval_batch_size=16` 実行時の最終 `_check_vram` で `36,375,101,440` B が上限 `36,044,976,947` B を超過したため、カーネルのみ再起動し `eval_batch_size=4` で保存済みチェックポイントを再読込して `24,249,368,576` B で完了した。再保存時に同一重みのファイルハッシュが `e88c50061458ebfaa107410ddf3f98f30e8c4cc729e8bae87b734b8b006d9c1b` から `2e997354...` へ更新されたため、Stage D では `2e997354...` をそのまま読み込んだ。なお `arm_ckpts_dev` 内の `dev` アーム記録は初回 `eval_batch_size=16` 実行時に算出・保存された値であり、`eval_batch_size=4` の再実行はこれらを再読込した。このため `dev` と `v5_eval`（`eval_batch_size=4`）では受信側バッチサイズが異なり、画像非依存アームにもわずかな BF16 数値差〔例: `none_text` 平均有効確率和 `0.001064` 対 `0.001091`〕が生じた。修正後の `colab_v5.py` はチェックポイントおよび変換器の保存前に VRAM 上限検査を実行し、再開を跨いで段階別ピーク値を集約する〔`RC 5103905030`〕。）
 - 選択アーム: `best_1layer_key=decoder_layer12_4x4`（`layer12=0.283203`、`layer24=0.252930`、`layer36=0.256836`、`layer48=0.248047`）、`best_decoder_arm=decoder_1layer_4x4_linear`、`best_decoder_swapped_arm=decoder_1layer_4x4_swapped`、`best_ja_arm=structured_ja_2048`、`best_ja_embed_arm=structured_ja_256_embed_linear`
 - `extract_summary_train_dev.json` SHA-256: `21b338b4be5f94ec48f46430fe2084b9c37b559a327f2cbaf8b7ee226201602c`（`gen_batch_size=4`、`count=256`、`peak_extract=24,261,951,488` B、`peak_generate=26,684,162,048` B）
 - 線形回帰プローブ（`train` → `dev` `overall_argmax_accuracy`）: `vision_input_4x4=0.968750`、`decoder_layer12_4x4=0.941406`、`decoder_4layer_2x2=0.937500`、`decoder_layer36_4x4=0.933594`、`decoder_layer48_4x4=0.843750`、`decoder_layer24_4x4=0.837891`、`post_image_tail_4x4=0.507812`
@@ -154,6 +181,7 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
   - `message_stats.json`: `6e27d0fd3adf10532ab619a0cec55fbe2ba3c237a0f1f3fc0f933f82f214eaa2`
 
 - なお `colab_v5.py` の CLI サブコマンド（`preflight`、`start-check`、`extract-and-generate`、`train-and-eval`、`emit-payload`）外の Colab セッション補助スクリプトにより生成された成果物・追加キーとして、`eval_reference_ceilings.json`、`batch_smoke.json`、`vram_probe.json`、`provisioning_status.json`、および `dev_start_check.json` 内の拡張メタデータキー（`colab_rebuild_rgb_digest_verified_all_2_ctrl`、`natural_reuse_note`、`stimulus_version`）が存在する。
+- 再開時バッチ混在の事後注記（`RC 5103905022`）: 凍結済みの `v5c_r2` 実行の再開時に末尾の部分バッチと異なるバッチサイズが混在したかは、保存済み JSON 単体からは判断できない。修正後の `colab_v5.py` は各行の実バッチサイズおよびバッチ内 `child_id` 一覧を記録する。
 
 ### `eval_reference_ceilings.json` の参照上限を示す
 
@@ -223,6 +251,13 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 - その他の95%信頼区間（強制選択）: `best_decoder - vision_input_4x4_linear=0.000000`（`[-0.031250, +0.031250]`）、`best_decoder - best_ja_embed_linear=+0.028320`（`[+0.003906, +0.051758]`）、`best_decoder - const_slots=+0.014648`（`[-0.015625, +0.044922]`）、`best_decoder - zero_slots=+0.014648`（`[-0.011719, +0.040039]`）、`free_ja_8192 - 32=+0.374023`（`[+0.329102, +0.415039]`）、`structured_ja_8192 - 32=+0.595703`（`[+0.550781, +0.637720]`）、`quant_32 - free_ja_bytes_520=-0.167969`（`[-0.207031, -0.129883]`）、`quant_128 - free_ja_bytes_2056=-0.367188`（`[-0.406250, -0.325195]`）、`quant_32 - structured_ja_bytes_520=-0.088867`（`[-0.122070, -0.054688]`）、`quant_128 - structured_ja_bytes_2056=-0.419922`（`[-0.458984, -0.378906]`）。
 - `v6_eligibility`（`summary.json`）: `start_conditions_met=true`、`m_bonferroni=6`、`ci_lower_key_used=lower99_17`、`beats_none_by_10pt_bonf_gt_0=false`、`beats_swapped_by_10pt_bonf_gt_0=false`、`beats_best_ja_by_5pt_bonf_gt_0=false`、`beats_best_ja_separate_criterion=false`、`eligible_for_v6=false`。
 
+### 別親交換ドナーの抽出偏りと全 `127` 他親期待値（`RC 5103905035`）を示す
+
+- 単一登録抽出（`build_cross_parent_donor_map`、`colab_v5.py:3803`、既定 `seed=TRAIN_SEED=20261230`）: 利用された一意ドナーは `85/128` 親（未使用 `43` 親）、使用回数ヒストグラムは `{1: 51, 2: 26, 3: 7, 4: 1}`、最大使用回数は `4` 回、抽出時 `swapped` 平均正答率は `0.225586`（差 `+0.039063`）、ドナー正解象限と対象正解象限の一致率は `0.226562`（理論期待値 `31/127=0.244094`）であった。
+- 全 `127` 他親に対する期待値 `(32 - s_i) / 127`: `v5_eval` 全4属性が各象限 `32` 親ずつに均等配分されている事実と、質問プロンプトが対象事例 ID に依存しない条件の下で、循環配置平均予測に同点がないと仮定すると、あるドナー埋め込み `d` を他 `127` 親の正解へ当てた平均期待値は `(32 - s_d) / 127`（全 `128×127` 順序対の総平均期待値は `0.249885`［`24.99%`］、差 `+0.014764`［`+1.48` pt］）となる。ただし個別対象 `i` 側で他ドナーを平均した値はドナー予測の象限偏りに依存する。
+- 期待値差 `s_i - (32 - s_i) / 127` の層別対応ブートストラップ（`10,000` 回、`seed=20261230`）: 場面3層で 95%CI `[-0.015748, +0.045276]`、`M=6` 99.17%CI `[-0.028543, +0.054466]`、`M=3` 98.33%CI `[-0.023622, +0.051181]`（9層 `M=6` 99.17%CI `[-0.026575, +0.055118]`、`M=3` 98.33%CI `[-0.021654, +0.052165]`）であり、`eligible_for_v6=false` は不変である。
+- 今後の実験設計への提言: 単一の独立無作為抽出ではなく、完全攪乱順列（derangement、各ドナー1回使用）、複数順列平均、または全 `N-1` 他親期待値を事前登録することを推奨する。
+
 ### 日本語長・停止率・参照非依存首位復元・実長一致比較を示す
 
 | 日本語アーム | 送信生成 ID 長平均（EOS率） | 受信本文トークン長平均 | UTF-8 バイト長平均 | EOS 停止率 / 切断率 | 首位特定可能率 | 首位復元正答率（条件付き） | B 正答率（復元正 / 非正） |
@@ -244,7 +279,8 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 
 - `structured_ja_{2048,8192}` の非特定内訳は `tied_winner_rate=0.007813`、`missing_winner_rate=0.125000`、`contradictory_winner_rate=0.000000`（復元正 `379` 問・非正 `133` 問）、数値事実照合は `mean_extracted_claims=15.4375`、`mean_fact_recovery_rate=0.535156`、`claim_accuracy=0.233300` であった。`structured_ja_bytes_2056` は `missing_winner_rate=0.935547`（復元正 `30` 問・非正 `482` 問）、全 `free_ja_*` アームは `missing_winner_rate=1.000000` であった。
 - 受信本文長を揃えた `structured - free` 比較（許容規則 `abs_diff <= max(2, round(0.05 * max(len_free, len_struct)))`）: `32`（`128/128` 一致、`-0.014648`）、`256`（`89/128` 一致、`-0.151685`）、`regen_32`（`73/128` 一致、`free=0.410959`、`struct=0.277397`、`-0.133562`）、`regen_256`（`9/128` 一致、`-0.250000`）、`bytes_520`（`16/128` 一致、`-0.070313`）、`2048`・`8192`・`bytes_2056`（各 `0/128` 一致、同長比較は未成立）。
-- 事後注記（切断率・パーサ修正前出力）: 凍結済み `message_stats.json` の `body_truncated_rate`（`limit_stop_rate` と同値、`stop_reason != "eos"`）は、生成上限到達（`hit_generation_limit_rate`: `sender_stop_reason == "max_new_tokens"`）と送信後の本文切断・バイト切断（`sender_body_stripped_rate`、`wire_bytes_truncated_rate`）を分離していないため、生成上限32トークンに到達し全32 ID を送信した `structured_ja_regen_32` でも `1.0000` と記録された。また `winner_recovery_audits` は属性名に紐づく局所節スコープ化および整数境界値（`-1`/`0`/`1`）受理への修正前のパーサで算出された値であり、元本文 `messages.jsonl` を保持していた Colab ランタイムは削除済みのため、遡及的な再解析には再生成が必要である。
+- 実送信バイト一致比較の限界（レビュー `6567530547` (a)）: `free_ja_bytes_2056` の実送信 UTF-8 平均バイト長は `1,320.42` B（EOS 停止率 `0.9688`）、`structured_ja_bytes_2056` は `2,055.13` B である一方、`quant_128_linear` は固定 `2,056` B を送信する。したがって上限値 `2,056` B の一致は実送信バイト長の一致を意味せず、実送信バイト長を揃えた条件での比較は `未評価` である。
+- 事後注記（切断率・パーサ修正前出力、`RC 5103905006`）: 凍結済み `message_stats.json` の `body_truncated_rate`（`limit_stop_rate` と同値、`stop_reason != "eos"`）は、生成上限到達（`hit_generation_limit_rate`: `sender_stop_reason == "max_new_tokens"`）と送信後の本文切断・バイト切断（`sender_body_stripped_rate`、`wire_bytes_truncated_rate`）を分離していないため、生成上限32トークンに到達し全32 ID を送信した `structured_ja_regen_32` でも `1.0000` と記録された。また `v5_eval` `controlled_768` の全 `128` 件に対して `build_numeric_table_text` の出力を `audit_japanese_text_winner_recovery` で検証したところ、平均 `unique_winner_accuracy` は `00145d1` 時点で `0.250000`（識別率 `0.466797`、`redness` 以外未検出）、`11e202f` 時点で `0.750000`（識別率 `0.750000`、`detail` 未検出）、修正後作業ツリーでは `1.000000`（`128/128` 件で全4属性一致）であった。元本文 `messages.jsonl` を保持していた Colab ランタイムは削除済みのため、保存済み `winner_recovery_audits` への遡及的な影響は判断できない。なお受信側 B の回答正答率はこのパーサ修正の影響を受けない。
 
 ### 線形回帰プローブ（`train` → `v5_eval`）の結果を示す
 
@@ -296,6 +332,7 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 - 双方向通信 V6 は開始条件（`eligible_for_v6=true`）を満たしていないため実施しない。
 - `qwen38_27b` の `v5c_r2`（`V5-08`〜`V5-10`）は、非量子化 BF16 で 85% 上限を満たす 80 GB 級以上の GPU ランタイムを確保できる場合に実施する。
 - 人手5名以上による画像の印象評価は未実施（`未評価`）である。
+- 次の検証案（レビュー `6567530547` (b)）: 新規評価分割の事前登録を完了した段階で、`train` の `decoder_layer12_4x4` 信号のみから4領域×4属性の数値を予測する回帰モデルを学習し、質問提示前に予測数値表を固定し、同一評価分割上で直接スロット注入と並べて受信側 B へテキスト入力し、回帰プローブ首位正答率 `0.947266`（`94.73%`）が受信側 B の数値表読解後にも維持されるかを検証する。
 
 ### 実験結果から判断できない範囲を示す
 

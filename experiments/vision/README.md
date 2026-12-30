@@ -80,20 +80,27 @@ python -m experiments.vision.preflight --model-dir /models/qwen3-vl-2b --cpu-ima
 
 ### `V5-02`〜`V5-05` を再現・照合する
 
-初回の[マニフェスト](v5_manifest.json)と `v5_study.py` の主要サブコマンド、および[集計結果](../../results/vision/v5_study/v5_summary.json)をCPUで検証するコマンドを示します。処理済み画像とキャッシュはGitに含めていません。再実行する場合は、元の記録を上書きしないよう作業用のコピーを使ってください。評価群の抽出時には、事前登録票と開発群の出力先にある `dev_selection.json` が参照されます。
+初回の[マニフェスト](v5_manifest.json)と `v5_study.py` の主要サブコマンド、および[集計結果](../../results/vision/v5_study/v5_summary.json)をCPUで検証するコマンドを示します。処理済み画像とキャッシュはGitに含めていません。凍結済みの記録を上書きしないよう、新規に再実行する場合は作業用の `--out-dir` と `--prereg-path` のコピーを指定します。評価群の抽出時には、事前登録票と開発群の出力先にある `dev_selection.json` が参照されます。
+
+#### 新規に再実行する
 
 ```sh
-python -m experiments.vision.v5_study --stage start-check --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
-python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits train dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
-python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
-python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits v5_eval --prereg-path records/preregistration_V5.md --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
-python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split v5_eval --prereg-path records/preregistration_V5.md --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir results/vision/v5_study
+python -m experiments.vision.v5_study --stage start-check --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir runs/v5_study_repro
+python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits train dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir runs/v5_study_repro
+python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split dev --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir runs/v5_study_repro
+python -m experiments.vision.v5_study --stage extract-and-generate --model-key 4b --splits v5_eval --prereg-path runs/preregistration_V5_repro.md --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir runs/v5_study_repro
+python -m experiments.vision.v5_study --stage train-and-eval --model-key 4b --split v5_eval --prereg-path runs/preregistration_V5_repro.md --manifest experiments/vision/v5_manifest.json --image-dir <processed_448_dir> --cache-dir <run_cache_dir> --out-dir runs/v5_study_repro
+```
+
+#### 凍結済みの記録をCPUで照合する
+
+```sh
 python -m experiments.vision.v5_study --verify results/vision/v5_study/v5_summary.json --manifest experiments/vision/v5_manifest.json
 ```
 
 `v5_eval` に対する `structured_ja` 生成は `dev` で `512` トークン以下の終了が `0/160` 件だったため2段階スケジュール `[[8, 2048, 2], [1, 8192, 3]]` を使用し、長文推論には `StaticCache` と512トークン分割 prefill、および `_cuda_clearCublasWorkspaces()` を適用します。`v5_eval` 側の抽出要約は事前登録ハッシュ保護のため [extract_summary_4b_v5_eval.json](../../results/vision/v5_study/extract_summary_4b_v5_eval.json) として別名保存しています。
 
-Owner Review #3 への対応として、凍結済みの初回 V5 成果物（11ファイル不変）とローカルの `run_cache/4b/` に対する事後診断を [v5_posthoc_diagnostics.json](../../results/vision/v5_study/v5_posthoc_diagnostics.json)（`gate_verdict_allowed=false`、`allow_legacy_missing=True` で旧キャッシュを読込）に保存しました。`v5_study.py` には、プロンプト末尾一致による抽出位置特定（`resolve_post_image_tail_indices`）、符号付き赤み（`-1〜1`）を含む参照なし一意勝者回復（`audit_japanese_text_winner_recovery`）、送信生成長と受信本文トークン長の分離、質問のみ事前分布規則（`evaluate_question_prior_baseline`）、4×4均等マクロ平均（`compute_feature_quadrant_balanced_accuracy`）、および事前登録票・`dev_selection.json`・変換器ハッシュを照合する `verify_v5_summary` を実装しました。数値の詳細は[実測報告](../../records/visual_v5_pr4.md)を参照してください。
+Owner Review #3 への対応として、凍結済みの初回 V5 成果物（11ファイル不変）とローカルの `run_cache/4b/` に対する事後診断を [v5_posthoc_diagnostics.json](../../results/vision/v5_study/v5_posthoc_diagnostics.json)（`gate_verdict_allowed=false`、`allow_legacy_missing=True` で旧キャッシュを読込）に保存しました。`v5_study.py` には、プロンプト末尾一致による抽出位置特定（`resolve_post_image_tail_indices`）、符号付き赤み（`-1〜1`）を含む参照なし一意勝者回復（`audit_japanese_text_winner_recovery`）、送信生成長と受信本文トークン長の分離、質問のみ事前分布規則（`evaluate_question_prior_baseline`）、4×4均等マクロ平均（`compute_feature_quadrant_balanced_accuracy`）、および事前登録票・`dev_selection.json`・変換器ハッシュを照合する `verify_v5_summary` を実装しました。オーナーレビュー #4 への対応として、`audit_japanese_text_winner_recovery` を正規特徴注釈の優先・節単位最上級・負極性除外へ更新しました。`verify_v5_summary` では、`--manifest` 指定時に `v5_eval` の重複なしと `(parent_id, stratum)` 一致が検査されます。数値の詳細は[実測報告](../../records/visual_v5_pr4.md)を参照してください。
 
 ### 検査用画像を再現する
 
@@ -116,19 +123,30 @@ with fitz.open(stream=data, filetype="pdf") as doc:
 
 研究者は[models_colab.json](models_colab.json)で `google/gemma-4-12B-it`（`43c9d014b231474fa7212dbb48a762566c2b255d`）と `Qwen/Qwen3.8-27B`（`37561816e66b5b9153b1b64c10968c18c1e6f4a0`）の配布版、重みファイルサイズ、抽出層、画像グリッド、およびプロンプト末尾トークンIDを固定しました。データセットは[colab_dataset.py](colab_dataset.py)の `fetch` と `build --stimulus-version v1|v2`（既定は `v1`）で作成されます。`v1` の[v5_colab_manifest.json](v5_colab_manifest.json)と[dataset_audit.json](../../results/vision/v5_colab/dataset_audit.json)は凍結保存され、`v2` の[v5_colab_v2_manifest.json](v5_colab_v2_manifest.json)と[dataset_audit_v2.json](../../results/vision/v5_colab/dataset_audit_v2.json)（`gate_verdict_allowed=false`）は `v5c_r1` 開発群の失敗だけを踏まえた刺激改訂版です。両版とも初回 V5（384親事例・576画像）と重複しない新規416親事例を収録しています。
 
-[colab_v5.py](colab_v5.py)は `--stage` として `preflight`、`start-check`、`extract-and-generate`、`train-and-eval`、`emit-payload` を提供し、CPU検証用に `--verify` を提供します。`extract-and-generate` ではパディングなしバッチ生成の `--gen-batch-size`、`train-and-eval` では受信側バッチ評価の `--eval-batch-size`（既定はいずれも `1`）を指定できます。`v5_eval` を扱う実行では、リポジトリ相対パスの凍結済み事前登録票を `--prereg-path` で指定する必要があります。なお `vram_probe.json`、`batch_smoke.json`、`eval_reference_ceilings.json`、および `provisioning_status.json` は `colab_v5.py` の `--stage` サブコマンドではなく、Colab 実行時の補助スクリプトで各実験ディレクトリへ生成されます。
+[colab_v5.py](colab_v5.py)は `--stage` として `preflight`、`start-check`、`extract-and-generate`、`train-and-eval`、`emit-payload` を提供し、CPU検証用に `--verify` を提供します。`extract-and-generate` ではパディングなしバッチ生成の `--gen-batch-size`、`train-and-eval` では参照する生成バッチ構成をそろえる `--gen-batch-size` と受信側バッチ評価の `--eval-batch-size`（既定はいずれも `1`）を指定できます。`v5_eval` を扱う実行では、LF 改行の事前登録票を `--prereg-path` で指定する必要があります（凍結記録をリポジトリに保存する場合は、`--verify` が別環境でも解決できるようリポジトリ相対パスを使います）。なお `vram_probe.json`、`batch_smoke.json`、`eval_reference_ceilings.json`、および `provisioning_status.json` は `colab_v5.py` の `--stage` サブコマンドではなく、Colab 実行時の補助スクリプトで各実験ディレクトリへ生成されます。
+
+オーナーレビュー #4 の修正後、`colab_v5.py` の `--verify` では `--manifest` の指定が必須となり、`eval_parents.csv` と `v5_eval` マニフェストの `(parent_id, stratum, tier)` 完全一致および重複なし、`dev_start_check.json` の SHA-256 とメタデータ（`protocol`、`exp_id`、`model_key`、`manifest_sha256`、`task`、`gate_verdict_allowed=false`）の照合、ならびに `start_conditions_met` の厳密な bool 型検査が行われます。`extract-and-generate` と `train-and-eval` では、固定バッチ分割（各行に `actual_gen_batch_size` と `gen_batch_child_ids`、`extract_summary_*.json` に `actual_gen_batch_sizes` を記録）と中断バッチの原子再実行、日本語採点チェックポイント `s3_*.json` への `ja_arm_input_sha256`・`ja_scorer_version` 結合と `s4_*_embed_linear.pt` への `ja_embed_input_sha256` 結合、および各チェックポイント・`adapters.pt`・最終要約の保存前 VRAM 上限検査と `step_peak_reserved_bytes` の再開をまたぐ最大値集約が実施されます。
+
+凍結済みの記録を上書きしないよう、新規の再現実行では作業用の `--out-dir`・`--prereg-path`（および再構築する場合は `--manifest-out`・`--audit-out`）を指定します。`dev` の `--eval-batch-size <N>` は利用環境のメモリ上限に合わせ、`v5_eval` では `4` を指定します。
+
+#### 新規の再現実行
 
 ```sh
-python -m experiments.vision.colab_dataset build --stimulus-version v2 --skip-tarballs
-python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v2_manifest.json --out-dir results/vision/v5_colab
-python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --out-dir results/vision/v5_colab
-python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits train dev --gen-batch-size 4 --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir results/vision/v5_colab
-python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split dev --eval-batch-size <N> --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir results/vision/v5_colab
-python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits v5_eval --prereg-path records/preregistration_V5_colab.md --gen-batch-size 4 --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir results/vision/v5_colab
-python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split v5_eval --prereg-path records/preregistration_V5_colab.md --num-adopted-pairs 2 --eval-batch-size 4 --manifest experiments/vision/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir results/vision/v5_colab
+python -m experiments.vision.colab_dataset build --stimulus-version v2 --skip-tarballs --manifest-out /content/runs/v5_colab_v2_manifest.json --audit-out /content/runs/dataset_audit_v2.json
+python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest /content/runs/v5_colab_v2_manifest.json --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits train dev --gen-batch-size 4 --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split dev --gen-batch-size 4 --eval-batch-size <N> --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits v5_eval --prereg-path /content/runs/preregistration_V5_colab_repro.md --gen-batch-size 4 --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split v5_eval --prereg-path /content/runs/preregistration_V5_colab_repro.md --num-adopted-pairs 2 --gen-batch-size 4 --eval-batch-size 4 --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+```
+
+#### 凍結済みの記録の照合
+
+```sh
 python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v2_manifest.json
 ```
 
-`v5c_r1`（`v1`）の開発群記録では `gemma4_12b` と `qwen38_27b` の双方とも不採用となりました（[gemma4_12b](../../results/vision/v5_colab/v5c_r1/gemma4_12b/dev_start_check.json)、[qwen38_27b](../../results/vision/v5_colab/v5c_r1/qwen38_27b/dev_start_check.json)）。`v5c_r2`（`v2`）では `gemma4_12b` の `controlled_768` が開始条件を満たし（[dev_start_check.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/dev_start_check.json)）、凍結済み[事前登録票](../../records/preregistration_V5_colab.md)に沿って `v5_eval` の評価（[実測報告](../../records/visual_v5_colab_pr4.md)、[summary.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/summary.json)）まで完了しましたが、V6 移行資格の条件を満たしませんでした（`eligible_for_v6=false`）。`qwen38_27b` の `v5c_r2` は80GB級GPUを確保できなかったため未評価です（`unassessed_gpu_unavailable`、[provisioning_status.json](../../results/vision/v5_colab/v5c_r2/qwen38_27b/provisioning_status.json)）。本節の各記録には `gate_verdict_allowed=false` が付与されており、単独でゲート判定を確定しません。
+`v5c_r1`（`v1`）の開発群記録では `gemma4_12b` と `qwen38_27b` の双方とも不採用となりました（[gemma4_12b](../../results/vision/v5_colab/v5c_r1/gemma4_12b/dev_start_check.json)、[qwen38_27b](../../results/vision/v5_colab/v5c_r1/qwen38_27b/dev_start_check.json)）。`v5c_r2`（`v2`）では `gemma4_12b` の `controlled_768` が開始条件を満たし（[dev_start_check.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/dev_start_check.json)）、凍結済み[事前登録票](../../records/preregistration_V5_colab.md)に沿って `v5_eval` の評価（[実測報告](../../records/visual_v5_colab_pr4.md)、[summary.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/summary.json)、[posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)）まで完了しましたが、V6 移行資格の条件を満たしませんでした（`eligible_for_v6=false`）。`qwen38_27b` の `v5c_r2` は80GB級GPUを確保できなかったため未評価です（`unassessed_gpu_unavailable`、[provisioning_status.json](../../results/vision/v5_colab/v5c_r2/qwen38_27b/provisioning_status.json)）。本節の各記録には `gate_verdict_allowed=false` が付与されており、単独でゲート判定を確定しません。
 
 [TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、および[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)を参照してください。

@@ -1,0 +1,1899 @@
+{
+  "schema_version": "posthoc_diagnostics_v1",
+  "gate_verdict_allowed": false,
+  "exp_id": "v5c_r2",
+  "model_key": "gemma4_12b",
+  "task": "controlled_768",
+  "split": "v5_eval",
+  "analysis_status": "posthoc_non_preregistered_diagnostics",
+  "note": "All analyses in this file are post-hoc diagnostics computed from frozen committed artifacts after V5-10 evaluation. They do not alter frozen summary.json, eval_parents.csv, message_stats.json, or preregistration_V5_colab.md, and they do not constitute a gate verdict.",
+  "source_artifacts_sha256": {
+    "experiments/vision/v5_manifest.json": "7fd2a6062065fbaa153da6f3f6ec40d6442f80ad89775520940d172ce64679d1",
+    "experiments/vision/v5_colab_manifest.json": "7362b23e521dd6818072a49b26ff1955f5a70b5b3f9e06d0124e9ec7bf905e91",
+    "experiments/vision/v5_colab_v2_manifest.json": "351572ad846e4e5078888c8348163774971aa3f73a54679bb4925120c3b38c30",
+    "results/vision/v5_colab/dataset_audit.json": "e1235d0a3bf0ac67caff2f72b5159bd4f40c75098edb8b559029dc8065f0a1cb",
+    "results/vision/v5_colab/dataset_audit_v2.json": "f61d1fcfba07c485f1861c5b1e4a8b4656e2e507452af248d22f9b1c6941583b",
+    "results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/summary.json": "9ec7190f53918666af38ef20914a0d36e27b6bab4fb50442d33825ecf6b306d5",
+    "results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/eval_parents.csv": "b181682f55721012d9336c957da43006f883c0fc74eebea670d679007661a1ba",
+    "results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/message_stats.json": "6e27d0fd3adf10532ab619a0cec55fbe2ba3c237a0f1f3fc0f933f82f214eaa2"
+  },
+  "derivative_and_same_object_audit": {
+    "review_ref": "RC 5103904997",
+    "scope": {
+      "v5_initial_parents": 384,
+      "v5_colab_v2_parents": 416,
+      "total_unique_parents": 800,
+      "commons_api_pageids_scanned": 800,
+      "commons_api_errors": [],
+      "dataset_audit_checked_fields": [
+        "wikimedia_pageid",
+        "raw_file_sha256",
+        "title_stem",
+        "srgb_448_sha256 (vs initial V5) / parent_id (cross-split)",
+        "16x16x3 perceptual vector cosine <= 0.985 and MAD >= 12.0 (448, 768, and mirrored 768 vs initial V5 576 images and accepted new 448 parents)"
+      ],
+      "dataset_audit_not_checked_fields": [
+        "Wikimedia Commons wikitext 'other versions' / Cropped / Extracted links",
+        "Museum accession / object / inventory / catalogue IDs across separate photographs or scans",
+        "Exhaustive pixel-level crop/subregion matching beyond 16x16x3 global vectors"
+      ]
+    },
+    "confirmed_internal_other_versions_crop_links": [
+      {
+        "pair_id": "midstate_trail_blaze_crop",
+        "scope": "cross_study",
+        "touches_v5_colab_v5_eval": true,
+        "parent_a": {
+          "study": "v5_initial",
+          "split": "dev",
+          "parent_id": "P_dev_nature_070",
+          "wikimedia_pageid": 177419561,
+          "title": "File:Midstate trail blaze attached to tree trunk.jpg",
+          "orig_size": "4500x3600"
+        },
+        "parent_b": {
+          "study": "v5_colab",
+          "split": "v5_eval",
+          "parent_id": "P_c5_v5_eval_nature_063",
+          "wikimedia_pageid": 177419560,
+          "title": "File:Midstate trail blaze attached to tree trunk, cropped.jpg",
+          "orig_size": "1000x1000"
+        },
+        "evidence": "Bidirectional Wikimedia Commons wikitext other versions templates (Cropped version / Cropped)"
+      }
+    ],
+    "shared_museum_accession_groups": [
+      {
+        "accession_id": "06.1335.1a–d",
+        "object_name": "Bedroom from the Sagredo Palace (MET period room)",
+        "scopes": [
+          "cross_study (v5_initial:train vs v5_colab:v5_eval)",
+          "within_split (v5_colab:v5_eval)"
+        ],
+        "members": [
+          {
+            "study": "v5_initial",
+            "split": "train",
+            "parent_id": "P_train_indoor_002",
+            "wikimedia_pageid": 57851134,
+            "title": "File:Bedroom from the Sagredo Palace MET DT11666.jpg"
+          },
+          {
+            "study": "v5_colab",
+            "split": "v5_eval",
+            "parent_id": "P_c5_v5_eval_indoor_001",
+            "wikimedia_pageid": 57851119,
+            "title": "File:Bedroom from the Sagredo Palace MET ES8335.jpg"
+          },
+          {
+            "study": "v5_colab",
+            "split": "v5_eval",
+            "parent_id": "P_c5_v5_eval_indoor_002",
+            "wikimedia_pageid": 57851128,
+            "title": "File:Bedroom from the Sagredo Palace MET DP248831.jpg"
+          }
+        ]
+      },
+      {
+        "accession_id": "06.968.1",
+        "object_name": "The Swiss Room (MET period room)",
+        "scopes": [
+          "cross_study (v5_initial:v5_eval vs v5_colab:v5_eval)"
+        ],
+        "members": [
+          {
+            "study": "v5_initial",
+            "split": "v5_eval",
+            "parent_id": "P_v5_eval_indoor_001",
+            "wikimedia_pageid": 61155252,
+            "title": "File:The Swiss Room MET DT2633.jpg"
+          },
+          {
+            "study": "v5_colab",
+            "split": "v5_eval",
+            "parent_id": "P_c5_v5_eval_indoor_005",
+            "wikimedia_pageid": 61155241,
+            "title": "File:The Swiss Room MET ES8145.jpg"
+          }
+        ]
+      },
+      {
+        "accession_id": "08.201.1b",
+        "object_name": "Tomb chapel of Raemkai - South wall of the entrance corridor (MET; parent object 08.201.1 also in v5_colab:train as P_c5_train_indoor_003 / pageid 60940155)",
+        "scopes": [
+          "cross_split (v5_colab:train vs v5_colab:v5_eval)"
+        ],
+        "members": [
+          {
+            "study": "v5_colab",
+            "split": "train",
+            "parent_id": "P_c5_train_indoor_001",
+            "wikimedia_pageid": 60934271,
+            "title": "File:Tomb chapel of Raemkai- South wall of the entrance corridor MET EG599.jpg"
+          },
+          {
+            "study": "v5_colab",
+            "split": "v5_eval",
+            "parent_id": "P_c5_v5_eval_indoor_003",
+            "wikimedia_pageid": 60934266,
+            "title": "File:Tomb chapel of Raemkai- South wall of the entrance corridor MET EG600.jpg"
+          }
+        ]
+      },
+      {
+        "accession_id": "35.3.78",
+        "object_name": "Marsh-Bowl of Rennefer (MET)",
+        "scopes": [
+          "cross_split (v5_colab:dev vs v5_colab:v5_eval)"
+        ],
+        "members": [
+          {
+            "study": "v5_colab",
+            "split": "dev",
+            "parent_id": "P_c5_dev_nature_044",
+            "wikimedia_pageid": 60900294,
+            "title": "File:Marsh-Bowl of Rennefer MET DP116073.jpg"
+          },
+          {
+            "study": "v5_colab",
+            "split": "v5_eval",
+            "parent_id": "P_c5_v5_eval_nature_047",
+            "wikimedia_pageid": 60900295,
+            "title": "File:Marsh-Bowl of Rennefer MET DP116072.jpg"
+          }
+        ]
+      },
+      {
+        "accession_id": "50.130.80j",
+        "object_name": "Brook and Meadow (MET watercolor)",
+        "scopes": [
+          "cross_study (v5_initial:v5_eval vs v5_colab:v5_eval)",
+          "cross_split (v5_colab:smoke vs v5_colab:v5_eval)"
+        ],
+        "members": [
+          {
+            "study": "v5_initial",
+            "split": "v5_eval",
+            "parent_id": "P_v5_eval_nature_033",
+            "wikimedia_pageid": 58721079,
+            "title": "File:Brook and Meadow MET ap50.130.80j.jpg"
+          },
+          {
+            "study": "v5_colab",
+            "split": "smoke",
+            "parent_id": "P_c5_smoke_nature_012",
+            "wikimedia_pageid": 58721084,
+            "title": "File:Brook and Meadow MET APS3587.jpg"
+          },
+          {
+            "study": "v5_colab",
+            "split": "v5_eval",
+            "parent_id": "P_c5_v5_eval_nature_043",
+            "wikimedia_pageid": 58721086,
+            "title": "File:Brook and Meadow MET 50.130.80j.jpg"
+          }
+        ]
+      }
+    ],
+    "other_metadata_flagged_candidates_touching_v5_eval": [
+      {
+        "group": "Nunnington Hall Oak Bedroom",
+        "scope": "cross_study (v5_initial:dev vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_indoor_035"
+        ],
+        "other_ids": [
+          "v5_initial:dev:P_dev_indoor_035"
+        ],
+        "note": "Same author/date/room; no wikitext other-versions link"
+      },
+      {
+        "group": "Instrumental Rock",
+        "scope": "cross_split (v5_colab:smoke vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_nature_061"
+        ],
+        "other_ids": [
+          "v5_colab:smoke:P_c5_smoke_nature_017"
+        ],
+        "note": "Same author/event, timestamps 6 seconds apart (16:52:04 vs 16:52:10); no wikitext other-versions link"
+      },
+      {
+        "group": "Taiwan Boulevard Shifu Road intersection",
+        "scope": "cross_study (v5_initial:train vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_street_120"
+        ],
+        "other_ids": [
+          "v5_initial:train:P_train_street_119"
+        ],
+        "note": "Same author/day, timestamps 14 seconds apart (18:54:13 vs 18:54:27); adjacent Central Bookstore P_c5_v5_eval_indoor_034 at 18:53:41"
+      },
+      {
+        "group": "DC alley near Dupont",
+        "scope": "cross_study (v5_initial:train vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_street_097"
+        ],
+        "other_ids": [
+          "v5_initial:train:P_train_street_092"
+        ],
+        "note": "Same author, different dates (2021-04-29 vs 2022-10-28), ~68m apart by geotag"
+      },
+      {
+        "group": "Babcock Theatre Building, Billings MT",
+        "scope": "cross_study (v5_initial:dev vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_indoor_040"
+        ],
+        "other_ids": [
+          "v5_initial:dev:P_dev_indoor_038"
+        ],
+        "note": "Same building/year, hallway vs apartment lobby"
+      },
+      {
+        "group": "Croft classroom",
+        "scope": "cross_study + cross_split",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_indoor_031"
+        ],
+        "other_ids": [
+          "v5_initial:train:P_train_indoor_028",
+          "v5_colab:smoke:P_c5_smoke_indoor_007"
+        ],
+        "note": "Same building/series (adjacent pageids)"
+      },
+      {
+        "group": "Forest Creek Golf & Lodge Resort",
+        "scope": "cross_study + within_v5_eval",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_nature_059",
+          "P_c5_v5_eval_nature_060"
+        ],
+        "other_ids": [
+          "v5_initial:train:P_train_nature_067"
+        ],
+        "note": "Same resort series (sign, golf cart fleet, wedding)"
+      },
+      {
+        "group": "Sidewalk Mysuru India",
+        "scope": "cross_study (v5_initial:v5_eval vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_street_107"
+        ],
+        "other_ids": [
+          "v5_initial:v5_eval:P_v5_eval_street_074"
+        ],
+        "note": "Related location titles"
+      },
+      {
+        "group": "Charlie's Creek",
+        "scope": "cross_split (v5_colab:dev vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_nature_068"
+        ],
+        "other_ids": [
+          "v5_colab:dev:P_c5_dev_nature_070"
+        ],
+        "note": "Adjacent pageids (190650160/190650161), same creek"
+      },
+      {
+        "group": "Coastal trail 130, Las Tricias, La Palma",
+        "scope": "cross_split (v5_colab:dev vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_nature_050"
+        ],
+        "other_ids": [
+          "v5_colab:dev:P_c5_dev_nature_052"
+        ],
+        "note": "Same trail series"
+      },
+      {
+        "group": "Riga city's canal promenade",
+        "scope": "cross_split (v5_colab:smoke vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_street_123"
+        ],
+        "other_ids": [
+          "v5_colab:smoke:P_c5_smoke_street_027"
+        ],
+        "note": "Same location/month series"
+      },
+      {
+        "group": "Hung Hom promenade",
+        "scope": "cross_split (v5_colab:train vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_street_122"
+        ],
+        "other_ids": [
+          "v5_colab:train:P_c5_train_street_117"
+        ],
+        "note": "Same location series"
+      },
+      {
+        "group": "Shenzhen Jiangtang Road N13P",
+        "scope": "cross_split (v5_colab:dev vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_indoor_038"
+        ],
+        "other_ids": [
+          "v5_colab:dev:P_c5_dev_indoor_039"
+        ],
+        "note": "Same street/day/camera series, adjacent shops"
+      },
+      {
+        "group": "Babbacombe Cliff Railway Funicular",
+        "scope": "within_v5_eval",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_nature_078",
+          "P_c5_v5_eval_nature_079"
+        ],
+        "other_ids": [],
+        "note": "Same site series within v5_eval"
+      },
+      {
+        "group": "Chittagong University (CU)",
+        "scope": "cross_split (v5_colab:dev vs v5_colab:v5_eval)",
+        "v5_eval_ids": [
+          "P_c5_v5_eval_nature_084"
+        ],
+        "other_ids": [
+          "v5_colab:dev:P_c5_dev_nature_083"
+        ],
+        "note": "Adjacent pageids (205093031/205093035), same campus"
+      }
+    ],
+    "exclusion_limitations": "Only Wikimedia Commons wikitext templates, museum accession metadata fields, title/prefix similarity, and adjacent pageids (diff <= 100) were audited. Visual pixel inspection for unlinked partial crops/re-uploads outside the 16x16x3 build-time threshold was not performed.",
+    "non_eval_notable_same_site_series": [
+      "Royal Palace of Monza bedrooms (v5_initial:v5_eval P_v5_eval_indoor_009/010 vs v5_colab:train P_c5_train_indoor_013)",
+      "Valley Stream Hospital (v5_colab:smoke P_c5_smoke_nature_014 vs v5_colab:train P_c5_train_nature_050; max cross-new-parent cosine 0.984177)",
+      "Kiyosumi Garden pond (v5_colab:smoke P_c5_smoke_nature_020 vs v5_colab:train P_c5_train_nature_073)",
+      "Bondi Beach massacre (v5_initial:train P_train_nature_072 vs v5_colab:dev P_c5_dev_nature_067)",
+      "Banstead Woods Narnia trail (v5_initial:v5_eval P_v5_eval_nature_059 vs v5_colab:dev P_c5_dev_nature_071)",
+      "Pavement ants battling (v5_initial:smoke P_smoke_street_023 vs v5_initial:dev P_dev_street_089; smoke file links external closeup.jpg in other versions)"
+    ],
+    "posthoc_exclusion_bootstraps": {
+      "full_128": {
+        "description": "Baseline full v5_eval (no exclusions)",
+        "excluded_parent_ids": [],
+        "n_parents": 128,
+        "strata": {
+          "indoor": 43,
+          "nature": 42,
+          "street": 43
+        },
+        "seed": 20261230,
+        "draws": 10000,
+        "arm_means": {
+          "decoder_1layer_4x4_linear": 0.2646484375,
+          "none_text": 0.25,
+          "decoder_1layer_4x4_swapped": 0.2255859375,
+          "structured_ja_2048": 0.8359375
+        },
+        "differences": {
+          "best_decoder_minus_none": {
+            "mean": 0.0146484375,
+            "lower95": -0.013671875,
+            "upper95": 0.04296875,
+            "lower99_17": -0.0234375,
+            "upper99_17": 0.052734375,
+            "lower98_33": -0.0205078125,
+            "upper98_33": 0.048828125
+          },
+          "best_decoder_minus_swapped": {
+            "mean": 0.0390625,
+            "lower95": 0.009765625,
+            "upper95": 0.068359375,
+            "lower99_17": 0.0009765625,
+            "upper99_17": 0.078125,
+            "lower98_33": 0.00390625,
+            "upper98_33": 0.07421875
+          },
+          "best_decoder_minus_best_ja": {
+            "mean": -0.5712890625,
+            "lower95": -0.623046875,
+            "upper95": -0.5185546875,
+            "lower99_17": -0.6416015625,
+            "upper99_17": -0.498046875,
+            "lower98_33": -0.6357421875,
+            "upper98_33": -0.505859375
+          }
+        },
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false,
+        "v6_eligibility_m6": {
+          "start_conditions_met": true,
+          "m_bonferroni": 6,
+          "ci_lower_key_used": "lower99_17",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        },
+        "v6_eligibility_m3": {
+          "start_conditions_met": true,
+          "m_bonferroni": 3,
+          "ci_lower_key_used": "lower98_33",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        }
+      },
+      "excl_confirmed_crop_127": {
+        "description": "Exclude Wikimedia Other-versions confirmed cross-study crop (P_c5_v5_eval_nature_063)",
+        "excluded_parent_ids": [
+          "P_c5_v5_eval_nature_063"
+        ],
+        "n_parents": 127,
+        "strata": {
+          "indoor": 43,
+          "nature": 41,
+          "street": 43
+        },
+        "seed": 20261230,
+        "draws": 10000,
+        "arm_means": {
+          "decoder_1layer_4x4_linear": 0.264763779528,
+          "none_text": 0.248031496063,
+          "decoder_1layer_4x4_swapped": 0.225393700787,
+          "structured_ja_2048": 0.838582677165
+        },
+        "differences": {
+          "best_decoder_minus_none": {
+            "mean": 0.016732283465,
+            "lower95": -0.011811023622,
+            "upper95": 0.044291338583,
+            "lower99_17": -0.022637795276,
+            "upper99_17": 0.053149606299,
+            "lower98_33": -0.018700787402,
+            "upper98_33": 0.050196850394
+          },
+          "best_decoder_minus_swapped": {
+            "mean": 0.03937007874,
+            "lower95": 0.009842519685,
+            "upper95": 0.067913385827,
+            "lower99_17": 0.000652066929,
+            "upper99_17": 0.07874015748,
+            "lower98_33": 0.003937007874,
+            "upper98_33": 0.074803149606
+          },
+          "best_decoder_minus_best_ja": {
+            "mean": -0.573818897638,
+            "lower95": -0.625,
+            "upper95": -0.520669291339,
+            "lower99_17": -0.642064468504,
+            "upper99_17": -0.5,
+            "lower98_33": -0.635826771654,
+            "upper98_33": -0.508858267717
+          }
+        },
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false,
+        "v6_eligibility_m6": {
+          "start_conditions_met": true,
+          "m_bonferroni": 6,
+          "ci_lower_key_used": "lower99_17",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        },
+        "v6_eligibility_m3": {
+          "start_conditions_met": true,
+          "m_bonferroni": 3,
+          "ci_lower_key_used": "lower98_33",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        }
+      },
+      "excl_crop_and_met_35_3_78_126": {
+        "description": "Exclude confirmed crop + cross-split MET 35.3.78 same-object pair (P_c5_v5_eval_nature_047)",
+        "excluded_parent_ids": [
+          "P_c5_v5_eval_nature_063",
+          "P_c5_v5_eval_nature_047"
+        ],
+        "n_parents": 126,
+        "strata": {
+          "indoor": 43,
+          "nature": 40,
+          "street": 43
+        },
+        "seed": 20261230,
+        "draws": 10000,
+        "arm_means": {
+          "decoder_1layer_4x4_linear": 0.262896825397,
+          "none_text": 0.246031746032,
+          "decoder_1layer_4x4_swapped": 0.223214285714,
+          "structured_ja_2048": 0.837301587302
+        },
+        "differences": {
+          "best_decoder_minus_none": {
+            "mean": 0.016865079365,
+            "lower95": -0.011904761905,
+            "upper95": 0.044642857143,
+            "lower99_17": -0.021825396825,
+            "upper99_17": 0.054563492063,
+            "lower98_33": -0.018526785714,
+            "upper98_33": 0.051587301587
+          },
+          "best_decoder_minus_swapped": {
+            "mean": 0.039682539683,
+            "lower95": 0.009920634921,
+            "upper95": 0.069444444444,
+            "lower99_17": 0.000992063492,
+            "upper99_17": 0.079365079365,
+            "lower98_33": 0.00496031746,
+            "upper98_33": 0.076388888889
+          },
+          "best_decoder_minus_best_ja": {
+            "mean": -0.574404761905,
+            "lower95": -0.625992063492,
+            "upper95": -0.519841269841,
+            "lower99_17": -0.643191964286,
+            "upper99_17": -0.500992063492,
+            "lower98_33": -0.637896825397,
+            "upper98_33": -0.507936507937
+          }
+        },
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false,
+        "v6_eligibility_m6": {
+          "start_conditions_met": true,
+          "m_bonferroni": 6,
+          "ci_lower_key_used": "lower99_17",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        },
+        "v6_eligibility_m3": {
+          "start_conditions_met": true,
+          "m_bonferroni": 3,
+          "ci_lower_key_used": "lower98_33",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        }
+      },
+      "excl_crop_and_all_same_accession_121": {
+        "description": "Exclude confirmed crop + all v5_eval members of the 5 shared MET accession groups (35.3.78, 50.130.80j, 06.1335.1a-d, 08.201.1b, 06.968.1)",
+        "excluded_parent_ids": [
+          "P_c5_v5_eval_nature_063",
+          "P_c5_v5_eval_nature_047",
+          "P_c5_v5_eval_nature_043",
+          "P_c5_v5_eval_indoor_001",
+          "P_c5_v5_eval_indoor_002",
+          "P_c5_v5_eval_indoor_003",
+          "P_c5_v5_eval_indoor_005"
+        ],
+        "n_parents": 121,
+        "strata": {
+          "indoor": 39,
+          "nature": 39,
+          "street": 43
+        },
+        "seed": 20261230,
+        "draws": 10000,
+        "arm_means": {
+          "decoder_1layer_4x4_linear": 0.267561983471,
+          "none_text": 0.25,
+          "decoder_1layer_4x4_swapped": 0.224173553719,
+          "structured_ja_2048": 0.832644628099
+        },
+        "differences": {
+          "best_decoder_minus_none": {
+            "mean": 0.017561983471,
+            "lower95": -0.012396694215,
+            "upper95": 0.045480371901,
+            "lower99_17": -0.022727272727,
+            "upper99_17": 0.055785123967,
+            "lower98_33": -0.018595041322,
+            "upper98_33": 0.051652892562
+          },
+          "best_decoder_minus_swapped": {
+            "mean": 0.043388429752,
+            "lower95": 0.013429752066,
+            "upper95": 0.073347107438,
+            "lower99_17": 0.004132231405,
+            "upper99_17": 0.082644628099,
+            "lower98_33": 0.007231404959,
+            "upper98_33": 0.079545454545
+          },
+          "best_decoder_minus_best_ja": {
+            "mean": -0.565082644628,
+            "lower95": -0.619834710744,
+            "upper95": -0.510304752066,
+            "lower99_17": -0.636363636364,
+            "upper99_17": -0.489669421488,
+            "lower98_33": -0.631198347107,
+            "upper98_33": -0.496203512397
+          }
+        },
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false,
+        "v6_eligibility_m6": {
+          "start_conditions_met": true,
+          "m_bonferroni": 6,
+          "ci_lower_key_used": "lower99_17",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        },
+        "v6_eligibility_m3": {
+          "start_conditions_met": true,
+          "m_bonferroni": 3,
+          "ci_lower_key_used": "lower98_33",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        }
+      },
+      "excl_within_eval_dup_rooms_only_125": {
+        "description": "Within-v5_eval sensitivity: retain one member per flagged same-room/same-site within-v5_eval pair (drop indoor_002, nature_060, nature_079)",
+        "excluded_parent_ids": [
+          "P_c5_v5_eval_indoor_002",
+          "P_c5_v5_eval_nature_060",
+          "P_c5_v5_eval_nature_079"
+        ],
+        "n_parents": 125,
+        "strata": {
+          "indoor": 42,
+          "nature": 40,
+          "street": 43
+        },
+        "seed": 20261230,
+        "draws": 10000,
+        "arm_means": {
+          "decoder_1layer_4x4_linear": 0.263,
+          "none_text": 0.25,
+          "decoder_1layer_4x4_swapped": 0.225,
+          "structured_ja_2048": 0.838
+        },
+        "differences": {
+          "best_decoder_minus_none": {
+            "mean": 0.013,
+            "lower95": -0.016,
+            "upper95": 0.042,
+            "lower99_17": -0.026,
+            "upper99_17": 0.052,
+            "lower98_33": -0.022,
+            "upper98_33": 0.048
+          },
+          "best_decoder_minus_swapped": {
+            "mean": 0.038,
+            "lower95": 0.009,
+            "upper95": 0.067,
+            "lower99_17": 0.0,
+            "upper99_17": 0.077,
+            "lower98_33": 0.003,
+            "upper98_33": 0.074
+          },
+          "best_decoder_minus_best_ja": {
+            "mean": -0.575,
+            "lower95": -0.628,
+            "upper95": -0.52,
+            "lower99_17": -0.644,
+            "upper99_17": -0.502,
+            "lower98_33": -0.638,
+            "upper98_33": -0.509325
+          }
+        },
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false,
+        "v6_eligibility_m6": {
+          "start_conditions_met": true,
+          "m_bonferroni": 6,
+          "ci_lower_key_used": "lower99_17",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        },
+        "v6_eligibility_m3": {
+          "start_conditions_met": true,
+          "m_bonferroni": 3,
+          "ci_lower_key_used": "lower98_33",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        }
+      },
+      "excl_crop_same_accession_and_room_event_111": {
+        "description": "Exclude confirmed crop + all shared MET accession groups + cross-study/cross-split same-room/same-event/same-site candidate pairs touching v5_eval (17 parents)",
+        "excluded_parent_ids": [
+          "P_c5_v5_eval_nature_063",
+          "P_c5_v5_eval_nature_047",
+          "P_c5_v5_eval_nature_043",
+          "P_c5_v5_eval_indoor_001",
+          "P_c5_v5_eval_indoor_002",
+          "P_c5_v5_eval_indoor_003",
+          "P_c5_v5_eval_indoor_005",
+          "P_c5_v5_eval_indoor_035",
+          "P_c5_v5_eval_nature_061",
+          "P_c5_v5_eval_street_120",
+          "P_c5_v5_eval_street_097",
+          "P_c5_v5_eval_indoor_040",
+          "P_c5_v5_eval_indoor_031",
+          "P_c5_v5_eval_nature_059",
+          "P_c5_v5_eval_nature_060",
+          "P_c5_v5_eval_street_107",
+          "P_c5_v5_eval_nature_068"
+        ],
+        "n_parents": 111,
+        "strata": {
+          "indoor": 36,
+          "nature": 35,
+          "street": 40
+        },
+        "seed": 20261230,
+        "draws": 10000,
+        "arm_means": {
+          "decoder_1layer_4x4_linear": 0.262387387387,
+          "none_text": 0.25,
+          "decoder_1layer_4x4_swapped": 0.221846846847,
+          "structured_ja_2048": 0.835585585586
+        },
+        "differences": {
+          "best_decoder_minus_none": {
+            "mean": 0.012387387387,
+            "lower95": -0.018018018018,
+            "upper95": 0.042792792793,
+            "lower99_17": -0.027027027027,
+            "upper99_17": 0.054054054054,
+            "lower98_33": -0.024774774775,
+            "upper98_33": 0.04954954955
+          },
+          "best_decoder_minus_swapped": {
+            "mean": 0.040540540541,
+            "lower95": 0.009009009009,
+            "upper95": 0.070945945946,
+            "lower99_17": -0.001126126126,
+            "upper99_17": 0.081081081081,
+            "lower98_33": 0.003378378378,
+            "upper98_33": 0.077702702703
+          },
+          "best_decoder_minus_best_ja": {
+            "mean": -0.573198198198,
+            "lower95": -0.627252252252,
+            "upper95": -0.518018018018,
+            "lower99_17": -0.645650337838,
+            "upper99_17": -0.495115427928,
+            "lower98_33": -0.63963963964,
+            "upper98_33": -0.504504504505
+          }
+        },
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false,
+        "v6_eligibility_m6": {
+          "start_conditions_met": true,
+          "m_bonferroni": 6,
+          "ci_lower_key_used": "lower99_17",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        },
+        "v6_eligibility_m3": {
+          "start_conditions_met": true,
+          "m_bonferroni": 3,
+          "ci_lower_key_used": "lower98_33",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        }
+      },
+      "excl_all_flagged_v5_eval_incl_series_104": {
+        "description": "Broadest sensitivity: exclude all 24 flagged v5_eval parents including loose same-series/same-day/same-park/within-eval candidates",
+        "excluded_parent_ids": [
+          "P_c5_v5_eval_nature_063",
+          "P_c5_v5_eval_nature_047",
+          "P_c5_v5_eval_nature_043",
+          "P_c5_v5_eval_indoor_001",
+          "P_c5_v5_eval_indoor_002",
+          "P_c5_v5_eval_indoor_003",
+          "P_c5_v5_eval_indoor_005",
+          "P_c5_v5_eval_indoor_035",
+          "P_c5_v5_eval_nature_061",
+          "P_c5_v5_eval_street_120",
+          "P_c5_v5_eval_street_097",
+          "P_c5_v5_eval_indoor_040",
+          "P_c5_v5_eval_indoor_031",
+          "P_c5_v5_eval_nature_059",
+          "P_c5_v5_eval_nature_060",
+          "P_c5_v5_eval_street_107",
+          "P_c5_v5_eval_nature_068",
+          "P_c5_v5_eval_nature_050",
+          "P_c5_v5_eval_street_123",
+          "P_c5_v5_eval_street_122",
+          "P_c5_v5_eval_indoor_038",
+          "P_c5_v5_eval_nature_079",
+          "P_c5_v5_eval_indoor_034",
+          "P_c5_v5_eval_nature_084"
+        ],
+        "n_parents": 104,
+        "strata": {
+          "indoor": 34,
+          "nature": 32,
+          "street": 38
+        },
+        "seed": 20261230,
+        "draws": 10000,
+        "arm_means": {
+          "decoder_1layer_4x4_linear": 0.263221153846,
+          "none_text": 0.254807692308,
+          "decoder_1layer_4x4_swapped": 0.224759615385,
+          "structured_ja_2048": 0.841346153846
+        },
+        "differences": {
+          "best_decoder_minus_none": {
+            "mean": 0.008413461538,
+            "lower95": -0.024038461538,
+            "upper95": 0.039663461538,
+            "lower99_17": -0.034855769231,
+            "upper99_17": 0.051682692308,
+            "lower98_33": -0.03125,
+            "upper98_33": 0.048076923077
+          },
+          "best_decoder_minus_swapped": {
+            "mean": 0.038461538462,
+            "lower95": 0.007211538462,
+            "upper95": 0.069711538462,
+            "lower99_17": -0.004807692308,
+            "upper99_17": 0.079326923077,
+            "lower98_33": 0.0,
+            "upper98_33": 0.075721153846
+          },
+          "best_decoder_minus_best_ja": {
+            "mean": -0.578125,
+            "lower95": -0.633413461538,
+            "upper95": -0.519230769231,
+            "lower99_17": -0.651442307692,
+            "upper99_17": -0.496394230769,
+            "lower98_33": -0.644230769231,
+            "upper98_33": -0.504807692308
+          }
+        },
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false,
+        "v6_eligibility_m6": {
+          "start_conditions_met": true,
+          "m_bonferroni": 6,
+          "ci_lower_key_used": "lower99_17",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        },
+        "v6_eligibility_m3": {
+          "start_conditions_met": true,
+          "m_bonferroni": 3,
+          "ci_lower_key_used": "lower98_33",
+          "beats_none_by_10pt_bonf_gt_0": false,
+          "beats_swapped_by_10pt_bonf_gt_0": false,
+          "eligible_for_v6": false,
+          "beats_best_ja_by_5pt_bonf_gt_0": false,
+          "beats_best_ja_separate_criterion": false
+        }
+      }
+    }
+  },
+  "swapped_donor_diagnostics": {
+    "review_ref": "RC 5103905035",
+    "code_function": "experiments/vision/colab_v5.py::build_cross_parent_donor_map",
+    "actual_registered_seed": 20261230,
+    "seed_note": "colab_v5.py:3803 calls build_cross_parent_donor_map(target_entries) with default seed=TRAIN_SEED=20261230 (NOT 20261230+911; alt seed 20261230+911 produces histogram {\"1\": 52, \"2\": 24, \"3\": 8, \"4\": 1}).",
+    "single_draw_stats": {
+      "total_targets": 128,
+      "unique_donors_used": 85,
+      "unused_donors": 43,
+      "max_uses_per_donor": 4,
+      "usage_histogram": {
+        "1": 51,
+        "2": 26,
+        "3": 7,
+        "4": 1
+      },
+      "sampled_swapped_mean": 0.2255859375,
+      "sampled_diff_linear_minus_swapped": 0.0390625,
+      "sampled_gold_vs_target_gold_match_rate": 0.2265625,
+      "expected_gold_vs_target_gold_match_rate": 0.244094488189,
+      "eligible_for_v6_m6": false
+    },
+    "exact_all_127_donors_expectation": {
+      "formula": "E_swapped_per_donor = (32 - s_i) / 127; global mean across all 128*127=16256 ordered pairs (target != donor) = (32 - mean(s)) / 127",
+      "assumptions": "Exact 32-parents-per-quadrant balance for all 4 features in v5_eval (verified in v5_colab_v2_manifest.json), question prompts independent of target identity, and tie-free cyclic-shift-averaged receiver predictions. Holding donor embedding d fixed and averaging over all 127 other targets i != d yields (32 - s_d) / 127 exactly; per-target expectation E_d[score(emb_d, gold_i)] would additionally depend on any marginal quadrant bias across donor embeddings.",
+      "expected_swapped_mean": 0.249884657972,
+      "expected_diff_linear_minus_swapped": 0.014763779528,
+      "bootstrap_3_stratum": {
+        "mean": 0.014763779528,
+        "lower95": -0.015748031496,
+        "upper95": 0.045275590551,
+        "lower99_17": -0.028543307087,
+        "upper99_17": 0.054466043307,
+        "lower98_33": -0.023622047244,
+        "upper98_33": 0.051181102362,
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false
+      },
+      "bootstrap_9_stratum": {
+        "mean": 0.014763779528,
+        "lower95": -0.015748031496,
+        "upper95": 0.045275590551,
+        "lower99_17": -0.02657480315,
+        "upper99_17": 0.055118110236,
+        "lower98_33": -0.021653543307,
+        "upper98_33": 0.052165354331,
+        "eligible_for_v6_m6": false,
+        "eligible_for_v6_m3": false
+      },
+      "future_design_recommendation": "Pre-specify a derangement (each donor used exactly once), multi-permutation averaging, or exact all-(N-1) expectation instead of a single independent random donor draw."
+    }
+  },
+  "natural_tier_column_clarification": {
+    "review_ref": "RC 5103905040",
+    "code_reference": "experiments/vision/colab_dataset.py:1561-1573, 1669",
+    "clarification": "For natural_768 and natural_448 rows in manifests and V5-08 tables, tier / margin_tier stores the target difficulty tier assigned prior to editing for the paired controlled_768 parent, NOT the measured unedited top1_minus_top2 margin.",
+    "in_nominal_range_counts": {
+      "v1": {
+        "dev__natural_768": {
+          "tier1_subtle": {
+            "in_range": 43,
+            "total_questions": 176,
+            "rate": 0.244318,
+            "by_feature": {
+              "redness": {
+                "in_range": 12,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 10,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 11,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 10,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 18,
+            "total_questions": 176,
+            "rate": 0.102273,
+            "by_feature": {
+              "redness": {
+                "in_range": 5,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 10,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 3,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 1,
+            "total_questions": 160,
+            "rate": 0.00625,
+            "by_feature": {
+              "redness": {
+                "in_range": 1,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 0,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "dev__natural_448": {
+          "tier1_subtle": {
+            "in_range": 43,
+            "total_questions": 176,
+            "rate": 0.244318,
+            "by_feature": {
+              "redness": {
+                "in_range": 12,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 10,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 13,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 8,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 18,
+            "total_questions": 176,
+            "rate": 0.102273,
+            "by_feature": {
+              "redness": {
+                "in_range": 5,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 10,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 3,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 1,
+            "total_questions": 160,
+            "rate": 0.00625,
+            "by_feature": {
+              "redness": {
+                "in_range": 1,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 0,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "dev__controlled_768": {
+          "tier1_subtle": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 160,
+            "total_questions": 160,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 40,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 40,
+                "total": 40
+              }
+            }
+          }
+        },
+        "dev__controlled_448": {
+          "tier1_subtle": {
+            "in_range": 132,
+            "total_questions": 176,
+            "rate": 0.75,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 41,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 3,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 131,
+            "total_questions": 176,
+            "rate": 0.744318,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 43,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 120,
+            "total_questions": 160,
+            "rate": 0.75,
+            "by_feature": {
+              "redness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 40,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "v5_eval__natural_768": {
+          "tier1_subtle": {
+            "in_range": 39,
+            "total_questions": 176,
+            "rate": 0.221591,
+            "by_feature": {
+              "redness": {
+                "in_range": 13,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 13,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 6,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 7,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 16,
+            "total_questions": 176,
+            "rate": 0.090909,
+            "by_feature": {
+              "redness": {
+                "in_range": 1,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 12,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 3,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 4,
+            "total_questions": 160,
+            "rate": 0.025,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 4,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "v5_eval__controlled_768": {
+          "tier1_subtle": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 160,
+            "total_questions": 160,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 40,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 40,
+                "total": 40
+              }
+            }
+          }
+        }
+      },
+      "v2": {
+        "dev__natural_768": {
+          "tier1_subtle": {
+            "in_range": 1,
+            "total_questions": 176,
+            "rate": 0.005682,
+            "by_feature": {
+              "redness": {
+                "in_range": 1,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 0,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 2,
+            "total_questions": 176,
+            "rate": 0.011364,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 2,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 1,
+            "total_questions": 160,
+            "rate": 0.00625,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 1,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "dev__natural_448": {
+          "tier1_subtle": {
+            "in_range": 1,
+            "total_questions": 176,
+            "rate": 0.005682,
+            "by_feature": {
+              "redness": {
+                "in_range": 1,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 0,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 2,
+            "total_questions": 176,
+            "rate": 0.011364,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 2,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 1,
+            "total_questions": 160,
+            "rate": 0.00625,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 1,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "dev__controlled_768": {
+          "tier1_subtle": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 160,
+            "total_questions": 160,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 40,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 40,
+                "total": 40
+              }
+            }
+          }
+        },
+        "dev__controlled_448": {
+          "tier1_subtle": {
+            "in_range": 132,
+            "total_questions": 176,
+            "rate": 0.75,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 132,
+            "total_questions": 176,
+            "rate": 0.75,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 120,
+            "total_questions": 160,
+            "rate": 0.75,
+            "by_feature": {
+              "redness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 40,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "v5_eval__natural_768": {
+          "tier1_subtle": {
+            "in_range": 2,
+            "total_questions": 176,
+            "rate": 0.011364,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 2,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 0,
+            "total_questions": 176,
+            "rate": 0.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 0,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 0,
+            "total_questions": 160,
+            "rate": 0.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 0,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 0,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 0,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 0,
+                "total": 40
+              }
+            }
+          }
+        },
+        "v5_eval__controlled_768": {
+          "tier1_subtle": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier2_moderate": {
+            "in_range": 176,
+            "total_questions": 176,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "brightness": {
+                "in_range": 44,
+                "total": 44
+              },
+              "contrast": {
+                "in_range": 44,
+                "total": 44
+              },
+              "detail": {
+                "in_range": 44,
+                "total": 44
+              }
+            }
+          },
+          "tier3_clear": {
+            "in_range": 160,
+            "total_questions": 160,
+            "rate": 1.0,
+            "by_feature": {
+              "redness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "brightness": {
+                "in_range": 40,
+                "total": 40
+              },
+              "contrast": {
+                "in_range": 40,
+                "total": 40
+              },
+              "detail": {
+                "in_range": 40,
+                "total": 40
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "numeric_table_winner_recovery_parser_progression": {
+    "review_ref": "RC 5103905006",
+    "task": "v5_eval controlled_768 (128 entries, build_numeric_table_text -> audit_japanese_text_winner_recovery)",
+    "commit_00145d1": {
+      "entries": 128,
+      "mean_unique_winner_accuracy": 0.25,
+      "mean_unique_winner_identifiable_rate": 0.466796875,
+      "all_1_0_count": 0,
+      "min_accuracy": 0.25,
+      "max_accuracy": 0.25,
+      "sample_per_feature_status": {
+        "redness": "unique_winner",
+        "brightness": "missing_winner",
+        "contrast": "missing_winner",
+        "detail": "missing_winner"
+      }
+    },
+    "commit_11e202f": {
+      "entries": 128,
+      "mean_unique_winner_accuracy": 0.75,
+      "mean_unique_winner_identifiable_rate": 0.75,
+      "all_1_0_count": 0,
+      "min_accuracy": 0.75,
+      "max_accuracy": 0.75,
+      "sample_per_feature_status": {
+        "redness": "unique_winner",
+        "brightness": "unique_winner",
+        "contrast": "unique_winner",
+        "detail": "missing_winner"
+      }
+    },
+    "fixed_working_tree": {
+      "entries": 128,
+      "mean_unique_winner_accuracy": 1.0,
+      "mean_unique_winner_identifiable_rate": 1.0,
+      "all_1_0_count": 128,
+      "min_accuracy": 1.0,
+      "max_accuracy": 1.0,
+      "sample_per_feature_status": {
+        "redness": "unique_winner",
+        "brightness": "unique_winner",
+        "contrast": "unique_winner",
+        "detail": "unique_winner"
+      }
+    },
+    "retroactive_message_impact": "Cannot be determined retroactively because raw generated messages.jsonl was stored on the deleted Colab runtime; Receiver B accuracy is unaffected."
+  },
+  "additional_disclosures": {
+    "rc_5103905022_partial_batch_resume": "Whether partial-batch size mixing occurred during any resume in the frozen v5c_r2 run cannot be determined from the saved summary/extract JSON alone; per-row actual_gen_batch_size and gen_batch_child_ids logging were added post-hoc in colab_v5.py.",
+    "rc_5103905030_vram_peak_presave": "Initial eval_batch_size=16 dev evaluation reached 36,375,101,440 B (above the 36,044,976,947 B 85% limit) before reloading at eval_batch_size=4 (24,249,368,576 B); colab_v5.py now runs VRAM checks before saving checkpoints/adapters and aggregates step peaks across resumes.",
+    "top_level_6567530547_a_actual_wire_bytes": {
+      "free_ja_bytes_2056_mean_utf8_bytes": 1320.421875,
+      "free_ja_bytes_2056_max_utf8_bytes": 2056,
+      "structured_ja_bytes_2056_mean_utf8_bytes": 2055.125,
+      "quant_128_linear_fixed_packet_bytes": 2056,
+      "equal_actual_wire_bytes_evaluated": false,
+      "note": "Matching the 2,056 B cap did NOT equalize actual transmitted bytes because free_ja_bytes_2056 averaged 1,320.42 B (EOS rate 0.9688). Comparison at matched actual wire bytes is unassessed (未評価)."
+    },
+    "top_level_6567530547_b_next_verification_proposal": {
+      "status": "unexecuted_plan",
+      "proposal": "Train a regression probe on train decoder_layer12_4x4 signals only to predict the 4-region x 4-feature numeric table, freeze that predicted table before revealing the question, and feed it as text to Receiver B on a newly registered evaluation split alongside direct slot injection to test whether the 0.947266 regression winner accuracy survives B's table reading."
+    }
+  }
+}

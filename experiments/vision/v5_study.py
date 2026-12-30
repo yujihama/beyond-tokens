@@ -101,12 +101,16 @@ TABLE_FORMAT_VERSION = "ja_6dec_v2"
 GEN_FORMAT_VERSION = "tiered_batched_v2"
 SPLITS = ("smoke", "train", "dev", "v5_eval")
 _FEATURE_PATTERNS = {
-    "redness": r"(?:赤み|赤さ|赤っぽ|赤色|R−B|R-B)",
-    "brightness": r"(?:明るさ|明るい|輝度|暗さ)",
-    "contrast": r"(?:明暗差|コントラスト|標準偏差)",
-    "detail": r"(?:細かい濃淡|濃淡|質感|ディテール|テクスチャ|細かさ|精細)",
+    "redness": r"(?:赤み\s*[（(]R[-−－]B平均[）)]|色調\s*[（(]赤み[）)]|赤み|赤さ|赤っぽ|赤色|R[-−－]B)",
+    "brightness": r"(?:明るさ\s*[（(]輝度平均[）)]|明るさ|明るい|輝度)",
+    "contrast": r"(?:明暗差\s*[（(]輝度標準偏差[）)]|明暗差|コントラスト|標準偏差)",
+    "detail": r"(?:細かい濃淡\s*[（(]隣接画素の輝度差平均[）)]|細かい濃淡\s*[（(]質感[）)]|細かい濃淡|濃淡|質感|ディテール|テクスチャ|細かさ|精細)",
 }
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
+_PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
+_POS_SUPERLATIVE_RE = r"(?:最も|一番|もっとも|最大|最高|最強)"
+_MIN_EXTREMUM_RE = r"(?:最小|最低|最弱|最少)"
+_NEG_POLARITY_RE = r"(?:暗い|暗く|暗め|暗さ|弱い|弱く|弱め|低い|低く|低め|少ない|少なく|少なめ|小さい|小さく|小さめ|乏しい|乏しく|浅い|浅く|薄い|薄く|薄め|平坦|均一|目立たない|抑えられ|欠け)"
 _SIGNED_NUM_CORE = r"[-－−﹣‐–+＋]?(?:0\.\d+|1\.0+|[01])"
 _NUM_PREFIX_GUARD = r"(?<![0-9A-Za-z._])"
 _NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|\s*(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
@@ -612,14 +616,101 @@ def _find_feature_spans(clause: str) -> list[tuple[int, int, str]]:
             continue
         kept.append((st, en, feat))
     kept.sort(key=lambda x: x[0])
-    return kept
+    suppressed_ranges: list[tuple[int, int]] = []
+    final_kept: list[tuple[int, int, str]] = []
+    for st, en, feat in kept:
+        if any(gs <= st < ge for gs, ge in suppressed_ranges):
+            continue
+        final_kept.append((st, en, feat))
+        gm = _PARENTHETICAL_GLOSS_RE.match(clause, en)
+        if gm is not None and re.search(_JA_QUAD_PATTERN, gm.group(0)) is None:
+            suppressed_ranges.append((en, gm.end()))
+    return final_kept
+
+
+def _gap_is_clean(
+    clause: str,
+    start: int,
+    end: int,
+    *,
+    other_spans: Sequence[tuple[int, int]],
+    allow_topic_comma: bool = False,
+) -> bool:
+    if start > end:
+        return False
+    for s, e in other_spans:
+        if s < end and e > start:
+            return False
+    seg = clause[start:end]
+    if allow_topic_comma:
+        seg = re.sub(r"(?<![いくただ])(?:では|には|は|が)[、，,]", "", seg)
+    return re.search(r"[、，,]", seg) is None
+
+
+def _extract_superlative_claims(
+    clause: str,
+    feat_spans: Sequence[tuple[int, int, str]],
+    quad_spans: Sequence[tuple[int, int, str]],
+) -> list[tuple[str, str]]:
+    pos_sups = [(m.start(), m.end()) for m in re.finditer(_POS_SUPERLATIVE_RE, clause)]
+    min_exts = [(m.start(), m.end()) for m in re.finditer(_MIN_EXTREMUM_RE, clause)]
+    all_exts = sorted(pos_sups + min_exts)
+    if not pos_sups or not feat_spans or not quad_spans:
+        return []
+    out: list[tuple[str, str]] = []
+    for f_idx, (f_start, f_end, feat) in enumerate(feat_spans):
+        other_feats = [(s, e) for i, (s, e, _) in enumerate(feat_spans) if i != f_idx]
+        quad_ranges = [(s, e) for s, e, _ in quad_spans]
+        cand_sups: list[tuple[int, int, int]] = []
+        for ps_st, ps_en in pos_sups:
+            if ps_en <= f_start and f_start - ps_en <= 10:
+                other_ext = [(s, e) for s, e in all_exts if not (s == ps_st and e == ps_en)]
+                if _gap_is_clean(clause, ps_en, f_start, other_spans=other_feats + other_ext + quad_ranges):
+                    cand_sups.append((f_start - ps_en, ps_st, ps_en))
+            elif ps_st >= f_end and ps_st - f_end <= 10:
+                other_ext = [(s, e) for s, e in all_exts if not (s == ps_st and e == ps_en)]
+                if _gap_is_clean(clause, f_end, ps_st, other_spans=other_feats + other_ext + quad_ranges):
+                    cand_sups.append((ps_st - f_end, ps_st, ps_en))
+        if not cand_sups:
+            continue
+        cand_sups.sort(key=lambda x: (x[0], x[1]))
+        _, ps_st, ps_en = cand_sups[0]
+        pair_start = min(ps_st, f_start)
+        pair_end = max(ps_en, f_end)
+        other_ext = [(s, e) for s, e in all_exts if not (s == ps_st and e == ps_en)]
+
+        win_end = min(len(clause), pair_end + 10)
+        comma_m = re.search(r"[、，,]", clause[pair_end:win_end])
+        if comma_m is not None:
+            win_end = min(win_end, pair_end + comma_m.start())
+        for s, _ in other_feats + other_ext + quad_ranges:
+            if s >= pair_end:
+                win_end = min(win_end, s)
+        local_win = clause[pair_start:win_end]
+        if re.search(_MIN_EXTREMUM_RE, local_win) or re.search(_NEG_POLARITY_RE, local_win):
+            continue
+
+        cand_quads: list[tuple[int, int, str]] = []
+        for qs, qe, qk in quad_spans:
+            other_q = [(s, e) for s, e, _ in quad_spans if not (s == qs and e == qe)]
+            blockers = other_feats + other_ext + other_q
+            if qs >= pair_end and qs - pair_end <= 18:
+                if _gap_is_clean(clause, pair_end, qs, other_spans=blockers, allow_topic_comma=True):
+                    cand_quads.append((qs - pair_end, 0, qk))
+            elif qe <= pair_start and pair_start - qe <= 18:
+                if _gap_is_clean(clause, qe, pair_start, other_spans=blockers, allow_topic_comma=True):
+                    cand_quads.append((pair_start - qe, 1, qk))
+        if not cand_quads:
+            continue
+        cand_quads.sort(key=lambda x: (x[0], x[1]))
+        out.append((feat, cand_quads[0][2]))
+    return out
 
 
 def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
     """Parse comparative superlative mentions and signed numeric estimates per (feature, quadrant)."""
     comp_by_feat: dict[str, list[str]] = {f: [] for f in FEATURES}
     num_by_feat_quad: dict[str, dict[str, list[float]]] = {f: defaultdict(list) for f in FEATURES}
-    superlative = r"(?:最も|一番|もっとも|最大)"
     p_fallback_num = re.compile(rf"{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
     active_quad: str | None = None
 
@@ -628,7 +719,7 @@ def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
         if not ln:
             continue
         line_quads = {JA_TO_QUADRANT[q] for q in re.findall(_JA_QUAD_PATTERN, ln)}
-        line_feats = [feat for feat, feat_re in _FEATURE_PATTERNS.items() if re.search(feat_re, ln)]
+        line_feats = list(dict.fromkeys(feat for _, _, feat in _find_feature_spans(ln)))
         if len(line_quads) >= 2:
             active_quad = None
         elif ln.startswith("#"):
@@ -646,14 +737,10 @@ def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
             no_conflict = (active_quad is not None) and not (clause_quads - {active_quad})
             clause_matched_num = False
 
-            for feat, feat_re in _FEATURE_PATTERNS.items():
-                p1 = re.compile(rf"{superlative}.{{0,8}}{feat_re}.{{0,18}}({_JA_QUAD_PATTERN})")
-                p2 = re.compile(rf"({_JA_QUAD_PATTERN}).{{0,18}}{superlative}.{{0,8}}{feat_re}")
-                matched_quads = [m.group(1) for m in p1.finditer(clause)] + [m.group(1) for m in p2.finditer(clause)]
-                if matched_quads:
-                    comp_by_feat[feat].append(JA_TO_QUADRANT[matched_quads[0]])
-
             feat_spans = _find_feature_spans(clause)
+            for feat, qk in _extract_superlative_claims(clause, feat_spans, quad_spans):
+                comp_by_feat[feat].append(qk)
+
             for idx, (f_start, f_end, feat) in enumerate(feat_spans):
                 scope_end = feat_spans[idx + 1][0] if (idx + 1) < len(feat_spans) else len(clause)
                 scope_quads = [(qs, qe, qk) for qs, qe, qk in quad_spans if f_end <= qs < scope_end]
@@ -3915,12 +4002,22 @@ def verify_v5_summary(
     mk = meta.get("model_key")
     if mk not in catalog or meta.get("model_sha256") != catalog[mk]["sha256"]:
         raise ValueError("model_sha256 mismatch against models.json")
-    expected_eval_parents = None
-    if manifest_path is not None and manifest_path.is_file():
+    expected_eval_meta: dict[str, str] | None = None
+    if manifest_path is not None:
+        if not manifest_path.is_file():
+            raise FileNotFoundError(f"Manifest file not found: {manifest_path}")
         _, m_entries, m_sha = load_manifest(manifest_path)
         if meta.get("manifest_sha256") != m_sha:
             raise ValueError("manifest_sha256 mismatch")
-        expected_eval_parents = len({e["parent_id"] for e in m_entries if e["split"] == "v5_eval"})
+        expected_eval_meta = {}
+        for e in m_entries:
+            if e["split"] != "v5_eval":
+                continue
+            pid = e["parent_id"]
+            st = str(e["stratum"])
+            if pid in expected_eval_meta and expected_eval_meta[pid] != st:
+                raise ValueError(f"Conflicting stratum for parent_id {pid!r} in manifest v5_eval")
+            expected_eval_meta[pid] = st
     prereg_p = meta.get("prereg_path")
     if not isinstance(prereg_p, str) or not prereg_p.strip():
         raise ValueError(f"Non-empty prereg_path is required in v5_summary.json, got {prereg_p!r}")
@@ -3982,8 +4079,22 @@ def verify_v5_summary(
         rows = list(csv.DictReader(stream))
     if not rows:
         raise ValueError("Empty parents CSV")
-    if expected_eval_parents is not None and len(rows) != expected_eval_parents:
-        raise ValueError(f"Parents CSV count mismatch: expected {expected_eval_parents}, got {len(rows)}")
+    csv_pids = [r["parent_id"] for r in rows]
+    if len(csv_pids) != len(set(csv_pids)):
+        raise ValueError("Duplicate parent_id found in parents CSV")
+    if expected_eval_meta is not None:
+        if set(csv_pids) != set(expected_eval_meta):
+            raise ValueError(
+                f"Parents CSV parent_id set mismatch against manifest v5_eval: "
+                f"missing={sorted(set(expected_eval_meta) - set(csv_pids))[:5]!r}, "
+                f"extra={sorted(set(csv_pids) - set(expected_eval_meta))[:5]!r}"
+            )
+        for r in rows:
+            pid = r["parent_id"]
+            if str(r["stratum"]) != expected_eval_meta[pid]:
+                raise ValueError(
+                    f"Parents CSV stratum mismatch for {pid!r}: got {r['stratum']!r}, expected {expected_eval_meta[pid]!r}"
+                )
     strata = [r["stratum"] for r in rows]
     best_dec = meta["best_decoder_arm"]
     best_swap = meta["best_decoder_swapped_arm"]
@@ -4318,7 +4429,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--prereg-path", type=pf._non_empty_path, default=None)
     args = parser.parse_args(argv)
     if args.verify is not None:
-        res = verify_v5_summary(args.verify, manifest_path=args.manifest if args.manifest.is_file() else None)
+        res = verify_v5_summary(args.verify, manifest_path=args.manifest)
     elif args.stage == "start-check":
         res = _run_start_check(args)
     elif args.stage == "extract-and-generate":
