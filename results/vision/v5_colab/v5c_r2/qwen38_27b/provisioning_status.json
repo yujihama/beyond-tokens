@@ -1,0 +1,151 @@
+{
+  "protocol": "v5_colab_provisioning_status_v1",
+  "gate_verdict_allowed": false,
+  "exp_id": "v5c_r2",
+  "status": "unassessed_gpu_unavailable",
+  "plan_clause": "docs/plan.md Section 28.2 item 4",
+  "model_key": "qwen38_27b",
+  "repo": "Qwen/Qwen3.8-27B",
+  "revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+  "manifest_sha256": "351572ad846e4e5078888c8348163774971aa3f73a54679bb4925120c3b38c30",
+  "bf16_weight_bytes": 55563006776,
+  "min_required_total_vram_bytes_at_85pct": 65368243266,
+  "active_runtimes": 0,
+  "list_runtimes_final": {},
+  "subscription_tier": "SUBSCRIPTION_TIER_PRO_PLUS",
+  "cu_balance_exposed_by_api": false,
+  "per_accelerator_availability_exposed_by_api": false,
+  "eligible_gpu_specs": [
+    {
+      "accelerator": "A100",
+      "shape": "SHAPE_HIGHMEM",
+      "variant": "VARIANT_GPU",
+      "eligible": true
+    },
+    {
+      "accelerator": "A100",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "eligible": true
+    },
+    {
+      "accelerator": "H100",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "eligible": true
+    },
+    {
+      "accelerator": "G4",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "eligible": true
+    },
+    {
+      "accelerator": "L4",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "eligible": true
+    },
+    {
+      "accelerator": "T4",
+      "shape": "SHAPE_HIGHMEM",
+      "variant": "VARIANT_GPU",
+      "eligible": true
+    },
+    {
+      "accelerator": "T4",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "eligible": true
+    }
+  ],
+  "prior_gemma4_runtime_teardown_utc": "2026-12-30T19:51:00Z",
+  "attempts": [
+    {
+      "attempt": 1,
+      "role": "high_vram_primary",
+      "accelerator": "A100",
+      "shape": "SHAPE_HIGHMEM",
+      "variant": "VARIANT_GPU",
+      "cooldown_before_sec": 180,
+      "timestamp_utc": "2026-12-30T19:56:05Z",
+      "timestamp_basis": "task_completion_utc_error_not_separately_stamped",
+      "list_runtimes_before": {},
+      "succeeded": false,
+      "error": "Precondition check failed."
+    },
+    {
+      "attempt": 2,
+      "role": "high_vram_fallback_1",
+      "accelerator": "H100",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "cooldown_before_sec": 120,
+      "timestamp_utc": "2026-12-30T19:59:27Z",
+      "timestamp_basis": "task_completion_utc_error_not_separately_stamped",
+      "list_runtimes_before": {},
+      "succeeded": false,
+      "error": "Precondition check failed."
+    },
+    {
+      "attempt": 3,
+      "role": "high_vram_fallback_2",
+      "accelerator": "G4",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "cooldown_before_sec": 0,
+      "timestamp_utc": "2026-12-30T20:02:42Z",
+      "timestamp_basis": "utc_recorded_immediately_after_error",
+      "list_runtimes_before": {},
+      "list_runtimes_after": {},
+      "succeeded": false,
+      "error": "Precondition check failed."
+    },
+    {
+      "attempt": 4,
+      "role": "high_vram_final_retry",
+      "accelerator": "A100",
+      "shape": "SHAPE_HIGHMEM",
+      "variant": "VARIANT_GPU",
+      "cooldown_before_sec": 120,
+      "timestamp_utc": "2026-12-30T20:05:46Z",
+      "timestamp_basis": "utc_recorded_immediately_after_error",
+      "list_runtimes_before": {},
+      "list_runtimes_after": {},
+      "succeeded": false,
+      "error": "Precondition check failed."
+    },
+    {
+      "attempt": 5,
+      "role": "cu_vs_capacity_discriminator",
+      "accelerator": "L4",
+      "shape": "SHAPE_STANDARD",
+      "variant": "VARIANT_GPU",
+      "cooldown_before_sec": 60,
+      "timestamp_utc_window": [
+        "2026-12-30T20:07:09Z",
+        "2026-12-30T20:07:19Z"
+      ],
+      "list_runtimes_before": {},
+      "succeeded": true,
+      "created_runtime": "runtimes/r-0f2ff156-049a-4eeb-b036-8fcab14e8704",
+      "session_created": false,
+      "code_executed": false,
+      "deleted_immediately": true,
+      "delete_runtime_utc": "2026-12-30T20:07:19Z",
+      "delete_runtime_response": {},
+      "list_runtimes_after": {},
+      "error": null
+    }
+  ],
+  "t4_discriminator_run": false,
+  "diagnostic_read_utc": "2026-12-30T19:56:16.812Z",
+  "interpretation": {
+    "observed": "All 4 high-VRAM runtime creation attempts (A100 SHAPE_HIGHMEM x2, H100 SHAPE_STANDARD x1, G4 SHAPE_STANDARD x1) failed with 'Precondition check failed.' while list_runtimes was {}. Immediately afterwards, L4 SHAPE_STANDARD succeeded (runtimes/r-0f2ff156-049a-4eeb-b036-8fcab14e8704) and was deleted with no session or code execution; list_runtimes returned {}.",
+    "excluded_cause": "Active runtime count limit is excluded because list_runtimes returned {} before every attempt.",
+    "undetermined": "Cannot distinguish from API responses alone between temporary high-VRAM GPU capacity exhaustion and a CU-balance threshold specific to high-tier accelerators, because get_subscription omits CU balance and list_runtime_specs omits live availability."
+  },
+  "v5_eval_opened": false,
+  "quantized_or_downscaled_substitute_used": false,
+  "note": "qwen38_27b v5c_r2 (v2 stimuli) was not evaluated because no >=80 GB BF16-capable GPU runtime could be provisioned; v5_eval remains unopened and no quantized or downscaled substitute was mixed into the primary evaluation."
+}
