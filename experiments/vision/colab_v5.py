@@ -3279,6 +3279,72 @@ def _generate_one_greedy_nocache(model, processor, rgb, prompt_text: str, max_ne
     }
 
 
+def _positive_int(raw: str) -> int:
+    val = int(raw)
+    if val < 1:
+        raise argparse.ArgumentTypeError(f"Expected integer >= 1, got {val}")
+    return val
+
+
+def _generate_batch_greedy_nocache(
+    model,
+    processor,
+    rgbs: Sequence[Any],
+    prompt_text: str,
+    max_new_tokens: int,
+    eos_ids: Sequence[int],
+    *,
+    sender_forward_calls: int = 1,
+    device: str = "cuda",
+) -> list[dict[str, Any]]:
+    import torch
+
+    if not rgbs:
+        return []
+    tok = processor.tokenizer
+    chat = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt_text}]}]
+    rendered = render_chat(processor, chat, add_generation_prompt=True)
+    enc = processor(text=[rendered] * len(rgbs), images=list(rgbs), return_tensors="pt")
+    batch = {k: v.to(device) if hasattr(v, "to") else v for k, v in enc.items()}
+    attn = batch.get("attention_mask")
+    if attn is not None and not bool((attn == 1).all().item()):
+        raise ValueError("Zero-padding assertion failed: attention_mask contains padding in image batch")
+    prompt_len = int(batch["input_ids"].shape[1])
+    eos_set = set(int(x) for x in eos_ids)
+    reset_model_state(model)
+    with torch.inference_mode():
+        out = model.generate(
+            **batch,
+            do_sample=False,
+            max_new_tokens=max_new_tokens,
+            eos_token_id=list(eos_ids),
+            cache=None,
+            use_cache=True,
+        )
+    if int(out.shape[0]) != len(rgbs):
+        raise ValueError(f"Expected {len(rgbs)} generated rows, got {int(out.shape[0])}")
+    results: list[dict[str, Any]] = []
+    for b in range(len(rgbs)):
+        gen_ids = [int(x) for x in out[b, prompt_len:].tolist()]
+        if any(t in eos_set for t in gen_ids):
+            cut = next(i for i, t in enumerate(gen_ids) if t in eos_set)
+            gen_ids = gen_ids[:cut + 1]
+            stop = "eos"
+        else:
+            stop = "max_new_tokens"
+        clean_ids = gen_ids[:-1] if (gen_ids and gen_ids[-1] in eos_set) else gen_ids
+        text = tok.decode(clean_ids, skip_special_tokens=True)
+        results.append({
+            "prompt_tokens": prompt_len,
+            "generated_tokens": len(gen_ids),
+            "token_ids": gen_ids,
+            "text": text,
+            "stop_reason": stop,
+            "sender_forward_calls": sender_forward_calls,
+        })
+    return results
+
+
 def _run_extract_and_generate(args) -> dict[str, Any]:
     import torch
 
@@ -3376,39 +3442,82 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 ) and exp_e is not None:
                     existing[cid_r] = row
 
+        gen_bs = int(getattr(args, "gen_batch_size", 1))
+        if gen_bs < 1:
+            raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
         with gen_path.open("a", encoding="utf-8", newline="\n") as stream:
-            for i, e in enumerate(sel_entries):
-                cid = e["child_id"]
-                if cid in existing:
-                    continue
-                rgb = _load_png_verified(t_dir, e)
-                if e["split"] == "train":
-                    fr = _generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
-                    st = _generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
-                    fr32 = fr256 = st32 = st256 = None
-                else:
-                    fr = _generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
-                    st = _generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
-                    fr32 = _generate_one_greedy_nocache(model, processor, rgb, f"上限32トークン以内で、{FREE_JA_PROMPT}", 32, eos_ids, sender_forward_calls=2)
-                    fr256 = _generate_one_greedy_nocache(model, processor, rgb, f"上限256トークン以内で、{FREE_JA_PROMPT}", 256, eos_ids, sender_forward_calls=2)
-                    st32 = _generate_one_greedy_nocache(model, processor, rgb, f"上限32トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 32, eos_ids, sender_forward_calls=2)
-                    st256 = _generate_one_greedy_nocache(model, processor, rgb, f"上限256トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 256, eos_ids, sender_forward_calls=2)
-                row = {
-                    "gen_format_version": GEN_FORMAT_VERSION,
-                    "manifest_sha256": manifest_sha,
-                    "env_sig": esig,
-                    "prompt_hashes": prompt_hashes,
-                    "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": task,
-                    "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
-                    "free_ja": fr, "structured_ja": st,
-                    "free_ja_regen_32": fr32, "free_ja_regen_256": fr256,
-                    "structured_ja_regen_32": st32, "structured_ja_regen_256": st256,
-                }
-                stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-                stream.flush()
-                existing[cid] = row
-                if (i + 1) % 16 == 0 or (i + 1) == len(sel_entries):
-                    print(f"[colab-gen] {mk}/{task} {i+1}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+            if gen_bs == 1:
+                for i, e in enumerate(sel_entries):
+                    cid = e["child_id"]
+                    if cid in existing:
+                        continue
+                    rgb = _load_png_verified(t_dir, e)
+                    if e["split"] == "train":
+                        fr = _generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
+                        st = _generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
+                        fr32 = fr256 = st32 = st256 = None
+                    else:
+                        fr = _generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
+                        st = _generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
+                        fr32 = _generate_one_greedy_nocache(model, processor, rgb, f"上限32トークン以内で、{FREE_JA_PROMPT}", 32, eos_ids, sender_forward_calls=2)
+                        fr256 = _generate_one_greedy_nocache(model, processor, rgb, f"上限256トークン以内で、{FREE_JA_PROMPT}", 256, eos_ids, sender_forward_calls=2)
+                        st32 = _generate_one_greedy_nocache(model, processor, rgb, f"上限32トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 32, eos_ids, sender_forward_calls=2)
+                        st256 = _generate_one_greedy_nocache(model, processor, rgb, f"上限256トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 256, eos_ids, sender_forward_calls=2)
+                    row = {
+                        "gen_format_version": GEN_FORMAT_VERSION,
+                        "manifest_sha256": manifest_sha,
+                        "env_sig": esig,
+                        "prompt_hashes": prompt_hashes,
+                        "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": task,
+                        "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                        "free_ja": fr, "structured_ja": st,
+                        "free_ja_regen_32": fr32, "free_ja_regen_256": fr256,
+                        "structured_ja_regen_32": st32, "structured_ja_regen_256": st256,
+                    }
+                    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                    stream.flush()
+                    existing[cid] = row
+                    if (i + 1) % 16 == 0 or (i + 1) == len(sel_entries):
+                        print(f"[colab-gen] {mk}/{task} {i+1}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+            else:
+                missing_by_split: dict[str, list[dict[str, Any]]] = {}
+                for e in sel_entries:
+                    if e["child_id"] not in existing:
+                        missing_by_split.setdefault(e["split"], []).append(e)
+                done_count = len(existing)
+                for sp_name, sp_entries in missing_by_split.items():
+                    for first in range(0, len(sp_entries), gen_bs):
+                        chunk = sp_entries[first:first + gen_bs]
+                        rgbs = [_load_png_verified(t_dir, e) for e in chunk]
+                        if sp_name == "train":
+                            frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
+                            sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
+                            fr32s = fr256s = st32s = st256s = [None] * len(chunk)
+                        else:
+                            frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
+                            sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
+                            fr32s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限32トークン以内で、{FREE_JA_PROMPT}", 32, eos_ids, sender_forward_calls=2)
+                            fr256s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限256トークン以内で、{FREE_JA_PROMPT}", 256, eos_ids, sender_forward_calls=2)
+                            st32s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限32トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 32, eos_ids, sender_forward_calls=2)
+                            st256s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限256トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 256, eos_ids, sender_forward_calls=2)
+                        for b, e in enumerate(chunk):
+                            cid = e["child_id"]
+                            row = {
+                                "gen_format_version": GEN_FORMAT_VERSION,
+                                "manifest_sha256": manifest_sha,
+                                "env_sig": esig,
+                                "prompt_hashes": prompt_hashes,
+                                "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": task,
+                                "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                                "free_ja": frs[b], "structured_ja": sts[b],
+                                "free_ja_regen_32": fr32s[b], "free_ja_regen_256": fr256s[b],
+                                "structured_ja_regen_32": st32s[b], "structured_ja_regen_256": st256s[b],
+                            }
+                            stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
+                            stream.flush()
+                            existing[cid] = row
+                            done_count += 1
+                        print(f"[colab-gen] {mk}/{task} bs={gen_bs} split={sp_name} {done_count}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
         peak_gen = _check_vram(snap["limit_bytes"], f"{mk}_{task}_generate")
     finally:
         del model, processor
@@ -3430,6 +3539,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         "prompt_hashes": prompt_hashes,
         "splits": list(target_splits),
         "count": len(sel_entries),
+        "gen_batch_size": gen_bs,
         "env_sig": esig,
         "peak_extract_reserved_bytes": peak_sig,
         "peak_generate_reserved_bytes": peak_gen,
@@ -3596,6 +3706,10 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     eos_ids = _eos_token_ids(model, processor, spec)
     slot_id = _select_slot_token_id(model, processor)
     tok = processor.tokenizer
+    eval_bs = int(getattr(args, "eval_batch_size", 1))
+    if eval_bs < 1:
+        raise ValueError(f"eval_batch_size must be >= 1, got {eval_bs}")
+    recv_bs = max(4, eval_bs)
 
     sig_loaded: dict[str, dict[str, Any]] = {}
     for e in needed:
@@ -3661,7 +3775,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                         train_entries, dev_entries, _get_sig_map(kname, train_entries), _get_sig_map(kname, dev_entries),
                     )
                     dev_mapped = _apply_adapter_map(bundle, _get_sig_map(kname, dev_entries))
-                    recs_d = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, dev_entries, dev_mapped)
+                    recs_d = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, dev_entries, dev_mapped, batch_size=recv_bs)
                     acc_d = sum(r["score"] for r in recs_d) / len(recs_d)
                     ser_b = _serialize_bundle(bundle)
                     del bundle, dev_mapped
@@ -3699,14 +3813,14 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                     train_metas[f"{label}_linear"] = ck["t_meta"]
                 continue
             tg_s = _get_sig_map(skey, target_entries)
-            arm_records[f"{label}_raw"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_s)
+            arm_records[f"{label}_raw"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_s, batch_size=recv_bs)
             t_meta_s = None
             if split_mode == "v5_eval":
                 ser_b = saved_adapters["linear_bundles"][label]
                 bundle = _deserialize_bundle(ser_b)
                 tg_mapped = _apply_adapter_map(bundle, tg_s)
                 del bundle
-                arm_records[f"{label}_linear"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_mapped)
+                arm_records[f"{label}_linear"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_mapped, batch_size=recv_bs)
             elif label == "decoder_1layer_4x4" and skey in step1_bundles:
                 ser_b, t_meta_s, recs_reuse = step1_bundles[skey]
                 train_metas[f"{label}_linear"] = t_meta_s
@@ -3723,11 +3837,12 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 train_metas[f"{label}_linear"] = t_meta_s
                 tg_mapped = _apply_adapter_map(bundle, tg_s)
                 del bundle
-                arm_records[f"{label}_linear"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_mapped)
+                arm_records[f"{label}_linear"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_mapped, batch_size=recv_bs)
             linear_bundles[label] = ser_b
             arm_records[f"{label}_swapped"] = _eval_receiver_embeds(
                 model, processor, sym_ids, slot_id, 16, target_entries,
                 {cid: tg_mapped[donors[cid]] for cid in tg_mapped},
+                batch_size=recv_bs,
             )
             del tg_mapped
             _save_ckpt(f"s2_{label}", {
@@ -3744,9 +3859,9 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             arm_records["none_text"] = ck_zn["none_text"]
         else:
             zero_map = {e["child_id"]: torch.zeros(16, d_dim, dtype=torch.bfloat16) for e in target_entries}
-            arm_records["zero_slots"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, zero_map)
+            arm_records["zero_slots"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, zero_map, batch_size=recv_bs)
             arm_records["none_text"], _ = _eval_text_prompts_records(
-                model, processor, sym_ids, target_entries, {e["child_id"]: "" for e in target_entries}, batch_size=1,
+                model, processor, sym_ids, target_entries, {e["child_id"]: "" for e in target_entries}, batch_size=eval_bs,
             )
             _save_ckpt("s2_zero_none", {"zero_slots": arm_records["zero_slots"], "none_text": arm_records["none_text"]})
         prior_map, prior_recs = evaluate_question_prior_baseline(dev_entries, target_entries)
@@ -3786,7 +3901,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 winner_audits[name] = loaded_j["winner_audits"]
             else:
                 prefixes = {cid: (f"送信者からの説明:\n{m['text']}\n" if m["text"] else "") for cid, m in m_map.items()}
-                recs_j, total_lens = _eval_text_prompts_records(model, processor, sym_ids, target_entries, prefixes, batch_size=1)
+                recs_j, total_lens = _eval_text_prompts_records(model, processor, sym_ids, target_entries, prefixes, batch_size=eval_bs)
                 arm_records[name] = recs_j
                 msg_stats[name] = _summarize_message_map(m_map, total_lens)
                 auds = [audit_japanese_text_facts(m_map[e["child_id"]]["text"], e["oracles"]) for e in target_entries]
@@ -3841,7 +3956,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 train_metas[cname] = t_meta_e
             embed_bundles[cname] = ser_b
             arm_records[cname] = _eval_receiver_embeds(
-                model, processor, sym_ids, slot_id, 16, target_entries, _apply_adapter_map(bundle, tg_emb)
+                model, processor, sym_ids, slot_id, 16, target_entries, _apply_adapter_map(bundle, tg_emb),
+                batch_size=recv_bs,
             )
             del bundle
             _save_ckpt(f"s4_{cname}", {"ser_bundle": ser_b, "t_meta": t_meta_e, "records": arm_records[cname]})
@@ -3862,7 +3978,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             del b_dec
             mean_vec = torch.stack([tr_mapped[e["child_id"]].float() for e in train_entries], dim=0).mean(dim=0).to(dtype=torch.bfloat16)
             const_map = {e["child_id"]: mean_vec for e in target_entries}
-            arm_records["const_slots"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, const_map)
+            arm_records["const_slots"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, const_map, batch_size=recv_bs)
             del tr_mapped
             _save_ckpt("s5_const_slots", {"records": arm_records["const_slots"], "source": f"{best_dec_arm}_train_mean_mapped"})
 
@@ -3919,6 +4035,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             arm_records[q_name] = _eval_receiver_embeds(
                 model, processor, sym_ids, slot_id, 16, target_entries,
                 _apply_adapter_map(bundle, {target_entries[i]["child_id"]: torch.from_numpy(q_tg[i]) for i in range(len(target_entries))}),
+                batch_size=recv_bs,
             )
             del bundle
             quant_stats[q_name] = {
@@ -3996,6 +4113,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             "quant_stats": quant_stats,
             "linear_probes_dev": linear_probes,
             "matched_receiver_length_ja": matched_ja,
+            "eval_batch_size": eval_bs,
             "peak_reserved_bytes": peak_vram,
             "limit_bytes": snap["limit_bytes"],
         }
@@ -4096,6 +4214,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         "bootstrap": boot,
         "strict_valid_bootstrap": strict_boot,
         "v6_eligibility": v6_elig,
+        "eval_batch_size": eval_bs,
         "env_sig": esig,
         "total_vram_bytes": snap["total_vram_bytes"],
         "peak_reserved_bytes": peak_vram,
@@ -4331,6 +4450,8 @@ def build_colab_payload_script(
     legacy_image_dir: str | None = None,
     num_adopted_pairs: int | None = None,
     force_diagnostic: bool = False,
+    gen_batch_size: int = 1,
+    eval_batch_size: int = 1,
     repo_root: str = "/content/beyond-tokens",
 ) -> str:
     """Emit a self-contained Colab execute_code script printing METRICS_JSON markers."""
@@ -4350,13 +4471,13 @@ def build_colab_payload_script(
         if legacy_manifest and legacy_image_dir:
             argv += ["--legacy-manifest", legacy_manifest, "--legacy-image-dir", legacy_image_dir]
     elif stage == "extract-and-generate":
-        argv += ["--task", task]
+        argv += ["--task", task, "--gen-batch-size", str(int(gen_batch_size))]
         if splits:
             argv += ["--splits", *list(splits)]
         if prereg_path:
             argv += ["--prereg-path", prereg_path]
     elif stage == "train-and-eval":
-        argv += ["--task", task, "--split", split]
+        argv += ["--task", task, "--split", split, "--eval-batch-size", str(int(eval_batch_size))]
         if prereg_path:
             argv += ["--prereg-path", prereg_path]
         if num_adopted_pairs is not None:
@@ -4410,6 +4531,8 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
     parser.add_argument("--legacy-manifest", type=_non_empty_path, default=None)
     parser.add_argument("--legacy-image-dir", type=_non_empty_path, default=None)
     parser.add_argument("--num-adopted-pairs", type=int, default=1)
+    parser.add_argument("--gen-batch-size", type=_positive_int, default=1)
+    parser.add_argument("--eval-batch-size", type=_positive_int, default=1)
     parser.add_argument("--force-diagnostic", action="store_true")
     parser.add_argument("--skip-shard-hash", action="store_true")
     parser.add_argument("--payload-stage", choices=("preflight", "start-check", "extract-and-generate", "train-and-eval"), default="preflight")
@@ -4441,6 +4564,8 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
             legacy_image_dir=str(args.legacy_image_dir) if args.legacy_image_dir else None,
             num_adopted_pairs=args.num_adopted_pairs,
             force_diagnostic=args.force_diagnostic,
+            gen_batch_size=args.gen_batch_size,
+            eval_batch_size=args.eval_batch_size,
             repo_root=args.repo_root,
         )
         print(script, end="")

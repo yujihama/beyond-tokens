@@ -669,5 +669,92 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                 cv5.verify_colab_summary(sp2, manifest_path=mp2)
 
 
+class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
+    def test_generate_batch_early_eos_and_zero_padding_check(self) -> None:
+        import torch
+
+        class _FakeTok:
+            def apply_chat_template(self, chat, tokenize=False, add_generation_prompt=True, enable_thinking=False):
+                return "<PROMPT>"
+
+            def decode(self, ids, skip_special_tokens=True):
+                return "|".join(str(i) for i in ids)
+
+        class _FakeProc:
+            def __init__(self, mask_val=1):
+                self.tokenizer = _FakeTok()
+                self._mask_val = mask_val
+
+            def apply_chat_template(self, chat, tokenize=False, add_generation_prompt=True, enable_thinking=False):
+                return "<PROMPT>"
+
+            def __call__(self, text, images, return_tensors="pt"):
+                b = len(text)
+                mask = torch.full((b, 3), self._mask_val, dtype=torch.long)
+                if self._mask_val == 0:
+                    mask[0, 0] = 0
+                return {
+                    "input_ids": torch.tensor([[10, 11, 12]] * b, dtype=torch.long),
+                    "attention_mask": mask,
+                }
+
+        class _FakeInner:
+            rope_deltas = 5
+
+        class _FakeModel:
+            def __init__(self):
+                self.model = _FakeInner()
+                self.last_kwargs = None
+
+            def generate(self, **kwargs):
+                self.last_kwargs = kwargs
+                # Row 0 hits EOS (99) at index 1; Row 1 hits max_new_tokens (no EOS).
+                return torch.tensor([
+                    [10, 11, 12, 21, 99, 23, 24],
+                    [10, 11, 12, 31, 32, 33, 34],
+                ], dtype=torch.long)
+
+        fm = _FakeModel()
+        out = cv5._generate_batch_greedy_nocache(
+            fm, _FakeProc(mask_val=1), ["img0", "img1"], "説明してください", 4, [99],
+            sender_forward_calls=2, device="cpu",
+        )
+        self.assertIsNone(fm.model.rope_deltas)
+        self.assertIsNone(fm.last_kwargs["cache"])
+        self.assertTrue(fm.last_kwargs["use_cache"])
+        self.assertFalse(fm.last_kwargs["do_sample"])
+        self.assertEqual(len(out), 2)
+        self.assertEqual(out[0], {
+            "prompt_tokens": 3, "generated_tokens": 2, "token_ids": [21, 99],
+            "text": "21", "stop_reason": "eos", "sender_forward_calls": 2,
+        })
+        self.assertEqual(out[1], {
+            "prompt_tokens": 3, "generated_tokens": 4, "token_ids": [31, 32, 33, 34],
+            "text": "31|32|33|34", "stop_reason": "max_new_tokens", "sender_forward_calls": 2,
+        })
+        with self.assertRaises(ValueError):
+            cv5._generate_batch_greedy_nocache(
+                fm, _FakeProc(mask_val=0), ["img0", "img1"], "説明してください", 4, [99], device="cpu",
+            )
+
+    def test_payload_and_cli_batch_size_flags(self) -> None:
+        s_ext = cv5.build_colab_payload_script(
+            stage="extract-and-generate", model_key="gemma4_12b", model_dir="/m",
+            manifest="/man.json", image_dir="/img", gen_batch_size=8,
+        )
+        self.assertIn("--gen-batch-size", s_ext)
+        self.assertIn('"8"', s_ext)
+        s_tr = cv5.build_colab_payload_script(
+            stage="train-and-eval", model_key="gemma4_12b", model_dir="/m",
+            manifest="/man.json", image_dir="/img", eval_batch_size=16,
+        )
+        self.assertIn("--eval-batch-size", s_tr)
+        self.assertIn('"16"', s_tr)
+        with self.assertRaises(SystemExit):
+            cv5.main(["--stage", "emit-payload", "--gen-batch-size", "0"])
+        with self.assertRaises(SystemExit):
+            cv5.main(["--stage", "emit-payload", "--eval-batch-size", "-1"])
+
+
 if __name__ == "__main__":
     unittest.main()
