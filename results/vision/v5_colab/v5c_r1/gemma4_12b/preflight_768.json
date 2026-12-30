@@ -1,0 +1,145 @@
+{
+  "protocol": "v5_colab_preflight_v1",
+  "gate_verdict_allowed": false,
+  "model_key": "gemma4_12b",
+  "resolution": 768,
+  "environment": {
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "torch": "2.14.1+cu130",
+    "cuda": "13.0",
+    "transformers": "5.27.1",
+    "numpy": "2.4.6",
+    "pillow": "13.0.0",
+    "cuda_available": true,
+    "gpu_name": "NVIDIA A100-SXM4-40GB",
+    "total_vram_bytes": 42405855232,
+    "free_vram_bytes": 17707761664,
+    "limit_85_bytes": 36044976947,
+    "bf16_native_supported": true,
+    "cpu_ram_bytes": 89629184000,
+    "disk_free_bytes": 228222050304
+  },
+  "snapshot": {
+    "model_key": "gemma4_12b",
+    "repo": "google/gemma-4-12B-it",
+    "revision": "43c9d014b231474fa7212dbb48a762566c2b255d",
+    "architecture": "Gemma4UnifiedForConditionalGeneration",
+    "bf16_weight_bytes": 23919549408,
+    "total_vram_bytes": 42405855232,
+    "limit_bytes": 36044976947,
+    "sha256": {
+      "chat_template.jinja": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
+      "config.json": "478c46e8d2c52d5c2d85bf67e3b3e8c90e7c9d91086cee27e3c267907e936bd9",
+      "generation_config.json": "a8349d9bd64cc5841297fcb5002f0fdc4749c473c8f1b10ea337f9ce4ee7014e",
+      "model.safetensors": "5a84cb313260ac447237b890387116dfa8682e49a6b44bc585ae8353abbff18d",
+      "processor_config.json": "6b938e76555b3e9946890770e1abcd442a4718f34041a58e8139dc8ad34545c9",
+      "tokenizer.json": "9788bdb6a021b3170357cd3587b5d622b1177561ad3c5bf43d73728fd71aeacb",
+      "tokenizer_config.json": "a62f4e85a47c0c136edaaa3a4f591fd6783717299a9def47e5ad03a49f6a5eb9"
+    },
+    "shard_hashes_verified": true,
+    "checked_files_count": 7
+  },
+  "tokenizer_and_chat": {
+    "think_prefix_rendered": "<|channel>thought\n<channel|>",
+    "answer_token_ids": [
+      236776,
+      236799,
+      236780,
+      236796
+    ],
+    "eos_token_ids": [
+      1,
+      50,
+      106
+    ],
+    "explicit_answer_4shift_hits": 4,
+    "tail_token_ids": [
+      237051,
+      87173,
+      49391,
+      236924
+    ],
+    "tail_text_decoded": "を把握してください。"
+  },
+  "spatial_alignment": {
+    "resolution": 768,
+    "grid_hw": [
+      16,
+      16
+    ],
+    "expected_bins": [
+      0,
+      3,
+      12,
+      15
+    ],
+    "argmax_bins": [
+      0,
+      3,
+      12,
+      15
+    ],
+    "margins": [
+      86.31610107421875,
+      89.14891815185547,
+      83.26605224609375,
+      86.81352996826172
+    ],
+    "valid_image_tokens": 256,
+    "padding_image_tokens": 24,
+    "passed": true
+  },
+  "receiver_injection_and_isolation": {
+    "slot_token_id": 241209,
+    "n_slots": 16,
+    "identity_max_abs_logit_diff": 0.0,
+    "dec_vs_zero_max_abs_logit_diff": 5.40625,
+    "dec_vs_swap_max_abs_logit_diff": 4.4765625,
+    "vm_vs_swap_max_abs_logit_diff": 4.7265625,
+    "slot_row_1shift_negative_control_diff": 3.46875,
+    "slot_span_1shift_negative_control_diff": 11.10546875,
+    "scalar_embed_scale": 61.96773353931867,
+    "scaled_emb_rms": 1.0316778421401978,
+    "final_logit_softcapping": 30.0,
+    "extraction_meta": {
+      "grid_hw": [
+        16,
+        16
+      ],
+      "valid_image_tokens": 256,
+      "padding_image_tokens": 24,
+      "layer_indices_1based": [
+        12,
+        24,
+        36,
+        48
+      ],
+      "tail_extraction_mode": "prompt_matched_v2",
+      "tail_indices": [
+        292,
+        293,
+        294,
+        295
+      ],
+      "tail_token_ids": [
+        237051,
+        87173,
+        49391,
+        236924
+      ],
+      "pre_norm_hook": true,
+      "last_layer_pre_vs_post_norm_max_abs_diff": 72.5703125
+    },
+    "cross_call_b_invariance": {
+      "after_a_forward_max_abs_logit_diff": 0.0,
+      "after_a_generate_max_abs_logit_diff": 0.0,
+      "forward_vs_generate_max_abs_logit_diff": 0.0,
+      "passed": true
+    },
+    "passed": true
+  },
+  "peak_reserved_bytes": 32440844288,
+  "limit_bytes": 36044976947,
+  "elapsed_sec": 5.12
+}

@@ -362,6 +362,164 @@ class ColabDatasetTests(unittest.TestCase):
             self.assertEqual(pv["joint_comparable_count"], 416)
             self.assertEqual(pv["excluded_count"], 0)
 
+    @unittest.skipUnless(HAS_PIL, "Pillow and NumPy required")
+    def test_v2_config_multiscale_carrier_window_and_v1_defaults(self):
+        import numpy as np
+        from PIL import Image
+
+        # v1 default configuration must remain completely unchanged.
+        c1 = cd._get_stimulus_config("v1")
+        self.assertEqual(c1["dataset_id"], "v5_07_wikimedia_cc0_pd_colab_v1")
+        self.assertEqual(c1["window_power"], 0.35)
+        self.assertEqual(c1["detail_carrier"], "checker_1px")
+        self.assertEqual(cd.MARGIN_TIERS["tier1_subtle"]["redness"], (0.03, 0.07))
+        self.assertEqual(cd.MARGIN_TIERS["tier1_subtle"]["detail"], (0.012, 0.03))
+
+        # v2 configuration: window power 0.15, multi-scale 0.25/0.45/0.30, stronger blur, stepped tiers.
+        c2 = cd._get_stimulus_config("v2")
+        self.assertEqual(c2["dataset_id"], "v5_07_wikimedia_cc0_pd_colab_v2")
+        self.assertEqual(c2["window_power"], 0.15)
+        self.assertEqual(c2["detail_carrier"], "multiscale_1_2_4")
+        self.assertEqual(c2["detail_weights"], (0.25, 0.45, 0.30))
+        self.assertEqual(c2["blur_radii_by_tier"]["tier1_subtle"][0], 5.0)
+        self.assertEqual(c2["blur_radii_by_tier"]["tier2_moderate"][0], 6.5)
+        self.assertEqual(c2["blur_radii_by_tier"]["tier3_clear"][0], 6.5)
+        self.assertEqual(cd.MARGIN_TIERS_V2["tier1_subtle"]["redness"], (0.14, 0.20))
+        self.assertEqual(cd.MARGIN_TIERS_V2["tier1_subtle"]["detail"], (0.055, 0.085))
+        self.assertEqual(cd.MARGIN_TIERS_V2["tier2_moderate"]["redness"], (0.21, 0.29))
+        self.assertEqual(cd.MARGIN_TIERS_V2["tier2_moderate"]["detail"], (0.090, 0.135))
+        self.assertEqual(cd.MARGIN_TIERS_V2["tier3_clear"]["redness"], (0.30, 0.42))
+        self.assertEqual(cd.MARGIN_TIERS_V2["tier3_clear"]["detail"], (0.140, 0.210))
+        for feat in pf.FEATURES:
+            self.assertLess(
+                cd.MARGIN_TIERS_V2["tier1_subtle"][feat][1],
+                cd.MARGIN_TIERS_V2["tier2_moderate"][feat][0],
+            )
+            self.assertLess(
+                cd.MARGIN_TIERS_V2["tier2_moderate"][feat][1],
+                cd.MARGIN_TIERS_V2["tier3_clear"][feat][0],
+            )
+
+        with self.assertRaises(ValueError):
+            cd._get_stimulus_config("v99")
+
+        # Window mean with power=0.15 is much broader (~0.80) than v1 power=0.35 (~0.67).
+        b1 = cd._build_edit_bases(768, "seed_k", stimulus_version="v1")
+        b2 = cd._build_edit_bases(768, "seed_k", stimulus_version="v2")
+        self.assertAlmostEqual(b2["win_mean"], 0.80, delta=0.05)
+        self.assertGreater(b2["win_mean"], b1["win_mean"] + 0.10)
+
+        # Verify exact multi-scale carrier formula.
+        yy, xx = np.indices((384, 384), dtype=np.float64)
+        yi, xi = yy.astype(np.int64), xx.astype(np.int64)
+        expected_ms = (
+            0.25 * np.where(((yi + xi) % 2) == 0, 1.0, -1.0)
+            + 0.45 * np.where((((yi // 2) + (xi // 2)) % 2) == 0, 1.0, -1.0)
+            + 0.30 * np.where((((yi // 4) + (xi // 4)) % 2) == 0, 1.0, -1.0)
+        )
+        got_ms = cd._build_detail_carrier(yy, xx, stimulus_version="v2")
+        self.assertTrue(np.array_equal(got_ms, expected_ms))
+
+        # Controlled stimulus v2 converges across all 3 tiers and survives lossless PNG round-trip.
+        rng = np.random.default_rng(202602)
+        base = np.stack([
+            110.0 + 40.0 * np.sin(xx / 55.0) + 15.0 * np.cos(yy / 40.0),
+            115.0 + 35.0 * np.cos(xx / 60.0) + 20.0 * np.sin(yy / 50.0),
+            120.0 + 30.0 * np.sin((xx + yy) / 70.0),
+        ], axis=-1)
+        base_full = np.tile(base, (2, 2, 1))
+        base_full += rng.normal(0.0, 5.0, size=base_full.shape)
+        base_img = Image.fromarray(np.clip(np.rint(base_full), 0, 255).astype(np.uint8), mode="RGB")
+        perm = {
+            "redness": "bottom_right",
+            "brightness": "top_left",
+            "contrast": "bottom_left",
+            "detail": "top_right",
+        }
+        prev_margins = {f: -1.0 for f in pf.FEATURES}
+        for tier in cd.TIER_NAMES:
+            out_img, oracle_rt, meta = cd.build_controlled_stimulus(
+                base_img, perm, tier, "unit_parent_v2", 123, stimulus_version="v2"
+            )
+            self.assertTrue(meta["converged"])
+            self.assertEqual(meta["stimulus_version"], "v2")
+            buf = io.BytesIO()
+            out_img.save(buf, format="PNG", compress_level=6)
+            with Image.open(io.BytesIO(buf.getvalue())) as reloaded:
+                arr = np.asarray(reloaded.convert("RGB"), dtype=np.uint8)
+            oracle_check = pf.quadrant_pixel_features(arr)
+            ok, margins = cd._check_controlled_oracle(oracle_check, perm, cd.MARGIN_TIERS_V2[tier])
+            self.assertTrue(ok, msg=f"v2 tier {tier} failed check: {margins}")
+            for f in pf.FEATURES:
+                self.assertEqual(oracle_check[f]["argmax"], oracle_rt[f]["argmax"])
+                self.assertGreater(margins[f], prev_margins[f])
+                prev_margins[f] = margins[f]
+
+    def test_built_colab_v2_manifest_and_audit_integrity(self):
+        m_path = cd.DEFAULT_V2_MANIFEST_OUT
+        a_path = cd.DEFAULT_V2_AUDIT_OUT
+        if not m_path.is_file() or not a_path.is_file():
+            self.skipTest("v5_colab_v2_manifest.json or dataset_audit_v2.json not yet generated")
+
+        m_raw = m_path.read_bytes()
+        a_raw = a_path.read_bytes()
+        self.assertNotIn(b"\r", m_raw)
+        self.assertNotIn(b"\r", a_raw)
+
+        manifest = json.loads(m_raw.decode("utf-8"))
+        audit = json.loads(a_raw.decode("utf-8"))
+        self.assertEqual(manifest["dataset_id"], cd.DATASET_ID_V2)
+        self.assertEqual(manifest["stimulus_version"], "v2")
+        self.assertEqual(audit["dataset_id"], cd.DATASET_ID_V2)
+        self.assertEqual(audit["stimulus_version"], "v2")
+        self.assertFalse(audit["gate_verdict_allowed"])
+        self.assertEqual(audit["manifest_sha256"], hashlib.sha256(m_raw).hexdigest())
+        self.assertEqual(manifest["total_parents"], 416)
+        self.assertEqual(manifest["total_entries"], 1088)
+        self.assertEqual(audit["convergence_stats"]["converged_count"], 416)
+        self.assertEqual(audit["convergence_stats"]["failed_count"], 0)
+        self.assertEqual(audit["v1_natural_reuse_check"]["natural_768_png_matches_v1"], 416)
+        self.assertEqual(audit["v1_natural_reuse_check"]["dev_natural_448_png_matches_v1"], 128)
+
+        # Canonical dev RGB merkle digests present for all 4 dev tasks.
+        merkle = audit["dev_rgb_merkle_sha256"]
+        self.assertEqual(merkle, manifest["dev_rgb_merkle_sha256"])
+        for tname in ("natural_768", "controlled_768", "natural_448", "controlled_448"):
+            self.assertEqual(len(merkle[tname]), 64)
+            int(merkle[tname], 16)
+
+        # Zero overlap vs initial V5 & across splits.
+        disj = audit["disjointness_audit"]
+        self.assertTrue(all(v == 0 for v in disj["overlap_vs_initial_v5"].values()))
+        self.assertTrue(all(v == 0 for v in disj["overlap_cross_split"].values()))
+        self.assertLessEqual(disj["max_cosine_vs_initial_v5"], cd.COSINE_SIM_MAX)
+        self.assertGreaterEqual(disj["min_mad_vs_initial_v5"], cd.MEAN_ABS_DIFF_MIN)
+
+        # Exact 25% uniformity, 6/6 decoupled pairs, and non-overlapping v2 margin tiers.
+        for split_name, expected_n in (("smoke", 32), ("train", 128), ("dev", 128), ("v5_eval", 128)):
+            sp = audit["splits"][split_name]
+            self.assertEqual(sp["parents"], expected_n)
+            ctrl = sp["controlled_768"]
+            self.assertEqual(ctrl["question_only_prior"]["accuracy"], 0.25)
+            self.assertEqual(ctrl["contrast_audit"]["best_question_blind_accuracy"], 0.25)
+            self.assertEqual(ctrl["contrast_audit"]["single_feature_shortcut_pair_accuracy"], 0.0)
+            self.assertEqual(ctrl["contrast_audit"]["total_decoupled_pairs"], 6 * expected_n)
+            for feat in pf.FEATURES:
+                self.assertEqual(list(ctrl["quadrant_distribution"][feat].values()), [expected_n // 4] * 4)
+            for tier_name, bounds in cd.MARGIN_TIERS_V2.items():
+                achieved = ctrl["tiers"][tier_name]["achieved_margin_ranges"]
+                for feat in pf.FEATURES:
+                    self.assertGreaterEqual(achieved[feat]["min"], bounds[feat][0])
+                    self.assertLessEqual(achieved[feat]["max"], bounds[feat][1])
+
+        # Exact 416/416 CPU preprocessor match on both 768 tasks.
+        for task_768 in ("natural_768", "controlled_768"):
+            pv = audit["preprocessor_verification"][task_768]
+            self.assertEqual(pv["qwen38_27b"]["exact_uint8_match_count"], 416)
+            self.assertEqual(pv["gemma4_12b"]["exact_uint8_match_count"], 416)
+            self.assertEqual(pv["joint_comparable_count"], 416)
+            self.assertEqual(pv["excluded_count"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

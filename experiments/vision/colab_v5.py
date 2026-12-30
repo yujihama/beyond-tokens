@@ -3074,6 +3074,7 @@ def _eval_start_check_task(
     )
     adopted = bool((not diagnostic_only) and direct_ok and numeric_ok and none_ok)
     return {
+        "gate_verdict_allowed": False,
         "task": task_name,
         "diagnostic_only": bool(diagnostic_only),
         "images": len(entries),
