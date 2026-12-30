@@ -3304,7 +3304,7 @@ def _generate_batch_greedy_nocache(
     tok = processor.tokenizer
     chat = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt_text}]}]
     rendered = render_chat(processor, chat, add_generation_prompt=True)
-    enc = processor(text=[rendered] * len(rgbs), images=list(rgbs), return_tensors="pt")
+    enc = processor(text=[rendered] * len(rgbs), images=[[img] for img in rgbs], return_tensors="pt")
     batch = {k: v.to(device) if hasattr(v, "to") else v for k, v in enc.items()}
     attn = batch.get("attention_mask")
     if attn is not None and not bool((attn == 1).all().item()):

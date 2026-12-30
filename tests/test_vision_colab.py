@@ -689,6 +689,7 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
                 return "<PROMPT>"
 
             def __call__(self, text, images, return_tensors="pt"):
+                assert images == [[x] for x in ("img0", "img1")], images
                 b = len(text)
                 mask = torch.full((b, 3), self._mask_val, dtype=torch.long)
                 if self._mask_val == 0:
