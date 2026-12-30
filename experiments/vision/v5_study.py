@@ -109,7 +109,7 @@ _FEATURE_PATTERNS = {
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _SIGNED_NUM_CORE = r"[-－−﹣‐–+＋]?(?:0\.\d+|1\.0+|[01])"
 _NUM_PREFIX_GUARD = r"(?<![0-9A-Za-z._])"
-_NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
+_NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|\s*(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
 _MINUS_TRANS = str.maketrans({
     "\uff0d": "-",
     "\u2212": "-",
@@ -585,13 +585,15 @@ def apply_pca_quant_codec(vecs, codec: Mapping[str, Any]):
 
 
 def _is_range_endpoint(text: str, start: int, end: int) -> bool:
-    """Ignore literal prompt scale bounds ('-1〜1', '0〜1') and truncated interval tails ('0.4〜0'), keeping intervals like '0.8〜0.9'."""
+    """Ignore prompt scale bounds ('-1〜1', '0-1', '0から1'), level labels ('レベル1'), and truncated tails ('0.4〜0')."""
     tok = text[start:end].translate(_MINUS_TRANS)
     before = text[:start].translate(_MINUS_TRANS)
     after = text[end:].translate(_MINUS_TRANS)
-    if tok in ("-1", "-1.0", "0", "0.0") and re.match(r"^\s*[〜~～]\s*\+?1(?:\.0+)?(?![0-9A-Za-z]|[.,][0-9])", after):
+    if re.search(r"(?:レベル|ランク|段階|ステップ|Lv\.?|level)\s*$", before, flags=re.IGNORECASE):
         return True
-    if tok in ("1", "1.0", "+1", "+1.0") and re.search(r"(?<![0-9A-Za-z._])(?:-1(?:\.0+)?|0(?:\.0+)?)\s*[〜~～]\s*$", before):
+    if tok in ("-1", "-1.0", "0", "0.0") and re.match(r"^\s*(?:[〜~～]|から|-)\s*\+?1(?:\.0+)?(?![0-9A-Za-z]|[.,][0-9])", after):
+        return True
+    if tok in ("1", "1.0", "+1", "+1.0") and re.search(r"(?<![0-9A-Za-z._])(?:-1(?:\.0+)?|0(?:\.0+)?)\s*(?:[〜~～]|から|-)\s*$", before):
         return True
     if tok == "0" and re.search(r"\d\.\d+\s*[〜~～]\s*$", before):
         return True
@@ -655,7 +657,21 @@ def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
             for idx, (f_start, f_end, feat) in enumerate(feat_spans):
                 scope_end = feat_spans[idx + 1][0] if (idx + 1) < len(feat_spans) else len(clause)
                 scope_quads = [(qs, qe, qk) for qs, qe, qk in quad_spans if f_end <= qs < scope_end]
-                matched_inline = False
+
+                # Leading segment between feature name and first subsequent quadrant is scoped independently of scope_quads.
+                prev_quads = [qk for _, qe, qk in quad_spans if qe <= f_start]
+                target_quad = prev_quads[-1] if prev_quads else (active_quad if no_conflict else None)
+                if target_quad is not None:
+                    val_end = scope_quads[0][0] if scope_quads else scope_end
+                    lead_seg = clause[f_end:val_end]
+                    for m in p_fallback_num.finditer(lead_seg):
+                        if _is_range_endpoint(lead_seg, m.start(), m.end()):
+                            continue
+                        val = _parse_signed_unit_float(m.group(1))
+                        if _is_valid_feature_value(feat, val):
+                            num_by_feat_quad[feat][target_quad].append(val)
+                            clause_matched_num = True
+
                 for q_idx, (qs, qe, qk) in enumerate(scope_quads):
                     seg_end = scope_quads[q_idx + 1][0] if (q_idx + 1) < len(scope_quads) else scope_end
                     seg = clause[qe:seg_end]
@@ -667,25 +683,8 @@ def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
                         val = _parse_signed_unit_float(m.group(1))
                         if _is_valid_feature_value(feat, val):
                             num_by_feat_quad[feat][qk].append(val)
-                            matched_inline = True
                             clause_matched_num = True
                             break
-                if matched_inline:
-                    continue
-
-                prev_quads = [qk for _, qe, qk in quad_spans if qe <= f_start]
-                target_quad = prev_quads[-1] if prev_quads else (active_quad if no_conflict else None)
-                if target_quad is None:
-                    continue
-                val_end = scope_quads[0][0] if scope_quads else scope_end
-                seg = clause[f_end:val_end]
-                for m in p_fallback_num.finditer(seg):
-                    if _is_range_endpoint(seg, m.start(), m.end()):
-                        continue
-                    val = _parse_signed_unit_float(m.group(1))
-                    if _is_valid_feature_value(feat, val):
-                        num_by_feat_quad[feat][target_quad].append(val)
-                        clause_matched_num = True
 
             if not clause_matched_num and len(line_feats) == 1 and no_conflict:
                 feat = line_feats[0]
@@ -3064,7 +3063,7 @@ def _compute_receiver_total_input_tokens_mean(
     return (total_len / count) if count else 0.0
 
 
-def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int | None = None, byte_limit: int | None = None) -> dict[str, Any] | None:
+def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int | None = None, byte_limit: int | None = None, eos_token_ids: Sequence[int] = ()) -> dict[str, Any] | None:
     if gen_rec is None:
         return None
     raw_ids = gen_rec["token_ids"]
@@ -3072,11 +3071,21 @@ def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int
     sender_stop = str(gen_rec["stop_reason"])
     sender_ended_with_eos = (sender_stop == "eos")
     hit_generation_limit = (sender_stop == "max_new_tokens")
+    eos_set = {int(x) for x in eos_token_ids}
+    tok_eos = getattr(tok, "eos_token_id", None)
+    if type(tok_eos) is int:
+        eos_set.add(tok_eos)
+    if raw_ids and raw_ids[-1] in eos_set:
+        body_raw_ids = raw_ids[:-1]
+    elif raw_ids and sender_ended_with_eos and not eos_set:
+        body_raw_ids = raw_ids[:-1]
+    else:
+        body_raw_ids = raw_ids
     if token_limit is not None:
         ids = raw_ids[:token_limit]
         text = tok.decode(ids, skip_special_tokens=True)
         body_ids = tok.encode(text, add_special_tokens=False)
-        sender_body_stripped = len(raw_ids) > token_limit
+        sender_body_stripped = len(body_raw_ids) > token_limit
         wire_bytes_truncated = False
         truncated = sender_body_stripped or (len(raw_ids) == token_limit and sender_stop != "eos")
         reached = len(raw_ids) >= token_limit

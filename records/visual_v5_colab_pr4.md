@@ -52,7 +52,7 @@
 | `dev` `448` 対 `768` 正解反転（`natural` / `controlled`） | `24/128`（`0/0/8/18`） / `61/128`（`0/0/0/61`） | `24/128`（`0/0/8/18`） / `0/128`（`0/0/0/0`） |
 | `dev` `448` `joint_comparable`（`natural` / `controlled`） | `125/128`（Gemma `3` 反転） / `127/128`（Gemma `1` 反転） | `125/128`（Gemma `3` 反転） / `128/128`（反転 `0`） |
 
-`v2` 改訂の根拠は `v5c_r1` の `dev` 失敗のみであり、`v5_eval` の画像・正解分布・推論結果は調整に使用していない。
+`v2` 改訂の根拠は `v5c_r1` の `dev` 失敗のみであり、`v5_eval` の画像・正解分布・推論結果は調整に使用していない。凍結済みの `results/vision/v5_colab/dataset_audit.json` と `dataset_audit_v2.json` は生成時のローカル絶対パスを保持しているが、修正後の `colab_dataset.py` は以降の実行でリポジトリ相対の POSIX パスを出力する。
 
 ## `V5-08` 開始検査の実測結果を記録する
 
@@ -218,7 +218,7 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 | `best_decoder - best_ja` | `-0.571289` | `[-0.623047, -0.518555]` | `[-0.641602, -0.498047]` | `[-0.635742, -0.505859]` | `[-0.637048, -0.504883]`（`[-0.630859, -0.511719]`） | `-0.670898`（`[-0.730469, -0.610352]`） |
 
 - 9層感度確認では `best_decoder - best_decoder_swapped` の `M=6` 下限が `+0.000977` から `0.000000` へ低下したが、`eligible_for_v6=false` は変化しない（9層 95%CI は順に `[-0.012695, +0.042969]`、`[+0.010742, +0.067383]`、`[-0.619141, -0.521484]`）。
-- `v6_eligibility` の判定は強制選択採点のみを使用する。表中の `strict_valid` 差 `best_decoder - none_text`（および同値の `best_decoder - zero_slots`、`95% CI [+0.131836, +0.199219]`）は、これら対照アームの `full_vocab_top1_is_valid_rate` が `0.000000` であることに起因する。一方、`full_vocab_top1_is_valid_rate=1.000000` の `const_slots` に対する `best_decoder - const_slots` は強制選択で `+0.014648`（`95% CI [-0.015625, +0.044922]`）、`strict_valid` で `-0.084961`（`95% CI [-0.118164, -0.050781]`）であった。
+- `v6_eligibility` の判定は強制選択採点のみを使用する。表中の `strict_valid` 差 `best_decoder - none_text`（および同値の `best_decoder - zero_slots`、`95% CI [+0.131836, +0.199219]`）は、これら対照アームの `full_vocab_top1_is_valid_rate` が `0.000000` であることに起因する。一方、`full_vocab_top1_is_valid_rate=1.000000` の `const_slots` に対する `best_decoder - const_slots` は強制選択で `+0.014648`（`95% CI [-0.015625, +0.044922]`）、`strict_valid` で `-0.084961`（`95% CI [-0.118164, -0.050781]`）であった。なお `eval_parents.csv` は強制選択採点の親平均のみを保存するため、`strict_valid_bootstrap` の信頼区間上下限は平均値の一致および `-1 <= lower <= mean <= upper <= 1` の順序・範囲確認を超えて `eval_parents.csv` 単体から独立再計算することはできない。
 
 - その他の95%信頼区間（強制選択）: `best_decoder - vision_input_4x4_linear=0.000000`（`[-0.031250, +0.031250]`）、`best_decoder - best_ja_embed_linear=+0.028320`（`[+0.003906, +0.051758]`）、`best_decoder - const_slots=+0.014648`（`[-0.015625, +0.044922]`）、`best_decoder - zero_slots=+0.014648`（`[-0.011719, +0.040039]`）、`free_ja_8192 - 32=+0.374023`（`[+0.329102, +0.415039]`）、`structured_ja_8192 - 32=+0.595703`（`[+0.550781, +0.637720]`）、`quant_32 - free_ja_bytes_520=-0.167969`（`[-0.207031, -0.129883]`）、`quant_128 - free_ja_bytes_2056=-0.367188`（`[-0.406250, -0.325195]`）、`quant_32 - structured_ja_bytes_520=-0.088867`（`[-0.122070, -0.054688]`）、`quant_128 - structured_ja_bytes_2056=-0.419922`（`[-0.458984, -0.378906]`）。
 - `v6_eligibility`（`summary.json`）: `start_conditions_met=true`、`m_bonferroni=6`、`ci_lower_key_used=lower99_17`、`beats_none_by_10pt_bonf_gt_0=false`、`beats_swapped_by_10pt_bonf_gt_0=false`、`beats_best_ja_by_5pt_bonf_gt_0=false`、`beats_best_ja_separate_criterion=false`、`eligible_for_v6=false`。
@@ -258,7 +258,7 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 | `decoder_layer24_4x4` | `0.861328` | `0.828125` / `0.765625` / `0.921875` / `0.929688` |
 | `post_image_tail_4x4` | `0.498047` | `0.507812` / `0.421875` / `0.406250` / `0.656250` |
 
-上表のとおり、`vision_input_4x4`、`decoder_4layer_2x2`、および `decoder_layer12_4x4` の線形回帰プローブが高い首位予測正答率を示した一方、固定末尾4トークン抽出 `post_image_tail_4x4` は低い値にとどまった。また同一の `decoder_layer12_4x4` 表現または `vision_input_4x4` 表現を入力した受信側 B 向け1層線形変換器は、`structured_ja_2048` を大きく下回った。
+上表のとおり、`vision_input_4x4`、`decoder_4layer_2x2`、および `decoder_layer12_4x4` の線形回帰プローブが高い首位予測正答率を示した一方、固定末尾4トークン抽出 `post_image_tail_4x4` は低い値にとどまった。また同一の `decoder_layer12_4x4` 表現または `vision_input_4x4` 表現を入力した受信側 B 向け1層線形変換器は、`structured_ja_2048` を `0.571289` 下回った。
 
 ## `qwen38_27b` `v5c_r2` の未評価状態を記録する
 
@@ -299,7 +299,7 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 
 ### 実験結果から判断できない範囲を示す
 
-- 1層線形スロット注入の表現・位置整合の不一致と、最適化不足（学習128親、最大 `80` 更新、全12本の最良 `dev_loss` が機会水準 `ln 4` を超過）のどちらが凍結受信側 B の低正答率の主因かは判断できない。
+- 上記の表現・位置整合の不一致と最適化不足のどちらが凍結受信側 B の低正答率の主因かは判断できない。
 - 非線形変換器、複数層統合、LoRA 等の受信側適応、受信側プレフィックス調整、または層間 KV 注入などにより、線形回帰プローブで読み出せた送信側 A の情報を受信側 B が復号できるかは判断できない。
 - `qwen38_27b` が `v2` 刺激の `V5-08` を通過するか、また通過した場合に `gemma4_12b` と異なる通信方式間の差を示すかは判断できない。
 - `v2` 刺激上でのモデル間比較、416親 CC0 集合および4属性4択課題以外への一般化、`qwen38_27b` における大容量 GPU 確保失敗の原因（在庫不足か上位 GPU 向け CU 残量しきい値か）は判断できない。

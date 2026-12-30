@@ -184,7 +184,7 @@ _MINUS_TRANS = str.maketrans({
 })
 _SIGNED_NUM_CORE = r"[+-]?(?:0\.\d+|1\.0+|[01])"
 _NUM_PREFIX_GUARD = r"(?<![0-9A-Za-z._])"
-_NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
+_NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|\s*(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
 _STRICT_SIGNED_NUM_RE = re.compile(rf"{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
 _INLINE_SIGNED_NUM_RE = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}?{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
 _SUPERLATIVE_RE = r"(?:最も|一番|もっとも|最大)"
@@ -828,13 +828,15 @@ def _in_feature_range(feat: str, val: float) -> bool:
 
 
 def _is_range_endpoint(text: str, start: int, end: int) -> bool:
-    """Ignore literal prompt scale bounds ('-1〜1', '0〜1') and truncated interval tails ('0.4〜0'), keeping intervals like '0.8〜0.9'."""
+    """Ignore prompt scale bounds ('-1〜1', '0-1', '0から1'), level labels ('レベル1'), and truncated tails ('0.4〜0')."""
     tok = text[start:end]
     before = text[:start]
     after = text[end:]
-    if tok in ("-1", "-1.0", "0", "0.0") and re.match(r"^\s*[〜~～]\s*\+?1(?:\.0+)?(?![0-9A-Za-z]|[.,][0-9])", after):
+    if re.search(r"(?:レベル|ランク|段階|ステップ|Lv\.?|level)\s*$", before, flags=re.IGNORECASE):
         return True
-    if tok in ("1", "1.0", "+1", "+1.0") and re.search(r"(?<![0-9A-Za-z._])(?:-1(?:\.0+)?|0(?:\.0+)?)\s*[〜~～]\s*$", before):
+    if tok in ("-1", "-1.0", "0", "0.0") and re.match(r"^\s*(?:[〜~～]|から|-)\s*\+?1(?:\.0+)?(?![0-9A-Za-z]|[.,][0-9])", after):
+        return True
+    if tok in ("1", "1.0", "+1", "+1.0") and re.search(r"(?<![0-9A-Za-z._])(?:-1(?:\.0+)?|0(?:\.0+)?)\s*(?:[〜~～]|から|-)\s*$", before):
         return True
     if tok == "0" and re.search(r"\d\.\d+\s*[〜~～]\s*$", before):
         return True
@@ -899,7 +901,21 @@ def _extract_feature_claims_from_text(text: str) -> tuple[dict[str, list[str]], 
             for idx, (f_start, f_end, feat) in enumerate(feat_spans):
                 scope_end = feat_spans[idx + 1][0] if (idx + 1) < len(feat_spans) else len(clause)
                 scope_quads = [(qs, qe, qk) for qs, qe, qk in quad_spans if f_end <= qs < scope_end]
-                matched_inline = False
+
+                # Leading segment between feature name and first subsequent quadrant is scoped independently of scope_quads.
+                prev_quads = [qk for _, qe, qk in quad_spans if qe <= f_start]
+                target_quad = prev_quads[-1] if prev_quads else (active_quad if no_conflict else None)
+                if target_quad is not None:
+                    val_end = scope_quads[0][0] if scope_quads else scope_end
+                    lead_seg = clause[f_end:val_end]
+                    for m in _STRICT_SIGNED_NUM_RE.finditer(lead_seg):
+                        if _is_range_endpoint(lead_seg, m.start(), m.end()):
+                            continue
+                        val = float(m.group(1))
+                        if _in_feature_range(feat, val):
+                            quad_nums[feat][target_quad].append(val)
+                            clause_matched_num = True
+
                 for q_idx, (qs, qe, qk) in enumerate(scope_quads):
                     seg_end = scope_quads[q_idx + 1][0] if (q_idx + 1) < len(scope_quads) else scope_end
                     seg = clause[qe:seg_end]
@@ -911,26 +927,8 @@ def _extract_feature_claims_from_text(text: str) -> tuple[dict[str, list[str]], 
                         val = float(m.group(1))
                         if _in_feature_range(feat, val):
                             quad_nums[feat][qk].append(val)
-                            matched_inline = True
                             clause_matched_num = True
                             break
-                if matched_inline:
-                    continue
-
-                # No inline quadrant-number pair inside this feature's scope: bind to local preceding quadrant or non-conflicting active_quad.
-                prev_quads = [qk for _, qe, qk in quad_spans if qe <= f_start]
-                target_quad = prev_quads[-1] if prev_quads else (active_quad if no_conflict else None)
-                if target_quad is None:
-                    continue
-                val_end = scope_quads[0][0] if scope_quads else scope_end
-                seg = clause[f_end:val_end]
-                for m in _STRICT_SIGNED_NUM_RE.finditer(seg):
-                    if _is_range_endpoint(seg, m.start(), m.end()):
-                        continue
-                    val = float(m.group(1))
-                    if _in_feature_range(feat, val):
-                        quad_nums[feat][target_quad].append(val)
-                        clause_matched_num = True
 
             if not clause_matched_num and len(line_feats) == 1 and no_conflict:
                 feat = line_feats[0]
@@ -3089,7 +3087,7 @@ def _check_v5_eval_prereqs(
     start_ok = False
     if start_check_path.is_file():
         sc_doc, _ = _read_json_no_cr(start_check_path)
-        start_ok = bool(sc_doc.get("tasks", {}).get(task, {}).get("adopted", False))
+        start_ok = sc_doc.get("tasks", {}).get(task, {}).get("adopted") is True
     if not start_ok and not force_diagnostic:
         raise RuntimeError(
             f"Task ({model_key}, {task}) did not meet V5-08 start conditions. "
@@ -3775,12 +3773,14 @@ def _build_arm_ckpt_meta(
     adapters_sha256: str | None,
     eval_batch_size: int,
     recv_bs: int,
+    gen_batch_size: int = 1,
 ) -> dict[str, Any]:
     return {
         "env_sig": dict(env_sig), "manifest_sha256": manifest_sha256, "model_key": model_key, "task": task,
         "revision": revision, "split_mode": split_mode,
         "prereg_sha256": prereg_sha256, "adapters_sha256": adapters_sha256,
         "eval_batch_size": int(eval_batch_size), "recv_bs": int(recv_bs),
+        "gen_batch_size": int(gen_batch_size),
     }
 
 
@@ -3838,8 +3838,11 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         saved_adapters = prereq["saved_adapters"]
     elif start_check_path.is_file():
         sc_doc, _ = _read_json_no_cr(start_check_path)
-        start_ok = bool(sc_doc.get("tasks", {}).get(task, {}).get("adopted", False))
+        start_ok = sc_doc.get("tasks", {}).get(task, {}).get("adopted") is True
 
+    gen_bs = int(getattr(args, "gen_batch_size", 1))
+    if gen_bs < 1:
+        raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
     catalog_pre = load_models_catalog(args.models_json)
     expected_rev = catalog_pre[mk]["revision"]
     expected_tail_ids = [int(x) for x in catalog_pre[mk]["post_image_tail_token_ids"]]
@@ -3857,6 +3860,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         if exp_e is not None and _gen_row_matches_context(
             row, manifest_sha=manifest_sha, model_key=mk, revision=expected_rev,
             task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
+            gen_batch_size=gen_bs,
         ):
             raw_gens[cid_r] = row
     for e in needed:
@@ -3898,7 +3902,7 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         env_sig=esig, manifest_sha256=manifest_sha, model_key=mk, task=task,
         revision=spec["revision"], split_mode=split_mode,
         prereg_sha256=prereg_sha, adapters_sha256=adapters_sha,
-        eval_batch_size=eval_bs, recv_bs=recv_bs,
+        eval_batch_size=eval_bs, recv_bs=recv_bs, gen_batch_size=gen_bs,
     )
 
     def _load_ckpt(stem: str):
@@ -4558,11 +4562,43 @@ def verify_colab_summary(
         diffs, strata, primary_keys=PRIMARY_DIFF_KEYS,
         draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=m_bonf,
     )
+    def _validate_bootstrap_intervals(boot_obj: Mapping[str, Any], label: str) -> None:
+        bonf_lo_k = boot_obj.get("bonf_lower_key")
+        bonf_hi_k = boot_obj.get("bonf_upper_key")
+        for dk, dinfo in boot_obj.get("differences", {}).items():
+            if not isinstance(dinfo, dict):
+                raise ValueError(f"{label} difference entry {dk!r} must be an object")
+            mean_v = float(dinfo["mean"])
+            lo95 = float(dinfo["lower95"])
+            hi95 = float(dinfo["upper95"])
+            if not (all(math.isfinite(x) for x in (mean_v, lo95, hi95)) and -1.0 <= lo95 <= mean_v <= hi95 <= 1.0):
+                raise ValueError(
+                    f"{label} invalid 95% CI bounds for {dk!r}: lower95={lo95}, mean={mean_v}, upper95={hi95}"
+                )
+            if bonf_lo_k in dinfo and bonf_hi_k in dinfo:
+                b_lo = float(dinfo[bonf_lo_k])
+                b_hi = float(dinfo[bonf_hi_k])
+                if not (all(math.isfinite(x) for x in (b_lo, b_hi)) and -1.0 <= b_lo <= mean_v <= b_hi <= 1.0):
+                    raise ValueError(
+                        f"{label} invalid Bonferroni CI bounds for {dk!r}: {bonf_lo_k}={b_lo}, mean={mean_v}, {bonf_hi_k}={b_hi}"
+                    )
+
     saved_boot = meta.get("bootstrap")
     if saved_boot != recomp:
         raise ValueError("Recomputed bootstrap CIs differ from saved summary.json")
+    _validate_bootstrap_intervals(saved_boot, "bootstrap")
 
-    arms_meta = meta.get("arms", {})
+    arms_meta = meta.get("arms")
+    required_arms = {
+        "none_text", "zero_slots", "const_slots", "dev_question_prior_rule",
+        "vision_input_4x4_linear", "quant_32_linear", "quant_128_linear",
+        best_dec, best_swap, best_ja, best_ja_emb, *JA_ARM_NAMES,
+    }
+    if not isinstance(arms_meta, dict) or not arms_meta:
+        raise ValueError("Missing or empty arms dictionary in summary.json")
+    missing_arms = sorted(required_arms - set(arms_meta))
+    if missing_arms:
+        raise ValueError(f"summary.json arms missing required arms: {missing_arms!r}")
     for aname, ainfo in arms_meta.items():
         if aname not in parent_by_arm:
             raise ValueError(f"Arm {aname!r} missing from eval_parents.csv")
@@ -4593,6 +4629,7 @@ def verify_colab_summary(
             raise ValueError(f"strict_valid_bootstrap {field} mismatch")
     if set(svb.get("differences", {})) != set(saved_boot.get("differences", {})):
         raise ValueError("strict_valid_bootstrap difference keys mismatch")
+    _validate_bootstrap_intervals(svb, "strict_valid_bootstrap")
     diff_pairs = _diff_arm_pairs(best_dec=best_dec, best_swap=best_swap, best_ja=best_ja, best_ja_emb=best_ja_emb)
     for dk, (arm_a, arm_b) in diff_pairs.items():
         if arm_a in arms_meta and arm_b in arms_meta and dk in svb["differences"]:
@@ -4622,10 +4659,14 @@ def verify_colab_summary(
             raise ValueError("eval_reference_ceilings.json manifest_sha256 mismatch")
         if "prereg_sha256" in ceil_doc and ceil_doc.get("prereg_sha256") != meta.get("prereg_sha256"):
             raise ValueError("eval_reference_ceilings.json prereg_sha256 mismatch")
+        if ceil_doc.get("task") != task:
+            raise ValueError(f"eval_reference_ceilings.json task mismatch: {ceil_doc.get('task')!r} vs {task!r}")
+        if ceil_doc.get("split") != "v5_eval":
+            raise ValueError(f"eval_reference_ceilings.json split must be 'v5_eval', got {ceil_doc.get('split')!r}")
         for ck in ("direct_image", "numeric_table", "none_text"):
             ci = ceil_doc.get(ck)
             if not isinstance(ci, dict):
-                continue
+                raise ValueError(f"eval_reference_ceilings.json missing required section {ck!r}")
             c_acc = float(ci["accuracy"])
             c_pacc = float(ci["parent_mean_accuracy"])
             c_sacc = float(ci["strict_valid_accuracy"])
@@ -4639,6 +4680,13 @@ def verify_colab_summary(
                     raise ValueError(f"eval_reference_ceilings.json {ck} strict_valid_accuracy != accuracy")
                 if not math.isclose(c_spacc, c_pacc, rel_tol=0.0, abs_tol=1e-12):
                     raise ValueError(f"eval_reference_ceilings.json {ck} strict_valid_parent_mean_accuracy != parent_mean_accuracy")
+        c_none = ceil_doc["none_text"]
+        s_none = arms_meta["none_text"]
+        for fld in ("accuracy", "parent_mean_accuracy", "strict_valid_accuracy", "strict_valid_parent_mean_accuracy"):
+            if not math.isclose(float(c_none[fld]), float(s_none[fld]), rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(
+                    f"eval_reference_ceilings.json none_text {fld} ({c_none[fld]}) != summary arms none_text {fld} ({s_none[fld]})"
+                )
 
     recomp_v6 = compute_v6_eligibility(saved_boot, start_conditions_met=bool(meta.get("start_conditions_met")))
     if meta.get("v6_eligibility") != recomp_v6:
@@ -4707,8 +4755,14 @@ def build_colab_payload_script(
             argv += ["--splits", *list(splits)]
         if prereg_path:
             argv += ["--prereg-path", prereg_path]
+        if force_diagnostic:
+            argv += ["--force-diagnostic"]
     elif stage == "train-and-eval":
-        argv += ["--task", task, "--split", split, "--eval-batch-size", str(int(eval_batch_size))]
+        argv += [
+            "--task", task, "--split", split,
+            "--eval-batch-size", str(int(eval_batch_size)),
+            "--gen-batch-size", str(int(gen_batch_size)),
+        ]
         if prereg_path:
             argv += ["--prereg-path", prereg_path]
         if num_adopted_pairs is not None:

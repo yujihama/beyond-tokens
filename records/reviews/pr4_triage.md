@@ -116,7 +116,7 @@
 
 ## Round 1 外部レビュー（`a462571`、Colab V5 再検証）への対応記録
 
-2026-12-31 に受領した Round 1 外部レビュー2件（差分: `e30e898..a462571aa40b156b8db6f5ff170a26baa47ad78d`）の全10件の統合指摘への対応を記録します。凍結ファイル（初回 V5 の11ファイル、`records/preregistration_V5_colab.md`［SHA-256 `756060b920659010b9989f53572f9f2a3d2757fabf20a5e41fab6e8125181a38`］、`experiments/vision/v5_colab_manifest.json`、`results/vision/v5_colab/dataset_audit.json`、`experiments/vision/v5_colab_v2_manifest.json`、`results/vision/v5_colab/dataset_audit_v2.json`、`results/vision/v5_colab/v5c_r1/**`、`results/vision/v5_colab/v5c_r2/**` の既存結果、PR #1〜#3 のファイル）および `eligible_for_v6=false` は変更されていません。
+2026-12-31 に受領した Round 1 外部レビュー2件（差分: `e30e898..a462571aa40b156b8db6f5ff170a26baa47ad78d`）の全10件の統合指摘への対応を記録します。コード・文書・テストの修正はコミット `a3f6fb9`（`a3f6fb92093fbeb131c9b9b51e55f6748c816886`）に反映され、全単体テスト `121/121` 件が通過しました。凍結ファイル（初回 V5 の11ファイル、`records/preregistration_V5_colab.md`［SHA-256 `756060b920659010b9989f53572f9f2a3d2757fabf20a5e41fab6e8125181a38`］、`experiments/vision/v5_colab_manifest.json`、`results/vision/v5_colab/dataset_audit.json`、`experiments/vision/v5_colab_v2_manifest.json`、`results/vision/v5_colab/dataset_audit_v2.json`、`results/vision/v5_colab/v5c_r1/**`、`results/vision/v5_colab/v5c_r2/**` の既存結果、PR #1〜#3 のファイル）および `eligible_for_v6=false` は変更されていません。
 
 - [PR #4 Review R1 (GPT-6.3-Astra)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:1af83dce77e7f8d3b4044320c2fad407916125944e7788e290b4c9fdd0ae34da)
 - [PR #4 Review R1 (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:3ac32bec9e5590e305647570ad6f0c55387269ac8b0a7cd5488db374b513f723)
@@ -133,3 +133,21 @@
 | `Astra #8`・`Fable #2` | `README.md`・`experiments/vision/README.md` の古い未実施表記修正、`v5_eval` コマンド追記、関連文書リンク追加 | 採用 | [README.md](../../README.md)、[experiments/vision/README.md](../../experiments/vision/README.md)（`qwen38_27b` `v5c_r2` のみ `unassessed_gpu_unavailable` と明記） |
 | `Fable #4` | `train_metas`（12変換器）の追記と線形注入不整合対学習不足の分離不能性明記 | 採用 | `records/visual_v5_colab_pr4.md`（`ln 4 = 1.386294` との対比を追記） |
 | `Fable #6`・`Fable #8` | `strict_valid` 注記・`const_slots` 対照追記、見出し述語統一・数値重複削減 | 採用 | `records/visual_v5_colab_pr4.md`（V6 資格判定は強制選択のみである旨を明記） |
+
+## Round 2 差分レビュー（`a3f6fb9`、Colab V5 再検証）と最終補修正記録
+
+2026-12-31 に受領した Round 2 差分レビュー2件（差分: `a462571..a3f6fb92093fbeb131c9b9b51e55f6748c816886`）では、両レビューとも `NO_BLOCKING_FINDINGS`（`0 [P1]`）と判定されました。残る `[P2]`・`[P3]` の補修正を実施したうえで、外部レビュー上限の2ラウンドに達したため Round 3 は実施しません。凍結ファイルおよび `eligible_for_v6=false` は不変です。
+
+- [PR #4 Review R2 Delta (GPT-6.3-Astra)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:9c5ff9fcae1cd5ba7d78512071f33786583db831f2905d8b6dccb107f35f28d4)（`NO_BLOCKING_FINDINGS`、`0 [P1]`）
+- [PR #4 Review R2 Delta (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:bcb3c7545483f342eb72a8d711e533ce247caf036f92bb4a2a6f8239500321a4)（`NO_BLOCKING_FINDINGS`、`0 [P1]`）
+
+| ID | 対象・概要 | 判定 | 対象ファイル・対応内容 |
+|---|---|---|---|
+| `Astra R2 #1` | `[P2]` `train-and-eval` 生成行読込・JA チェックポイントメタデータへの `gen_batch_size` 適用 | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（`4→1→4` 切替時の古い行・チェックポイント再利用防止、`--verify` 後方互換維持） |
+| `Astra R2 #2` | `[P2]` `_check_v5_eval_prereqs` の `adopted is True` 厳密型判定 | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（`"false"` や `1` を拒否する単体テスト追加） |
+| `Astra R2 #3`・`Fable R2 #1`・`Fable R2 #2` | `[P2]`/`[P3]` `verify_colab_summary` の空 `arms` 拒否、CI 順序・範囲検査、`eval_reference_ceilings.json` 整合検査 | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`、`records/visual_v5_colab_pr4.md`（`-1.0 <= lower <= mean <= upper <= 1.0`、`eval_parents.csv` 単独では `strict_valid_bootstrap` 区間端点まで再計算できない旨を明記） |
+| `Astra R2 #4` | `[P2]` 日本語複数特徴パーサーの「属性名〜直後の象限記号」間の値抽出修正 | 採用 | `experiments/vision/colab_v5.py`、`experiments/vision/v5_study.py`、`tests/test_vision_colab.py`、`tests/test_vision_v5.py`（`左上は赤み0.9、右上0.1、左下0.2、右下0.3。` 等の回帰テスト追加） |
+| `Astra R2 #5` | `[P3]` `v5_study.py` の `sender_body_stripped` 判定前に末尾 EOS を除去 | 採用 | `experiments/vision/v5_study.py`、`tests/test_vision_v5.py`（本文32ID＋EOS・上限32で `False` となる回帰テスト追加） |
+| `Fable R2 #3` | `[P3]` `emit-payload` での `--force-diagnostic` 引数伝搬 | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（`extract-and-generate` 経路への伝搬と単体テスト追加） |
+| `Fable R2 #4` | `[P3]` `_is_range_endpoint` の `-`/`から`・助数詞前空白・`レベル1` 除外対応 | 採用 | `experiments/vision/colab_v5.py`、`experiments/vision/v5_study.py`、`tests/test_vision_colab.py`、`tests/test_vision_v5.py` |
+| `Fable R2 #5` | `[P3]` `visual_v5_colab_pr4.md` の重複整理・数値化・旧監査絶対パス注記、および `README.md` 10行の能動態統一 | 採用 | `records/visual_v5_colab_pr4.md`、[README.md](../../README.md) |

@@ -780,6 +780,15 @@ class VisionV5Tests(unittest.TestCase):
         self.assertTrue(over_lim["reached_limit"])
         self.assertEqual(over_lim["stop_reason"], "max_new_tokens")
 
+        # 32 body IDs + trailing EOS token (33 raw IDs) with limit=32 -> NOT stripped (Astra R2 #5).
+        body32_eos = v5._message_variant(
+            tok, {"token_ids": [1] * 32 + [99], "text": "x" * 32, "generated_tokens": 33, "stop_reason": "eos", "sender_forward_calls": 1},
+            token_limit=32, eos_token_ids=[99],
+        )
+        self.assertFalse(body32_eos["sender_body_stripped"])
+        self.assertFalse(body32_eos["hit_generation_limit"])
+        self.assertFalse(body32_eos["wire_bytes_truncated"])
+
         # Byte limit exact boundary vs overflow.
         exact_b = v5._message_variant(
             tok, {"token_ids": [1] * 10, "text": "a" * 10, "generated_tokens": 10, "stop_reason": "eos", "sender_forward_calls": 1},
@@ -992,6 +1001,19 @@ class VisionV5Tests(unittest.TestCase):
             self.assertEqual(parsed_b["redness"]["top_left"], [-1.0], repr(minus))
             self.assertEqual(parsed_b["brightness"]["top_left"], [1.0], repr(minus))
             self.assertEqual(parsed_b["contrast"]["top_left"], [0.0], repr(minus))
+        # Leading value before subsequent inline quadrants (Astra R2 #4).
+        ml_nums = v5._extract_japanese_feature_claims("左上は赤み0.9、右上0.1、左下0.2、右下0.3。")["numeric_values"]
+        self.assertEqual(
+            ml_nums["redness"],
+            {"top_left": [0.9], "top_right": [0.1], "bottom_left": [0.2], "bottom_right": [0.3]},
+        )
+        # ASCII hyphen/から ranges, spaced counters, and level labels ignored (Fable R2 #4).
+        f_rng = v5._extract_japanese_feature_claims(
+            "### 左上\n- 赤み: 0-1 の目安で 0.3\n- 明暗差: 0.3 と 1 枚の壁\n- 赤み: レベル1\n- 明るさ: 0から1で0.6"
+        )["numeric_values"]
+        self.assertEqual(f_rng["redness"]["top_left"], [0.3])
+        self.assertEqual(f_rng["contrast"]["top_left"], [0.3])
+        self.assertEqual(f_rng["brightness"]["top_left"], [0.6])
 
     def test_sender_vs_receiver_body_token_lengths(self):
         model_dir = v5.DEFAULT_MODEL_DIRS["4b"]
