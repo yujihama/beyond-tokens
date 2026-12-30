@@ -126,19 +126,31 @@ def verify_snapshot(root: Path, capacity: int | None) -> dict:
                 bf16_weight_bytes=weights, total_vram_bytes=capacity, limit_bytes=budget)
 
 
-def quadrant_pixel_features(rgb) -> dict:
-    """Compute Section 16 quadrant pixel-feature oracles from a (448, 448, 3) uint8 RGB image."""
+def quadrant_pixel_features(rgb, *, allowed_sides: Sequence[int] | None = (IMAGE_SIDE, 768)) -> dict:
+    """Compute Section 16 quadrant pixel-feature oracles from an even square uint8 RGB image."""
     import numpy as np
 
     arr = np.asarray(rgb)
-    if arr.shape != (IMAGE_SIDE, IMAGE_SIDE, 3) or arr.dtype != np.uint8:
-        raise ValueError(f"Expected (448, 448, 3) uint8 RGB array, got shape={arr.shape}, dtype={arr.dtype}")
-    half = IMAGE_SIDE // 2
+    if (
+        arr.ndim != 3
+        or arr.shape[0] != arr.shape[1]
+        or arr.shape[2] != 3
+        or arr.dtype != np.uint8
+        or arr.shape[0] < 2
+        or (arr.shape[0] % 2) != 0
+        or (allowed_sides is not None and arr.shape[0] not in allowed_sides)
+    ):
+        raise ValueError(
+            f"Expected even square uint8 RGB array (allowed_sides={allowed_sides!r}), "
+            f"got shape={arr.shape}, dtype={arr.dtype}"
+        )
+    side = int(arr.shape[0])
+    half = side // 2
     slices = {
         "top_left": (slice(0, half), slice(0, half)),
-        "top_right": (slice(0, half), slice(half, IMAGE_SIDE)),
-        "bottom_left": (slice(half, IMAGE_SIDE), slice(0, half)),
-        "bottom_right": (slice(half, IMAGE_SIDE), slice(half, IMAGE_SIDE)),
+        "top_right": (slice(0, half), slice(half, side)),
+        "bottom_left": (slice(half, side), slice(0, half)),
+        "bottom_right": (slice(half, side), slice(half, side)),
     }
     iarr = arr.astype(np.int64)
     r_i, g_i, b_i = iarr[..., 0], iarr[..., 1], iarr[..., 2]
@@ -156,7 +168,7 @@ def quadrant_pixel_features(rgb) -> dict:
         rq, bq, yq = r_i[rs, cs], b_i[rs, cs], y_i[rs, cs]
         rb_sum = int((rq - bq).sum())
         y_sum = int(yq.sum())
-        y2_sum = int((yq * yq).sum())
+        y2_sum = sum(int(s) for s in (yq * yq).sum(axis=1))
         var_num = n_pix * y2_sum - y_sum * y_sum
         if var_num < 0:
             raise ValueError(f"Negative exact variance numerator for {name}: {var_num}")
