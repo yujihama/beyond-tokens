@@ -1,0 +1,165 @@
+{
+  "protocol": "v5_colab_preflight_v1",
+  "gate_verdict_allowed": false,
+  "model_key": "qwen38_27b",
+  "resolution": 768,
+  "environment": {
+    "platform": "Linux-6.6.159+-x86_64-with-glibc2.39",
+    "python": "3.13.18",
+    "torch": "2.14.1+cu130",
+    "cuda": "13.0",
+    "transformers": "5.27.1",
+    "numpy": "2.4.6",
+    "pillow": "13.0.0",
+    "cuda_available": true,
+    "gpu_name": "NVIDIA A100-SXM4-80GB",
+    "total_vram_bytes": 85094825984,
+    "free_vram_bytes": 28945743872,
+    "limit_85_bytes": 72330602086,
+    "bf16_native_supported": true,
+    "cpu_ram_bytes": 179370455040,
+    "disk_free_bytes": 196986245120
+  },
+  "snapshot": {
+    "model_key": "qwen38_27b",
+    "repo": "Qwen/Qwen3.8-27B",
+    "revision": "37561816e66b5b9153b1b64c10968c18c1e6f4a0",
+    "architecture": "Qwen3_5ForConditionalGeneration",
+    "bf16_weight_bytes": 55563006776,
+    "total_vram_bytes": 85094825984,
+    "limit_bytes": 72330602086,
+    "sha256": {
+      "chat_template.jinja": "af16f654968d47d09a6c604e00370b12dbc21f76456f59c9e98b82e84d9f6375",
+      "config.json": "191e0af232104ed8b65258cf3fb2b842e288008baca7633c11b82a1ac7203aab",
+      "generation_config.json": "e70c136c1b78ddc1fb0905bac8e733a4dc448d4f852a5dd75143fffc70be550e",
+      "merges.txt": "a9d356d7bdf1ef4949e3e748e95b8e10ad9d4e2e838eddc38a0a7b6b94d1db8d",
+      "model-00001-of-00018.safetensors": "ba0ce20aae489ad196733da5064bcdf159a1fe84f53336648196e1ebb7751b1c",
+      "model-00002-of-00018.safetensors": "06a148c01bfbe3faa14a5f184a7ff29a706f7ae1c8b2705d2058e26d17a001fb",
+      "model-00003-of-00018.safetensors": "2e1bf62cbcd406eaa64b60d10353e1f0ef4039d0976e56f05cabe953454f9968",
+      "model-00004-of-00018.safetensors": "511e34063187882659753c4d93f3859f93c019fd438d8813071921c81d9a3f1a",
+      "model-00005-of-00018.safetensors": "635cb53446dc74f219740fc59e18b774f877b803b9722e289ca62575a6efa701",
+      "model-00006-of-00018.safetensors": "0bc5214fac607f0e6cc92eec3789d4b8559410ef9fce66621ba8158e8410dae0",
+      "model-00007-of-00018.safetensors": "80b0c49033e9a0d5762562aa12f4acdb7f54da586f3d0110f28c48d91cf07892",
+      "model-00008-of-00018.safetensors": "7192c5b66185d3592927daabee1cc19e6f6e0ce75988ee20e824b624765fda79",
+      "model-00009-of-00018.safetensors": "af3c48cc37af44f3db6ae0579baf019180d48d9c527caa0a1f03ff85813a56d8",
+      "model-00010-of-00018.safetensors": "163490a76f3bea3a40855b7efc04ce6d27afaf1a34f0bbde495b9491f76457c9",
+      "model-00011-of-00018.safetensors": "5f3ae1b948aeee39da77aec558e8236cd65fe4d7cb7686a76bb007acc563c6d8",
+      "model-00012-of-00018.safetensors": "a3de1c7114677a8f5ac5c4892c90e8238ea5c1e2038c80e757dfc87c3902ca55",
+      "model-00013-of-00018.safetensors": "06ab79a41f74c9c5cb734816feb0c7fc364104b227165ee7391231e1155aa02a",
+      "model-00014-of-00018.safetensors": "4138ed94603065ba884bbcadedb04d7718bb40117e85e6f5c6fc5b9c05b7a85b",
+      "model-00015-of-00018.safetensors": "69224e27b9de4e7dbf6fc936c6eaae08447bda3b80a6c31a871ab451173afd22",
+      "model-00016-of-00018.safetensors": "73cb9a1089fb6155cb648609478d6633be8a5c7d9ca5a05bc8925ce8a553cefe",
+      "model-00017-of-00018.safetensors": "beb51f01056142ac4984bd800507b0dd0fd18de57f8e9ef6ea41d1a3598983a8",
+      "model-00018-of-00018.safetensors": "1d3479509e21494658f9b64d317f5ea8e55c4025d28c702d6c4d0b356ce8ea06",
+      "model.safetensors.index.json": "77042094076611b69791a610065f28b7013b8c621795fa86ddccc8bac7d1b9df",
+      "preprocessor_config.json": "27225450ac9c6529872ee1924fcb0962ff5634834f817040f444118116f4e516",
+      "tokenizer.json": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+      "tokenizer_config.json": "207c03c41a06a9c3b0cc527d8a56115159c1eac6b59a4ffae85b646e773d074e",
+      "video_preprocessor_config.json": "7768af27c1fafa9cc9011c1dc20067e03f8915e03b63504550e11d5066986d13",
+      "vocab.json": "ce99b4cb2983d118806ce0a8b777a35b093e2000a503ebde25853284c9dfa003"
+    },
+    "shard_hashes_verified": true,
+    "checked_files_count": 28
+  },
+  "tokenizer_and_chat": {
+    "think_prefix_rendered": "<think>\n\n</think>\n\n",
+    "answer_token_ids": [
+      32,
+      33,
+      34,
+      35
+    ],
+    "eos_token_ids": [
+      248044,
+      248046
+    ],
+    "explicit_answer_4shift_hits": 4,
+    "tail_token_ids": [
+      28452,
+      100045,
+      172808,
+      1710
+    ],
+    "tail_text_decoded": "を把握してください。"
+  },
+  "spatial_alignment": {
+    "resolution": 768,
+    "grid_hw": [
+      24,
+      24
+    ],
+    "expected_bins": [
+      0,
+      3,
+      12,
+      15
+    ],
+    "argmax_bins": [
+      0,
+      3,
+      12,
+      15
+    ],
+    "margins": [
+      17.485605239868164,
+      15.353853702545166,
+      22.25804042816162,
+      17.320487022399902
+    ],
+    "valid_image_tokens": 576,
+    "padding_image_tokens": 0,
+    "passed": true
+  },
+  "receiver_injection_and_isolation": {
+    "slot_token_id": 169260,
+    "n_slots": 16,
+    "identity_max_abs_logit_diff": 0.0,
+    "dec_vs_zero_max_abs_logit_diff": 4.390625,
+    "dec_vs_swap_max_abs_logit_diff": 0.361328125,
+    "vm_vs_swap_max_abs_logit_diff": 5.234375,
+    "slot_row_1shift_negative_control_diff": 0.96875,
+    "slot_span_1shift_negative_control_diff": 3.59375,
+    "scalar_embed_scale": 1.0,
+    "scaled_emb_rms": 0.012734529562294483,
+    "final_logit_softcapping": null,
+    "extraction_meta": {
+      "grid_hw": [
+        24,
+        24
+      ],
+      "valid_image_tokens": 576,
+      "padding_image_tokens": 0,
+      "layer_indices_1based": [
+        16,
+        32,
+        48,
+        64
+      ],
+      "tail_extraction_mode": "prompt_matched_v2",
+      "tail_indices": [
+        610,
+        611,
+        612,
+        613
+      ],
+      "tail_token_ids": [
+        28452,
+        100045,
+        172808,
+        1710
+      ],
+      "pre_norm_hook": true,
+      "last_layer_pre_vs_post_norm_max_abs_diff": 85.3125
+    },
+    "cross_call_b_invariance": {
+      "after_a_forward_max_abs_logit_diff": 0.0,
+      "after_a_generate_max_abs_logit_diff": 0.0,
+      "forward_vs_generate_max_abs_logit_diff": 0.0,
+      "passed": true
+    },
+    "passed": true
+  },
+  "peak_reserved_bytes": 66532147200,
+  "limit_bytes": 72330602086,
+  "elapsed_sec": 13.61
+}
