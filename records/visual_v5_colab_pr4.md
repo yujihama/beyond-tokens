@@ -1,4 +1,4 @@
-# V5 Google Colab 再検証 記録（`v5c_r1`・`v5c_r2`）
+# V5 Google Colab 再検証（`v5c_r1`・`v5c_r2`）を記録する
 
 本稿は、[plan.md](../docs/plan.md) 16節・28節に基づき Google Colab 上で実施した V5 再検証（`v5c_r1`・`v5c_r2`）の実測結果、刺激改訂履歴、事前登録凍結内容、および評価群結果をまとめる記録である。全出力で `gate_verdict_allowed=false` を維持し、正式な判定は人間研究者が実施する。
 
@@ -82,7 +82,7 @@
 Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)（SHA-256 `756060b920659010b9989f53572f9f2a3d2757fabf20a5e41fab6e8125181a38`）をコミット `e9f97607cb214522819c8e11cfc0a71112c6ac76` で凍結・push した。多重比較補正は未実施の `qwen38_27b` 枠を含め `num_adopted_pairs=2`、`bonferroni_m=6` と保守的に固定した。
 
 - `dev_selection.json` SHA-256: `63be1489a5e653c87f99492412e8593f3fb1984ea5fc27e15020d80fc7520b0f`
-- 凍結変換器 `adapters_gemma4_12b_controlled_768.pt` SHA-256: `2e997354f6dcedac985eb63d5dbb82acee8fc3563bf1c5a225f2c6cd87166293`（初回 `eval_batch_size=16` 実行時の最終 `_check_vram` で `36,375,101,440` B が上限 `36,044,976,947` B を超過したため、カーネルのみ再起動し `eval_batch_size=4` で保存済みチェックポイントを再読込して `24,249,368,576` B で完了した。再保存時に同一重みのファイルハッシュが `e88c50061458ebfaa107410ddf3f98f30e8c4cc729e8bae87b734b8b006d9c1b` から `2e997354...` へ更新されたため、Stage D では `2e997354...` をそのまま読み込んだ。）
+- 凍結変換器 `adapters_gemma4_12b_controlled_768.pt` SHA-256: `2e997354f6dcedac985eb63d5dbb82acee8fc3563bf1c5a225f2c6cd87166293`（初回 `eval_batch_size=16` 実行時の最終 `_check_vram` で `36,375,101,440` B が上限 `36,044,976,947` B を超過したため、カーネルのみ再起動し `eval_batch_size=4` で保存済みチェックポイントを再読込して `24,249,368,576` B で完了した。再保存時に同一重みのファイルハッシュが `e88c50061458ebfaa107410ddf3f98f30e8c4cc729e8bae87b734b8b006d9c1b` から `2e997354...` へ更新されたため、Stage D では `2e997354...` をそのまま読み込んだ。なお `arm_ckpts_dev` 内の `dev` アーム記録は初回 `eval_batch_size=16` 実行時に算出・保存された値であり、`eval_batch_size=4` の再実行はこれらを再読込した。このため `dev` と `v5_eval`（`eval_batch_size=4`）では受信側バッチサイズが異なり、画像非依存アームにもわずかな BF16 数値差〔例: `none_text` 平均有効確率和 `0.001064` 対 `0.001091`〕が生じた。）
 - 選択アーム: `best_1layer_key=decoder_layer12_4x4`（`layer12=0.283203`、`layer24=0.252930`、`layer36=0.256836`、`layer48=0.248047`）、`best_decoder_arm=decoder_1layer_4x4_linear`、`best_decoder_swapped_arm=decoder_1layer_4x4_swapped`、`best_ja_arm=structured_ja_2048`、`best_ja_embed_arm=structured_ja_256_embed_linear`
 - `extract_summary_train_dev.json` SHA-256: `21b338b4be5f94ec48f46430fe2084b9c37b559a327f2cbaf8b7ee226201602c`（`gen_batch_size=4`、`count=256`、`peak_extract=24,261,951,488` B、`peak_generate=26,684,162,048` B）
 - 線形回帰プローブ（`train` → `dev` `overall_argmax_accuracy`）: `vision_input_4x4=0.968750`、`decoder_layer12_4x4=0.941406`、`decoder_4layer_2x2=0.937500`、`decoder_layer36_4x4=0.933594`、`decoder_layer48_4x4=0.843750`、`decoder_layer24_4x4=0.837891`、`post_image_tail_4x4=0.507812`
@@ -101,7 +101,28 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 | `structured_ja_regen_32` | `true` / `true` | なし | `32` | `32` |
 | `structured_ja_regen_256` | `false` / `false` | `115` | `256` | `256` |
 
-### `gemma4_12b` `v5c_r2` `dev` 主要アーム正答率（`128` 親・`512` 問）を示す
+### 変換器12本の学習損失推移（`dev_selection.json` `train_metas`）を示す
+
+全12本の線形変換器は `lr=1e-3`、`weight_decay=1e-2`、`micro_batch=2`、`eff_batch=32`、`max_epochs=5`、`patience=2`、学習128親（`512` 問／エポック、`16` 更新／エポック、最大 `80` 更新）で学習された。全12本で最良 `dev_loss` が4択の機会水準（`ln 4 = 1.386294`）を上回った。
+
+| 変換器（`train_metas`） | `epochs_run` | 更新回数 | 第1エポック `train_loss` | 最終エポック `train_loss` | 最良 `dev_loss` | 対 `ln 4` 差 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `decoder_layer12_4x4_linear`※ | `5` | `80` | `2.385978` | `2.178840` | `2.107676` | `+0.721382` |
+| `decoder_layer24_4x4_linear` | `5` | `80` | `2.412624` | `2.052439` | `2.068747` | `+0.682453` |
+| `decoder_layer36_4x4_linear` | `3` | `48` | `2.424952` | `2.172911` | `2.188296` | `+0.802002` |
+| `decoder_layer48_4x4_linear` | `5` | `80` | `2.439914` | `2.169701` | `2.160276` | `+0.773982` |
+| `vision_input_4x4_linear` | `5` | `80` | `2.562735` | `1.843696` | `1.776523` | `+0.390229` |
+| `decoder_1layer_4x4_linear`※ | `5` | `80` | `2.385978` | `2.178840` | `2.107676` | `+0.721382` |
+| `decoder_4layer_2x2_linear` | `5` | `80` | `2.177495` | `1.507800` | `1.462413` | `+0.076119` |
+| `post_image_tail_4x4_linear` | `4` | `64` | `2.331351` | `2.023443` | `1.727775` | `+0.341481` |
+| `free_ja_256_embed_linear` | `5` | `80` | `2.493469` | `2.107272` | `2.128094` | `+0.741800` |
+| `structured_ja_256_embed_linear` | `5` | `80` | `2.280689` | `2.015271` | `1.967098` | `+0.580804` |
+| `quant_32_linear` | `5` | `80` | `2.384443` | `2.315306` | `2.321332` | `+0.935038` |
+| `quant_128_linear` | `5` | `80` | `2.332809` | `2.285350` | `2.374449` | `+0.988155` |
+
+- ※ `decoder_1layer_4x4_linear` は選択層 `decoder_layer12_4x4_linear` と同一の重み・損失履歴を持つ。
+
+### `gemma4_12b` `v5c_r2` `dev` 主要アーム正答率（`128` 親・`512` 問、`eval_batch_size=16` 保存分）を示す
 
 | `dev` アーム | 親平均正答率 | `strict_valid` 親平均 | 平均有効確率和 | 配置間変化率 |
 | --- | ---: | ---: | ---: | ---: |
@@ -132,7 +153,9 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
   - `eval_parents.csv`: `b181682f55721012d9336c957da43006f883c0fc74eebea670d679007661a1ba`
   - `message_stats.json`: `6e27d0fd3adf10532ab619a0cec55fbe2ba3c237a0f1f3fc0f933f82f214eaa2`
 
-### `eval_reference_ceilings.json`（参照上限、主比較・条件選択から分離）
+- なお `colab_v5.py` の CLI サブコマンド（`preflight`、`start-check`、`extract-and-generate`、`train-and-eval`、`emit-payload`）外の Colab セッション補助スクリプトにより生成された成果物・追加キーとして、`eval_reference_ceilings.json`、`batch_smoke.json`、`vram_probe.json`、`provisioning_status.json`、および `dev_start_check.json` 内の拡張メタデータキー（`colab_rebuild_rgb_digest_verified_all_2_ctrl`、`natural_reuse_note`、`stimulus_version`）が存在する。
+
+### `eval_reference_ceilings.json` の参照上限を示す
 
 | 参照条件 | 正答率 / 親平均 | `strict_valid` | top-1 有効 / 平均有効確率和 | 属性別（`red`/`bri`/`con`/`det`） | 難易度別（`t1`/`t2`/`t3`） |
 | --- | ---: | ---: | --- | --- | --- |
@@ -142,7 +165,7 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 
 `none_text` 親平均の95%信頼区間は `[0.218750, 0.279297]` であった。
 
-### 全評価アーム正答率（`v5_eval`、`128` 親・`512` 問）
+### 全評価アームの正答率（`v5_eval`、`128` 親・`512` 問）を示す
 
 | アーム | 正答率 | 親平均正答率 | `strict_valid` 正答率 | top-1 有効率 | 平均有効確率和 | 配置間変化率 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -184,20 +207,23 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 - 主要アームの属性別・難易度別正答率: `structured_ja_2048` は `red=0.929688`、`bri=0.765625`、`con=0.820312`、`det=0.828125`（`t1=0.647727`、`t2=0.920455`、`t3=0.950000`）、`free_ja_2048` は `red=0.851562`、`bri=0.687500`、`con=0.750000`、`det=0.226562`（`t1=0.482955`、`t2=0.630682`、`t3=0.787500`）、`decoder_1layer_4x4_linear` は `red=0.261719`、`bri=0.250000`、`con=0.304688`、`det=0.242188`（`t1=0.238636`、`t2=0.261364`、`t3=0.296875`）であった。
 - 量子化パケット仕様と再構成誤差（`train` / `dev` / `v5_eval`）: `quant_32_linear`（`k=32`、`520` B、`4,160` b）は MSE `0.026146` / `0.030393` / `0.031514`・cos `0.962511` / `0.957018` / `0.955054`、`quant_128_linear`（`k=128`、`2,056` B、`16,448` b）は MSE `0.005783` / `0.009111` / `0.009747`・cos `0.991643` / `0.987091` / `0.986060` であった。
 
-### 層別対応ブートストラップ（`10,000` 回、`seed=20261230`、場面で層別）
+### 層別対応ブートストラップ（`10,000` 回、`seed=20261230`）の結果を示す
 
-事前登録の主比較・副次比較（`m_bonferroni=6`、`99.17%` 区間）と `strict_valid_bootstrap`、および参考値として `eval_parents.csv` から同一手順で再計算した `m=3`（`98.33%` 区間）を併記する。
+事前登録票 [preregistration_V5_colab.md](preregistration_V5_colab.md) および `colab_v5.py` は場面3層（`indoor`/`street`/`nature`）で層別している一方、[plan.md](../docs/plan.md) 16節は場面と難易度で層別する規定（`stratum × tier`、9層）となっている。以下に事前登録の3層結果（`m_bonferroni=6`、`99.17%` 区間および `strict_valid_bootstrap`）、`eval_parents.csv` から同一手順で再計算した非事前登録参考値 `m=3`（`98.33%` 区間）、ならびに9層感度確認の結果を併記する。
 
-| 比較 | 強制選択 平均差 | 強制選択 95%CI | 強制選択 99.17%CI（事前登録 `m=6`） | 参考 98.33%CI（`m=3`、非事前登録） | `strict_valid` 平均差（99.17%CI） |
-| --- | ---: | --- | --- | --- | --- |
-| `best_decoder - none_text` | `+0.014648` | `[-0.013672, +0.042969]` | `[-0.023438, +0.052734]` | `[-0.020508, +0.048828]` | `+0.165039`（`[+0.121094, +0.210938]`） |
-| `best_decoder - best_decoder_swapped` | `+0.039063` | `[+0.009766, +0.068359]` | `[+0.000977, +0.078125]` | `[+0.003906, +0.074219]` | `+0.033203`（`[-0.020508, +0.087891]`） |
-| `best_decoder - best_ja` | `-0.571289` | `[-0.623047, -0.518555]` | `[-0.641602, -0.498047]` | `[-0.635742, -0.505859]` | `-0.670898`（`[-0.730469, -0.610352]`） |
+| 比較 | 強制選択 平均差 | 強制選択 95%CI（3層） | 強制選択 99.17%CI（事前登録 3層 `m=6`） | 参考 98.33%CI（3層 `m=3`） | 感度確認 9層 `m=6` 99.17%CI（9層 `m=3` 98.33%CI） | `strict_valid` 平均差（3層 99.17%CI） |
+| --- | ---: | --- | --- | --- | --- | --- |
+| `best_decoder - none_text` | `+0.014648` | `[-0.013672, +0.042969]` | `[-0.023438, +0.052734]` | `[-0.020508, +0.048828]` | `[-0.022461, +0.052734]`（`[-0.019531, +0.048828]`） | `+0.165039`（`[+0.121094, +0.210938]`） |
+| `best_decoder - best_decoder_swapped` | `+0.039063` | `[+0.009766, +0.068359]` | `[+0.000977, +0.078125]` | `[+0.003906, +0.074219]` | `[0.000000, +0.077148]`（`[+0.003906, +0.074219]`） | `+0.033203`（`[-0.020508, +0.087891]`） |
+| `best_decoder - best_ja` | `-0.571289` | `[-0.623047, -0.518555]` | `[-0.641602, -0.498047]` | `[-0.635742, -0.505859]` | `[-0.637048, -0.504883]`（`[-0.630859, -0.511719]`） | `-0.670898`（`[-0.730469, -0.610352]`） |
+
+- 9層感度確認では `best_decoder - best_decoder_swapped` の `M=6` 下限が `+0.000977` から `0.000000` へ低下したが、`eligible_for_v6=false` は変化しない（9層 95%CI は順に `[-0.012695, +0.042969]`、`[+0.010742, +0.067383]`、`[-0.619141, -0.521484]`）。
+- `v6_eligibility` の判定は強制選択採点のみを使用する。表中の `strict_valid` 差 `best_decoder - none_text`（および同値の `best_decoder - zero_slots`、`95% CI [+0.131836, +0.199219]`）は、これら対照アームの `full_vocab_top1_is_valid_rate` が `0.000000` であることに起因する。一方、`full_vocab_top1_is_valid_rate=1.000000` の `const_slots` に対する `best_decoder - const_slots` は強制選択で `+0.014648`（`95% CI [-0.015625, +0.044922]`）、`strict_valid` で `-0.084961`（`95% CI [-0.118164, -0.050781]`）であった。
 
 - その他の95%信頼区間（強制選択）: `best_decoder - vision_input_4x4_linear=0.000000`（`[-0.031250, +0.031250]`）、`best_decoder - best_ja_embed_linear=+0.028320`（`[+0.003906, +0.051758]`）、`best_decoder - const_slots=+0.014648`（`[-0.015625, +0.044922]`）、`best_decoder - zero_slots=+0.014648`（`[-0.011719, +0.040039]`）、`free_ja_8192 - 32=+0.374023`（`[+0.329102, +0.415039]`）、`structured_ja_8192 - 32=+0.595703`（`[+0.550781, +0.637720]`）、`quant_32 - free_ja_bytes_520=-0.167969`（`[-0.207031, -0.129883]`）、`quant_128 - free_ja_bytes_2056=-0.367188`（`[-0.406250, -0.325195]`）、`quant_32 - structured_ja_bytes_520=-0.088867`（`[-0.122070, -0.054688]`）、`quant_128 - structured_ja_bytes_2056=-0.419922`（`[-0.458984, -0.378906]`）。
 - `v6_eligibility`（`summary.json`）: `start_conditions_met=true`、`m_bonferroni=6`、`ci_lower_key_used=lower99_17`、`beats_none_by_10pt_bonf_gt_0=false`、`beats_swapped_by_10pt_bonf_gt_0=false`、`beats_best_ja_by_5pt_bonf_gt_0=false`、`beats_best_ja_separate_criterion=false`、`eligible_for_v6=false`。
 
-### 日本語長・停止率・参照非依存首位復元・実長一致比較
+### 日本語長・停止率・参照非依存首位復元・実長一致比較を示す
 
 | 日本語アーム | 送信生成 ID 長平均（EOS率） | 受信本文トークン長平均 | UTF-8 バイト長平均 | EOS 停止率 / 切断率 | 首位特定可能率 | 首位復元正答率（条件付き） | B 正答率（復元正 / 非正） |
 | --- | ---: | ---: | ---: | --- | ---: | --- | --- |
@@ -218,8 +244,9 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 
 - `structured_ja_{2048,8192}` の非特定内訳は `tied_winner_rate=0.007813`、`missing_winner_rate=0.125000`、`contradictory_winner_rate=0.000000`（復元正 `379` 問・非正 `133` 問）、数値事実照合は `mean_extracted_claims=15.4375`、`mean_fact_recovery_rate=0.535156`、`claim_accuracy=0.233300` であった。`structured_ja_bytes_2056` は `missing_winner_rate=0.935547`（復元正 `30` 問・非正 `482` 問）、全 `free_ja_*` アームは `missing_winner_rate=1.000000` であった。
 - 受信本文長を揃えた `structured - free` 比較（許容規則 `abs_diff <= max(2, round(0.05 * max(len_free, len_struct)))`）: `32`（`128/128` 一致、`-0.014648`）、`256`（`89/128` 一致、`-0.151685`）、`regen_32`（`73/128` 一致、`free=0.410959`、`struct=0.277397`、`-0.133562`）、`regen_256`（`9/128` 一致、`-0.250000`）、`bytes_520`（`16/128` 一致、`-0.070313`）、`2048`・`8192`・`bytes_2056`（各 `0/128` 一致、同長比較は未成立）。
+- 事後注記（切断率・パーサ修正前出力）: 凍結済み `message_stats.json` の `body_truncated_rate`（`limit_stop_rate` と同値、`stop_reason != "eos"`）は、生成上限到達（`hit_generation_limit_rate`: `sender_stop_reason == "max_new_tokens"`）と送信後の本文切断・バイト切断（`sender_body_stripped_rate`、`wire_bytes_truncated_rate`）を分離していないため、生成上限32トークンに到達し全32 ID を送信した `structured_ja_regen_32` でも `1.0000` と記録された。また `winner_recovery_audits` は属性名に紐づく局所節スコープ化および整数境界値（`-1`/`0`/`1`）受理への修正前のパーサで算出された値であり、元本文 `messages.jsonl` を保持していた Colab ランタイムは削除済みのため、遡及的な再解析には再生成が必要である。
 
-### 線形回帰プローブ（`train` → `v5_eval`）
+### 線形回帰プローブ（`train` → `v5_eval`）の結果を示す
 
 | 内部表現 | 全体首位正答率 | 属性別（`red`/`bri`/`con`/`det`） |
 | --- | ---: | --- |
@@ -231,7 +258,7 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 | `decoder_layer24_4x4` | `0.861328` | `0.828125` / `0.765625` / `0.921875` / `0.929688` |
 | `post_image_tail_4x4` | `0.498047` | `0.507812` / `0.421875` / `0.406250` / `0.656250` |
 
-`vision_input_4x4`（`0.990234`）、`decoder_4layer_2x2`（`0.960938`）、`decoder_layer12_4x4`（`0.947266`）はいずれも線形回帰で高い首位予測正答率を示した一方、固定末尾4トークン抽出 `post_image_tail_4x4` は `0.498047` にとどまった。また同じ `decoder_layer12_4x4` 表現を用いた受信側 B 向け1層線形変換器（`decoder_1layer_4x4_linear`）の正答率は `0.264648`、`vision_input_4x4_linear` も `0.264648` にとどまり、`structured_ja_2048`（`0.835938`）を下回った。これは内部状態に特徴情報が存在しても現在の単層線形変換器・学習設定では受信側 B が利用できていない可能性を示すが、表現構造そのものの限界か最適化不足かは本結果だけでは判断できない。
+上表のとおり、`vision_input_4x4`、`decoder_4layer_2x2`、および `decoder_layer12_4x4` の線形回帰プローブが高い首位予測正答率を示した一方、固定末尾4トークン抽出 `post_image_tail_4x4` は低い値にとどまった。また同一の `decoder_layer12_4x4` 表現または `vision_input_4x4` 表現を入力した受信側 B 向け1層線形変換器は、`structured_ja_2048` を大きく下回った。
 
 ## `qwen38_27b` `v5c_r2` の未評価状態を記録する
 
@@ -254,24 +281,25 @@ Stage D 開始前に [preregistration_V5_colab.md](preregistration_V5_colab.md)�
 
 ## 実験結果から判断できない範囲と V6 移行可否を記録する
 
-### 実測した結果
+### 実測した結果を示す
 
 - `v5c_r1`（`v1` 刺激、`dev` 128親）では、`gemma4_12b` と `qwen38_27b` の両方が `natural_768` と `controlled_768` で `direct_image >= 0.75` を満たさなかった（`adopted=false`）。
-- `v5c_r2`（`v2` 刺激）の `gemma4_12b` は `controlled_768` で `V5-08` 採用基準を満たした（`dev` `direct_image=0.818359`、`numeric_table=1.000000`、`none_text=0.250000`）が、`V5-10` の `v5_eval`（128親・512問）では `decoder_1layer_4x4_linear`（`layer12`）が `0.264648`（`strict_valid=0.165039`）、`structured_ja_2048` が `0.835938` となり、事前登録 `M=6`（`99.17%` CI）および非事前登録参考値 `M=3`（`98.33%` CI）のいずれでも `eligible_for_v6=false` となった。
+- `v5c_r2`（`v2` 刺激）の `gemma4_12b` は `controlled_768` で `V5-08` 採用基準を満たした（`dev` `direct_image=0.818359`、`numeric_table=1.000000`、`none_text=0.250000`）が、`V5-10` の `v5_eval`（128親・512問）では `decoder_1layer_4x4_linear`（`layer12`）が `0.264648`（`strict_valid=0.165039`）、`structured_ja_2048` が `0.835938` となり、事前登録3層 `M=6`、非事前登録参考値 `M=3`、および9層感度確認のいずれでも `eligible_for_v6=false` となった。
 - `v5c_r2` の `qwen38_27b` は 80 GB 級 BF16 GPU ランタイムを確保できず、`unassessed_gpu_unavailable`（`v5_eval` 未開封）と記録された。
 
-### 仮説
+### 仮説を示す
 
-- `gemma4_12b` の `train`→`v5_eval` 線形回帰プローブが `vision_input_4x4=0.990234`、`decoder_4layer_2x2=0.960938`、`decoder_layer12_4x4=0.947266` と高い一方、`structured_ja_2048` も `0.835938` に達しており、単層線形変換器経由の凍結受信側 B のみが `0.264648`（`strict_valid=0.165039`）にとどまった点は、送信側 A に視覚属性情報が存在しないことよりも、受信側 B の入力埋め込みスロットにおける非線形性・ノルム・位置整合の不一致と整合的である。ただし本 V5 の結果だけではこの仮説を実証できない。
+- `gemma4_12b` の線形回帰プローブ上位3表現および `structured_ja_2048` が高い正答率を示した一方、単層線形変換器経由の凍結受信側 B が機会水準付近にとどまった点は、送信側 A に視覚属性情報が存在しないことよりも、受信側 B の入力埋め込みスロットにおける非線形性・ノルム・位置整合の不一致または単層線形変換器の学習不足（最大 `80` 更新、学習128親、全12本の最良 `dev_loss > ln 4`）と整合的である。ただし本 V5 の結果だけでは両要因を分離できず、いずれの仮説も実証できない。
 
-### 未実施の計画
+### 未実施の計画を示す
 
 - 双方向通信 V6 は開始条件（`eligible_for_v6=true`）を満たしていないため実施しない。
 - `qwen38_27b` の `v5c_r2`（`V5-08`〜`V5-10`）は、非量子化 BF16 で 85% 上限を満たす 80 GB 級以上の GPU ランタイムを確保できる場合に実施する。
 - 人手5名以上による画像の印象評価は未実施（`未評価`）である。
 
-### 実験結果から判断できない範囲
+### 実験結果から判断できない範囲を示す
 
+- 1層線形スロット注入の表現・位置整合の不一致と、最適化不足（学習128親、最大 `80` 更新、全12本の最良 `dev_loss` が機会水準 `ln 4` を超過）のどちらが凍結受信側 B の低正答率の主因かは判断できない。
 - 非線形変換器、複数層統合、LoRA 等の受信側適応、受信側プレフィックス調整、または層間 KV 注入などにより、線形回帰プローブで読み出せた送信側 A の情報を受信側 B が復号できるかは判断できない。
 - `qwen38_27b` が `v2` 刺激の `V5-08` を通過するか、また通過した場合に `gemma4_12b` と異なる通信方式間の差を示すかは判断できない。
 - `v2` 刺激上でのモデル間比較、416親 CC0 集合および4属性4択課題以外への一般化、`qwen38_27b` における大容量 GPU 確保失敗の原因（在庫不足か上位 GPU 向け CU 残量しきい値か）は判断できない。

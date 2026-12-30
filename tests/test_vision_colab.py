@@ -359,6 +359,34 @@ class TestSignedRednessWinnerQuantProbeAndV6(unittest.TestCase):
         self.assertEqual(wr["unique_winner_accuracy"], 0.0)
         self.assertEqual(wr["tied_winner_rate"], 1.0)
 
+        # Multi-feature single clauses must scope each numeric value to its paired feature (no cross-bleed).
+        multi = (
+            "左上の赤み0.9、明るさ0.1。"
+            "右上の赤み0.1、明るさ0.9。"
+            "左下の赤み0、明るさ0。"
+            "右下の赤み-1、明るさ0。"
+        )
+        _, m_nums = cv5._extract_feature_claims_from_text(multi)
+        self.assertEqual(m_nums["redness"], {"top_left": [0.9], "top_right": [0.1], "bottom_left": [0.0], "bottom_right": [-1.0]})
+        self.assertEqual(m_nums["brightness"], {"top_left": [0.1], "top_right": [0.9], "bottom_left": [0.0], "bottom_right": [0.0]})
+        wr_m = cv5.audit_japanese_text_winner_recovery(multi, oracle)
+        self.assertEqual(wr_m["per_feature"]["redness"]["status"], "unique_winner")
+        self.assertEqual(wr_m["per_feature"]["redness"]["pred_winner"], "top_left")
+        self.assertEqual(wr_m["per_feature"]["brightness"]["status"], "unique_winner")
+        self.assertEqual(wr_m["per_feature"]["brightness"]["pred_winner"], "top_right")
+
+        # Integer boundary values (-1, 0, 1) with ASCII/fullwidth/math minus signs; ignore prompt scale '-1〜1'/'0〜1'.
+        for minus in ("-", "−", "－"):
+            _, b_nums = cv5._extract_feature_claims_from_text(
+                f"### 左上\n- 赤み（{minus}1〜1）: {minus}1\n- 明るさ（0〜1）: 1\n- 明暗差: 0"
+            )
+            self.assertEqual(b_nums["redness"]["top_left"], [-1.0], repr(minus))
+            self.assertEqual(b_nums["brightness"]["top_left"], [1.0], repr(minus))
+            self.assertEqual(b_nums["contrast"]["top_left"], [0.0], repr(minus))
+        # Preserve actual model estimate intervals like '0.8〜0.9'.
+        _, intv_nums = cv5._extract_feature_claims_from_text("### 左上\n- 赤み: 0.8〜0.9")
+        self.assertEqual(intv_nums["redness"]["top_left"], [0.8, 0.9])
+
     def test_quant_packet_exact_bytes_and_probe(self):
         rng = np.random.default_rng(7)
         train_x = rng.normal(size=(40, 16, 128)).astype(np.float32)
@@ -491,6 +519,8 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
         prereg_path = root / "prereg.md"
         prereg_text = (
             f"# Prereg\n"
+            f"- num_adopted_pairs=2\n"
+            f"- bonferroni_m=6\n"
             f"- dev_selection: {dev_sel_sha}\n"
             f"- adapters: {adapters_sha}\n"
             f"- best_1layer_key: decoder_layer36_4x4\n"
@@ -501,6 +531,13 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
         )
         prereg_path.write_bytes(prereg_text.encode("utf-8"))
         prereg_sha = cv5._sha256_file(prereg_path)
+
+        msg_path = root / "message_stats.json"
+        msg_sha = cv5._write_json_lf(msg_path, {
+            "protocol": cv5.MESSAGE_STATS_PROTOCOL,
+            "gate_verdict_allowed": False,
+            "message_stats": {},
+        })
 
         diffs = cv5._build_diffs_from_parents(
             parent_by_arm, pids,
@@ -537,6 +574,7 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
             "best_ja_arm": "structured_ja_2048",
             "best_ja_embed_arm": "structured_ja_256_embed_linear",
             "parents_csv": "eval_parents.csv", "parents_csv_sha256": csv_sha,
+            "message_stats_file": "message_stats.json", "message_stats_sha256": msg_sha,
             "arms": arms_meta,
             "quant_stats": {
                 "quant_32_linear": {"packet_bytes": 520, "wire_bits": 4160},
@@ -578,11 +616,45 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
             with self.assertRaises(ValueError):
                 cv5.verify_colab_summary(sp, manifest_path=mp)
 
-            # Wrong m_bonferroni
-            s2 = dict(base, m_bonferroni=3)
-            cv5._write_json_lf(sp, s2)
+            # Wrong m_bonferroni (both standalone and paired with num_adopted_pairs=1 vs prereg 2/6)
+            for tamper in ({"m_bonferroni": 3}, {"num_adopted_pairs": 1, "m_bonferroni": 3}):
+                s2 = dict(base, **tamper)
+                cv5._write_json_lf(sp, s2)
+                with self.assertRaises(ValueError):
+                    cv5.verify_colab_summary(sp, manifest_path=mp)
+
+            # Tampered arms[k]["accuracy"] != parent_mean_accuracy
+            bad_arms = {k: dict(v) for k, v in base["arms"].items()}
+            bad_arms["none_text"]["accuracy"] = 0.99
+            cv5._write_json_lf(sp, dict(base, arms=bad_arms))
             with self.assertRaises(ValueError):
                 cv5.verify_colab_summary(sp, manifest_path=mp)
+
+            # Tampered strict_valid_bootstrap mean
+            bad_svb = json.loads(json.dumps(base["strict_valid_bootstrap"]))
+            bad_svb["differences"]["best_decoder_minus_none"]["mean"] = -0.9
+            cv5._write_json_lf(sp, dict(base, strict_valid_bootstrap=bad_svb))
+            with self.assertRaises(ValueError):
+                cv5.verify_colab_summary(sp, manifest_path=mp)
+
+            # Tampered message_stats_sha256 (all zeros)
+            cv5._write_json_lf(sp, dict(base, message_stats_sha256="0" * 64))
+            with self.assertRaises(ValueError):
+                cv5.verify_colab_summary(sp, manifest_path=mp)
+
+            # Missing message_stats.json on disk
+            sp_nm, mp_nm, _, _, _ = self._build_fixture(root / "no_msg_stats")
+            (sp_nm.parent / "message_stats.json").unlink()
+            with self.assertRaises(ValueError):
+                cv5.verify_colab_summary(sp_nm, manifest_path=mp_nm)
+
+            # Tampered eval_reference_ceilings.json gate_verdict_allowed=True
+            sp_rc, mp_rc, _, _, base_rc = self._build_fixture(root / "bad_ceil")
+            cv5._write_json_lf(sp_rc.parent / "eval_reference_ceilings.json", {
+                "gate_verdict_allowed": True, "manifest_sha256": base_rc["manifest_sha256"],
+            })
+            with self.assertRaises(ValueError):
+                cv5.verify_colab_summary(sp_rc, manifest_path=mp_rc)
 
             # Wrong quant packet bytes
             s2 = dict(base, quant_stats={"quant_32_linear": {"packet_bytes": 512, "wire_bits": 4096}, "quant_128_linear": {"packet_bytes": 2056, "wire_bits": 16448}})
@@ -667,6 +739,189 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
             cp2.write_bytes(cp2.read_bytes().replace(b"\n", b"\r\n"))
             with self.assertRaises(ValueError):
                 cv5.verify_colab_summary(sp2, manifest_path=mp2)
+
+    def test_cache_keys_and_unified_v5_eval_prereqs(self):
+        import torch
+        from unittest.mock import patch
+
+        esig = {"python": "3.13", "torch": "2.11", "transformers": "5.27.1", "gpu_name": "cpu"}
+        ph = cv5._prompt_hashes()
+        entry = {"child_id": "c1", "parent_id": "p1", "image_sha256": "f" * 64}
+        row = {
+            "gen_format_version": cv5.GEN_FORMAT_VERSION, "gen_batch_size": 4,
+            "manifest_sha256": "m", "model_key": "gemma4_12b", "revision": "r",
+            "task": "controlled_768", "prompt_hashes": ph, "env_sig": esig,
+            "child_id": "c1", "image_sha256": "f" * 64,
+        }
+        self.assertTrue(cv5._gen_row_matches_context(
+            row, manifest_sha="m", model_key="gemma4_12b", revision="r",
+            task="controlled_768", prompt_hashes=ph, esig=esig, expected_entry=entry, gen_batch_size=4,
+        ))
+        self.assertFalse(cv5._gen_row_matches_context(
+            row, manifest_sha="m", model_key="gemma4_12b", revision="r",
+            task="controlled_768", prompt_hashes=ph, esig=esig, expected_entry=entry, gen_batch_size=1,
+        ))
+        row_no_bs = {k: v for k, v in row.items() if k != "gen_batch_size"}
+        self.assertFalse(cv5._gen_row_matches_context(
+            row_no_bs, manifest_sha="m", model_key="gemma4_12b", revision="r",
+            task="controlled_768", prompt_hashes=ph, esig=esig, expected_entry=entry, gen_batch_size=4,
+        ))
+
+        cm4 = cv5._build_arm_ckpt_meta(
+            env_sig=esig, manifest_sha256="m", model_key="gemma4_12b", task="controlled_768",
+            revision="r", split_mode="dev", prereg_sha256=None, adapters_sha256=None,
+            eval_batch_size=4, recv_bs=4,
+        )
+        cm16 = cv5._build_arm_ckpt_meta(
+            env_sig=esig, manifest_sha256="m", model_key="gemma4_12b", task="controlled_768",
+            revision="r", split_mode="dev", prereg_sha256=None, adapters_sha256=None,
+            eval_batch_size=16, recv_bs=16,
+        )
+        cm4_r8 = cv5._build_arm_ckpt_meta(
+            env_sig=esig, manifest_sha256="m", model_key="gemma4_12b", task="controlled_768",
+            revision="r", split_mode="dev", prereg_sha256=None, adapters_sha256=None,
+            eval_batch_size=4, recv_bs=8,
+        )
+        self.assertNotEqual(cm4, cm16)
+        self.assertNotEqual(cm4, cm4_r8)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out_model = root / "out" / "v5c_r2" / "gemma4_12b"
+            out_dir = out_model / "controlled_768"
+            out_dir.mkdir(parents=True)
+            cache_dir = root / "cache" / "v5c_r2" / "gemma4_12b" / "controlled_768"
+            cache_dir.mkdir(parents=True)
+            adapter_p = cache_dir / "adapters_gemma4_12b_controlled_768.pt"
+            man_obj = {
+                "splits": {
+                    "v5_eval": [
+                        {
+                            "child_id": "P_000_c0", "parent_id": "P_000", "split": "v5_eval",
+                            "stratum": "indoor", "task": "controlled_768", "resolution": 768,
+                            "oracles": _make_oracle({f: "top_left" for f in cv5.FEATURES}),
+                        },
+                        {
+                            "child_id": "P_001_c0", "parent_id": "P_001", "split": "v5_eval",
+                            "stratum": "street", "task": "controlled_768", "resolution": 768,
+                            "oracles": _make_oracle({f: "top_right" for f in cv5.FEATURES}),
+                        },
+                    ]
+                }
+            }
+            man_p = root / "man.json"
+            m_sha = cv5._write_json_lf(man_p, man_obj)
+            adapter_payload = {
+                "manifest_sha256": m_sha, "model_key": "gemma4_12b", "task": "controlled_768",
+                "best_1layer_key": "decoder_layer12_4x4", "best_decoder_arm": "decoder_1layer_4x4_linear",
+                "best_ja_arm": "structured_ja_2048", "best_ja_embed_arm": "structured_ja_256_embed_linear",
+            }
+            torch.save(adapter_payload, adapter_p)
+            good_sha = cv5._sha256_file(adapter_p)
+            dev_sel = {
+                "manifest_sha256": m_sha, "model_key": "gemma4_12b", "task": "controlled_768",
+                "adapters_sha256": good_sha,
+                "best_1layer_key": "decoder_layer12_4x4", "best_decoder_arm": "decoder_1layer_4x4_linear",
+                "best_ja_arm": "structured_ja_2048", "best_ja_embed_arm": "structured_ja_256_embed_linear",
+            }
+            ds_sha = cv5._write_json_lf(out_dir / "dev_selection.json", dev_sel)
+            stale_p = root / "stale.pt"
+            torch.save(adapter_payload | {"note": "stale"}, stale_p)
+            stale_sha = cv5._sha256_file(stale_p)
+            pr_p = root / "prereg.md"
+            pr_p.write_bytes(f"ds={ds_sha}\nadapters={good_sha}\nstale={stale_sha}\n".encode("utf-8"))
+
+            # 1) Missing dev_start_check.json rejected
+            with self.assertRaises(RuntimeError):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                )
+            # 2) adopted=False rejected
+            cv5._write_json_lf(out_model / "dev_start_check.json", {"tasks": {"controlled_768": {"adopted": False}}})
+            with self.assertRaises(RuntimeError):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                )
+            # 3) adopted=True + valid adapter passes
+            cv5._write_json_lf(out_model / "dev_start_check.json", {"tasks": {"controlled_768": {"adopted": True}}})
+            ok = cv5._check_v5_eval_prereqs(
+                out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+            )
+            self.assertEqual(ok["adapters_sha"], good_sha)
+            # 4) Missing adapters.pt rejected
+            with self.assertRaises(FileNotFoundError):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=root / "absent.pt",
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                )
+            # 5) Stale adapter rejected even though stale_sha appears in prereg_text
+            with self.assertRaisesRegex(ValueError, "mismatch against dev_selection.json"):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=stale_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                )
+            # 6) Both CLI stage handlers gate before loading model
+            with patch.object(cv5, "_load_colab_model", side_effect=AssertionError("must not load model")):
+                (out_model / "dev_start_check.json").unlink()
+                with self.assertRaises(RuntimeError):
+                    cv5.main([
+                        "--stage", "extract-and-generate", "--exp-id", "v5c_r2", "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p), "--image-dir", str(root / "img"),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--splits", "v5_eval", "--prereg-path", str(pr_p),
+                    ], return_result=True)
+                cv5._write_json_lf(out_model / "dev_start_check.json", {"tasks": {"controlled_768": {"adopted": True}}})
+                adapter_p.write_bytes(stale_p.read_bytes())
+                with self.assertRaisesRegex(ValueError, "mismatch against dev_selection.json"):
+                    cv5.main([
+                        "--stage", "train-and-eval", "--exp-id", "v5c_r2", "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--split", "v5_eval", "--prereg-path", str(pr_p),
+                    ], return_result=True)
+
+    def test_message_variant_limit_vs_wire_stripped(self):
+        class _FakeTok:
+            def decode(self, ids, skip_special_tokens=True):
+                return "x" * len(ids)
+
+            def encode(self, text, add_special_tokens=False):
+                return [10] * len(text.encode("utf-8"))
+
+        tok = _FakeTok()
+        regen32 = cv5._message_variant(
+            tok,
+            {"token_ids": [10] * 32, "text": "x" * 32, "generated_tokens": 32, "stop_reason": "max_new_tokens", "sender_forward_calls": 2},
+            token_limit=32, eos_token_ids=[99],
+        )
+        ms_regen = cv5._summarize_message_map({"c0": regen32})
+        self.assertEqual(ms_regen["hit_generation_limit_rate"], 1.0)
+        self.assertEqual(ms_regen["sender_body_stripped_rate"], 0.0)
+        self.assertEqual(ms_regen["wire_bytes_truncated_rate"], 0.0)
+        self.assertEqual(ms_regen["body_truncated_rate"], 1.0)
+
+        tok_strip = cv5._message_variant(
+            tok,
+            {"token_ids": [10] * 40 + [99], "text": "x" * 40, "generated_tokens": 41, "stop_reason": "eos", "sender_forward_calls": 1},
+            token_limit=32, eos_token_ids=[99],
+        )
+        ms_strip = cv5._summarize_message_map({"c0": tok_strip})
+        self.assertEqual(ms_strip["hit_generation_limit_rate"], 0.0)
+        self.assertEqual(ms_strip["sender_body_stripped_rate"], 1.0)
+        self.assertEqual(ms_strip["wire_bytes_truncated_rate"], 0.0)
+
+        byte_strip = cv5._message_variant(
+            tok,
+            {"token_ids": [10] * 20 + [99], "text": "a" * 600, "generated_tokens": 21, "stop_reason": "eos", "sender_forward_calls": 1},
+            byte_limit=520, eos_token_ids=[99],
+        )
+        ms_byte = cv5._summarize_message_map({"c0": byte_strip})
+        self.assertEqual(ms_byte["hit_generation_limit_rate"], 0.0)
+        self.assertEqual(ms_byte["sender_body_stripped_rate"], 1.0)
+        self.assertEqual(ms_byte["wire_bytes_truncated_rate"], 1.0)
 
 
 class TestBatchedGenerationAndEvalCLI(unittest.TestCase):

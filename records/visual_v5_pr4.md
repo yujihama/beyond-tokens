@@ -215,6 +215,10 @@
 
 `post_image_tail_4x4_linear` の通常正答率 `0.295573` は、4×4均等マクロ平均では `0.259762` へと低下しました。自然写真の象限不均衡の下で、通常正答率のみから視覚情報伝達の有無を判断することはできません。
 
+### 切断率の定義と複数特徴パーサ修正の適用範囲を記録する
+
+凍結済みの `v5_message_stats.json` における `truncated_rate`（`limit_stop_rate` と同値、`stop_reason != "eos"`。`colab_v5.py` の旧 `body_truncated_rate` と同定義）は、生成上限到達（`hit_generation_limit_rate`: `sender_stop_reason == "max_new_tokens"`）と送信後の本文切断・バイト切断（`sender_body_stripped_rate`、`wire_bytes_truncated_rate`）を分離していません。また凍結済みの `v5_posthoc_diagnostics.json` 内の `ja_unique_winner_recovery_14_arms` は、Round 1 外部レビューに伴う複数特徴パーサ修正（属性名に紐づく局所節単位の数値抽出および整数 `-1`/`0`/`1` の受理）より前の出力です。凍結済みの初回 V5 JSON 群および実測数値は変更しておらず、修正後の指標・パーサは以降の実行出力に適用します。
+
 ## 結論の範囲、未評価事項、および V6（PR #5）の固定候補設定
 
 本実測結果からは次の範囲が判断できません。第一に、自然写真の象限差の小ささと `4B` の直接視覚識別力不足を分離できていないため、内部信号の正答率差が送信情報の限界によるものかどうかは判定できません。第二に、`vision_merger_4x4_linear` や `decoder_1layer_4x4_linear`、`free_ja_256_embed_linear` における `A`〜`D` 外トークン流出が、線形変換器単体の適合不足によるものか学習率・正則化によるものかは未検証です。第三に、人手5名以上が評価する印象課題（光沢、柔らかさ、視線集中位置）、16節の追加3試験（同一被写体操作、説明一致4候補識別、別被写体印象比較）、および別モデル系列（`Gemma 3 4B IT` 等）への一般化は**未評価／未実施**です。

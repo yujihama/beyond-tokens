@@ -182,9 +182,11 @@ _MINUS_TRANS = str.maketrans({
     "\u2013": "-",  # en dash
     "\uff0b": "+",  # fullwidth plus
 })
-_SIGNED_NUM_CORE = r"[+-]?(?:0\.\d+|1\.0+)"
-_STRICT_SIGNED_NUM_RE = re.compile(rf"(?<![0-9.])({_SIGNED_NUM_CORE})(?![0-9])")
-_INLINE_SIGNED_NUM_RE = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}?({_SIGNED_NUM_CORE})(?![0-9])")
+_SIGNED_NUM_CORE = r"[+-]?(?:0\.\d+|1\.0+|[01])"
+_NUM_PREFIX_GUARD = r"(?<![0-9A-Za-z._])"
+_NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
+_STRICT_SIGNED_NUM_RE = re.compile(rf"{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
+_INLINE_SIGNED_NUM_RE = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}?{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
 _SUPERLATIVE_RE = r"(?:最も|一番|もっとも|最大)"
 
 
@@ -825,6 +827,36 @@ def _in_feature_range(feat: str, val: float) -> bool:
     return 0.0 <= val <= 1.0
 
 
+def _is_range_endpoint(text: str, start: int, end: int) -> bool:
+    """Ignore literal prompt scale bounds ('-1〜1', '0〜1') and truncated interval tails ('0.4〜0'), keeping intervals like '0.8〜0.9'."""
+    tok = text[start:end]
+    before = text[:start]
+    after = text[end:]
+    if tok in ("-1", "-1.0", "0", "0.0") and re.match(r"^\s*[〜~～]\s*\+?1(?:\.0+)?(?![0-9A-Za-z]|[.,][0-9])", after):
+        return True
+    if tok in ("1", "1.0", "+1", "+1.0") and re.search(r"(?<![0-9A-Za-z._])(?:-1(?:\.0+)?|0(?:\.0+)?)\s*[〜~～]\s*$", before):
+        return True
+    if tok == "0" and re.search(r"\d\.\d+\s*[〜~～]\s*$", before):
+        return True
+    return False
+
+
+def _find_feature_spans(clause: str) -> list[tuple[int, int, str]]:
+    hits: list[tuple[int, int, str]] = []
+    for feat, fre in _FEATURE_PATTERNS.items():
+        for m in re.finditer(fre, clause):
+            hits.append((m.start(), m.end(), feat))
+    # Keep longest non-overlapping match first (e.g., "細かい濃淡" beats "濃淡").
+    hits.sort(key=lambda x: (-(x[1] - x[0]), x[0]))
+    kept: list[tuple[int, int, str]] = []
+    for st, en, feat in hits:
+        if any(not (en <= ks or st >= ke) for ks, ke, _ in kept):
+            continue
+        kept.append((st, en, feat))
+    kept.sort(key=lambda x: x[0])
+    return kept
+
+
 def _extract_feature_claims_from_text(text: str) -> tuple[dict[str, list[str]], dict[str, dict[str, list[float]]]]:
     """Extract reference-free superlative claims and per-quadrant signed numeric values."""
     norm = _normalize_signs(text)
@@ -850,9 +882,11 @@ def _extract_feature_claims_from_text(text: str) -> tuple[dict[str, list[str]], 
 
         clauses = [c.strip() for c in re.split(r"[。；;]+", ln) if c.strip()]
         for clause in clauses:
-            clause_quads = {JA_TO_QUADRANT[q] for q in re.findall(_JA_QUAD_PATTERN, clause)}
+            quad_spans = [(m.start(), m.end(), JA_TO_QUADRANT[m.group(0)]) for m in re.finditer(_JA_QUAD_PATTERN, clause)]
+            clause_quads = {q for _, _, q in quad_spans}
             no_conflict = (active_quad is not None) and not (clause_quads - {active_quad})
             clause_matched_num = False
+
             for feat, fre in _FEATURE_PATTERNS.items():
                 p1 = re.compile(rf"{_SUPERLATIVE_RE}.{{0,8}}{fre}.{{0,18}}({_JA_QUAD_PATTERN})")
                 p2 = re.compile(rf"({_JA_QUAD_PATTERN}).{{0,18}}{_SUPERLATIVE_RE}.{{0,8}}{fre}")
@@ -860,25 +894,49 @@ def _extract_feature_claims_from_text(text: str) -> tuple[dict[str, list[str]], 
                     superlatives[feat].append(JA_TO_QUADRANT[m.group(1)])
                 for m in p2.finditer(clause):
                     superlatives[feat].append(JA_TO_QUADRANT[m.group(1)])
-                if re.search(fre, clause):
-                    matched_inline = False
-                    for m in _INLINE_SIGNED_NUM_RE.finditer(clause):
-                        val = float(m.group(2))
+
+            feat_spans = _find_feature_spans(clause)
+            for idx, (f_start, f_end, feat) in enumerate(feat_spans):
+                scope_end = feat_spans[idx + 1][0] if (idx + 1) < len(feat_spans) else len(clause)
+                scope_quads = [(qs, qe, qk) for qs, qe, qk in quad_spans if f_end <= qs < scope_end]
+                matched_inline = False
+                for q_idx, (qs, qe, qk) in enumerate(scope_quads):
+                    seg_end = scope_quads[q_idx + 1][0] if (q_idx + 1) < len(scope_quads) else scope_end
+                    seg = clause[qe:seg_end]
+                    for m in _STRICT_SIGNED_NUM_RE.finditer(seg):
+                        if m.start() > 16:
+                            break
+                        if _is_range_endpoint(seg, m.start(), m.end()):
+                            continue
+                        val = float(m.group(1))
                         if _in_feature_range(feat, val):
-                            q_key = JA_TO_QUADRANT[m.group(1)]
-                            quad_nums[feat][q_key].append(val)
+                            quad_nums[feat][qk].append(val)
                             matched_inline = True
                             clause_matched_num = True
-                    if not matched_inline and no_conflict:
-                        p_ctx = re.compile(rf"{fre}[^0-9]{{0,48}}?(?<![0-9.])({_SIGNED_NUM_CORE})(?![0-9])")
-                        for m in p_ctx.finditer(clause):
-                            val = float(m.group(1))
-                            if _in_feature_range(feat, val):
-                                quad_nums[feat][active_quad].append(val)
-                                clause_matched_num = True
+                            break
+                if matched_inline:
+                    continue
+
+                # No inline quadrant-number pair inside this feature's scope: bind to local preceding quadrant or non-conflicting active_quad.
+                prev_quads = [qk for _, qe, qk in quad_spans if qe <= f_start]
+                target_quad = prev_quads[-1] if prev_quads else (active_quad if no_conflict else None)
+                if target_quad is None:
+                    continue
+                val_end = scope_quads[0][0] if scope_quads else scope_end
+                seg = clause[f_end:val_end]
+                for m in _STRICT_SIGNED_NUM_RE.finditer(seg):
+                    if _is_range_endpoint(seg, m.start(), m.end()):
+                        continue
+                    val = float(m.group(1))
+                    if _in_feature_range(feat, val):
+                        quad_nums[feat][target_quad].append(val)
+                        clause_matched_num = True
+
             if not clause_matched_num and len(line_feats) == 1 and no_conflict:
                 feat = line_feats[0]
                 for m in _STRICT_SIGNED_NUM_RE.finditer(clause):
+                    if _is_range_endpoint(clause, m.start(), m.end()):
+                        continue
                     val = float(m.group(1))
                     if _in_feature_range(feat, val):
                         quad_nums[feat][active_quad].append(val)
@@ -1556,28 +1614,36 @@ def _message_variant(
     # Strip trailing EOS when computing body text / token length for receiver delivery.
     body_raw_ids = raw_ids[:-1] if (raw_ids and raw_ids[-1] in eos_set) else raw_ids
 
+    sender_stop = str(gen_rec.get("stop_reason", "unknown"))
+    hit_generation_limit = (sender_stop == "max_new_tokens")
     if token_limit is not None:
         ids = body_raw_ids[:token_limit]
         text = tok.decode(ids, skip_special_tokens=True)
-        body_truncated = (len(body_raw_ids) > token_limit) or (
-            len(raw_ids) >= token_limit and gen_rec.get("stop_reason") != "eos"
+        sender_body_stripped = len(body_raw_ids) > token_limit
+        wire_bytes_truncated = False
+        body_truncated = sender_body_stripped or (
+            len(raw_ids) >= token_limit and sender_stop != "eos"
         )
         reached = len(body_raw_ids) >= token_limit
-        stop = "max_new_tokens" if body_truncated else str(gen_rec.get("stop_reason", "unknown"))
+        stop = "max_new_tokens" if body_truncated else sender_stop
     elif byte_limit is not None:
         full_text = gen_rec["text"]
         text, _ = truncate_utf8_bytes(full_text, byte_limit)
         ids = tok.encode(text, add_special_tokens=False)
         raw_b = len(full_text.encode("utf-8"))
-        body_truncated = raw_b > byte_limit
+        sender_body_stripped = raw_b > byte_limit
+        wire_bytes_truncated = sender_body_stripped
+        body_truncated = sender_body_stripped
         reached = raw_b >= byte_limit
-        stop = "byte_limit" if body_truncated else str(gen_rec.get("stop_reason", "unknown"))
+        stop = "byte_limit" if body_truncated else sender_stop
     else:
         ids = body_raw_ids
         text = gen_rec["text"]
-        body_truncated = gen_rec.get("stop_reason") == "max_new_tokens"
+        sender_body_stripped = False
+        wire_bytes_truncated = False
+        body_truncated = hit_generation_limit
         reached = body_truncated
-        stop = str(gen_rec.get("stop_reason", "unknown"))
+        stop = sender_stop
 
     receiver_body_ids = tok.encode(text, add_special_tokens=False) if text else []
     utf8_b = len(text.encode("utf-8"))
@@ -1587,12 +1653,16 @@ def _message_variant(
         "byte_limit": byte_limit,
         "sender_generated_token_ids_len": sender_gen_len,
         "sender_ended_with_eos": bool(sender_ended_with_eos),
-        "sender_stop_reason": str(gen_rec.get("stop_reason", "unknown")),
+        "sender_stop_reason": sender_stop,
         "generated_tokens": sender_gen_len,
         "sent_tokens": len(ids),
         "receiver_body_tokens": len(receiver_body_ids),
         "receiver_read_tokens": len(receiver_body_ids),
+        "hit_generation_limit": bool(hit_generation_limit),
+        "sender_body_stripped": bool(sender_body_stripped),
+        "wire_bytes_truncated": bool(wire_bytes_truncated),
         "body_truncated_for_delivery": bool(body_truncated),
+        "receiver_clipped": bool(sender_body_stripped),
         "receiver_truncated": bool(body_truncated),
         "reached_limit": bool(reached),
         "stop_reason": stop,
@@ -1619,6 +1689,11 @@ def _summarize_message_map(m_map: Mapping[str, Mapping[str, Any]], receiver_tota
         "mean_utf8_bytes": sum(v["sent_utf8_bytes"] for v in vals) / n,
         "mean_wire_bits": sum(v["wire_bits"] for v in vals) / n,
         "max_utf8_bytes": max((v["sent_utf8_bytes"] for v in vals), default=0),
+        "hit_generation_limit_rate": sum(
+            bool(v.get("hit_generation_limit", v.get("sender_stop_reason") == "max_new_tokens")) for v in vals
+        ) / n,
+        "sender_body_stripped_rate": sum(bool(v.get("sender_body_stripped", False)) for v in vals) / n,
+        "wire_bytes_truncated_rate": sum(bool(v.get("wire_bytes_truncated", False)) for v in vals) / n,
         "body_truncated_rate": sum(bool(v["body_truncated_for_delivery"]) for v in vals) / n,
         "truncated_rate": sum(bool(v["body_truncated_for_delivery"]) for v in vals) / n,
         "eos_stop_rate": sum(v["stop_reason"] == "eos" for v in vals) / n,
@@ -2973,6 +3048,7 @@ def _gen_row_matches_context(
     prompt_hashes: Mapping[str, str],
     esig: Mapping[str, str],
     expected_entry: Mapping[str, Any] | None = None,
+    gen_batch_size: int | None = None,
 ) -> bool:
     if (row.get("gen_format_version") != GEN_FORMAT_VERSION
             or row.get("manifest_sha256") != manifest_sha
@@ -2985,12 +3061,92 @@ def _gen_row_matches_context(
         return False
     if "env_sig" not in row:
         return False
+    if gen_batch_size is not None and row.get("gen_batch_size") != gen_batch_size:
+        return False
     if expected_entry is not None:
         if row.get("child_id") != expected_entry["child_id"]:
             return False
         if row.get("image_sha256") != expected_entry["image_sha256"]:
             return False
     return True
+
+
+def _check_v5_eval_prereqs(
+    *,
+    out_dir: Path,
+    exp_out_model_dir: Path,
+    adapter_path: Path,
+    manifest_sha: str,
+    model_key: str,
+    task: str,
+    prereg_path_arg: str | Path | None,
+    force_diagnostic: bool = False,
+) -> dict[str, Any]:
+    """Unified pre-eval gate shared by extract-and-generate and train-and-eval for v5_eval."""
+    import torch
+
+    start_check_path = exp_out_model_dir / "dev_start_check.json"
+    start_ok = False
+    if start_check_path.is_file():
+        sc_doc, _ = _read_json_no_cr(start_check_path)
+        start_ok = bool(sc_doc.get("tasks", {}).get(task, {}).get("adopted", False))
+    if not start_ok and not force_diagnostic:
+        raise RuntimeError(
+            f"Task ({model_key}, {task}) did not meet V5-08 start conditions. "
+            "Do not open v5_eval unless --force-diagnostic is explicitly set."
+        )
+    if not prereg_path_arg or not Path(prereg_path_arg).is_file():
+        raise ValueError("--prereg-path pointing to a frozen preregistration markdown is required for v5_eval")
+    prereg_path = Path(prereg_path_arg)
+    prereg_raw = prereg_path.read_bytes()
+    if b"\r" in prereg_raw:
+        raise ValueError(f"CR byte found in preregistration markdown: {prereg_path}")
+    prereg_text = prereg_raw.decode("utf-8")
+    prereg_posix = prereg_path.as_posix()
+    prereg_sha = _sha256_bytes(prereg_raw)
+
+    dev_sel_path = out_dir / "dev_selection.json"
+    if not dev_sel_path.is_file():
+        raise FileNotFoundError(f"Missing dev_selection.json required for v5_eval: {dev_sel_path}")
+    dev_sel, dev_sel_sha = _read_json_no_cr(dev_sel_path)
+    if (dev_sel.get("manifest_sha256") != manifest_sha
+            or dev_sel.get("model_key") != model_key
+            or dev_sel.get("task") != task):
+        raise ValueError("dev_selection.json metadata mismatch")
+    if dev_sel_sha not in prereg_text:
+        raise ValueError("dev_selection.json SHA-256 missing from preregistration markdown")
+
+    if not adapter_path.is_file():
+        raise FileNotFoundError(f"Missing frozen adapter cache: {adapter_path}")
+    adapters_sha = _sha256_file(adapter_path)
+    expected_adapters_sha = dev_sel.get("adapters_sha256")
+    if not isinstance(expected_adapters_sha, str) or not expected_adapters_sha:
+        raise ValueError("dev_selection.json missing adapters_sha256")
+    if adapters_sha != expected_adapters_sha:
+        raise ValueError(
+            f"Frozen adapter SHA-256 mismatch against dev_selection.json: "
+            f"got {adapters_sha}, expected {expected_adapters_sha}"
+        )
+    if adapters_sha not in prereg_text:
+        raise ValueError("Frozen adapter SHA-256 missing from preregistration markdown")
+
+    saved_adapters = torch.load(adapter_path, map_location="cpu", weights_only=True)
+    for field in ("manifest_sha256", "model_key", "task", "best_1layer_key", "best_decoder_arm", "best_ja_arm", "best_ja_embed_arm"):
+        exp_val = manifest_sha if field == "manifest_sha256" else (
+            model_key if field == "model_key" else (task if field == "task" else dev_sel[field])
+        )
+        if saved_adapters.get(field) != exp_val:
+            raise ValueError(f"Frozen adapter cache {field} mismatch against dev_selection.json")
+    return {
+        "start_ok": start_ok,
+        "prereg_posix": prereg_posix,
+        "prereg_sha": prereg_sha,
+        "prereg_text": prereg_text,
+        "dev_sel": dev_sel,
+        "dev_sel_sha": dev_sel_sha,
+        "adapters_sha": adapters_sha,
+        "saved_adapters": saved_adapters,
+    }
 
 
 def _signal_obj_matches_context(
@@ -3356,19 +3512,20 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
     if not sel_entries:
         raise ValueError(f"No manifest entries matched task={task!r}, splits={target_splits!r}")
     out_dir = Path(args.out_dir) / args.exp_id / mk / task
+    cache_root = Path(args.cache_dir) / args.exp_id / mk / task
     prereg_sha = None
     if "v5_eval" in target_splits:
-        if not args.prereg_path or not Path(args.prereg_path).is_file():
-            raise ValueError("--prereg-path pointing to a frozen preregistration markdown is required for v5_eval")
-        prereg_sha = _sha256_file(Path(args.prereg_path))
-        dev_sel_path = out_dir / "dev_selection.json"
-        if not dev_sel_path.is_file():
-            raise FileNotFoundError(f"Missing dev_selection.json required for v5_eval: {dev_sel_path}")
-        dev_sel, dev_sel_sha = _read_json_no_cr(dev_sel_path)
-        if dev_sel.get("manifest_sha256") != manifest_sha or dev_sel.get("model_key") != mk or dev_sel.get("task") != task:
-            raise ValueError("dev_selection.json metadata mismatch")
-        if dev_sel_sha not in Path(args.prereg_path).read_text(encoding="utf-8"):
-            raise ValueError("dev_selection.json SHA-256 not found in preregistration markdown")
+        prereq = _check_v5_eval_prereqs(
+            out_dir=out_dir,
+            exp_out_model_dir=Path(args.out_dir) / args.exp_id / mk,
+            adapter_path=cache_root / f"adapters_{mk}_{task}.pt",
+            manifest_sha=manifest_sha,
+            model_key=mk,
+            task=task,
+            prereg_path_arg=args.prereg_path,
+            force_diagnostic=bool(getattr(args, "force_diagnostic", False)),
+        )
+        prereg_sha = prereq["prereg_sha"]
 
     model, processor, snap, spec = _load_colab_model(
         mk, Path(args.model_dir), models_json_path=args.models_json,
@@ -3379,7 +3536,6 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
     grid_spec = spec["grid_specs"][res_key]
     layer_indices = [int(x) for x in spec["capture_layers_1based"]]
     eos_ids = _eos_token_ids(model, processor, spec)
-    cache_root = Path(args.cache_dir) / args.exp_id / mk / task
     sig_dir = cache_root / "signals"
     gen_dir = cache_root / "generations"
     sig_dir.mkdir(parents=True, exist_ok=True)
@@ -3426,6 +3582,9 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         peak_sig = _check_vram(snap["limit_bytes"], f"{mk}_{task}_extract")
 
         # 2) Generations (resumable per child_id)
+        gen_bs = int(getattr(args, "gen_batch_size", 1))
+        if gen_bs < 1:
+            raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
         gen_path = gen_dir / "messages.jsonl"
         entries_by_cid = {e["child_id"]: e for e in sel_entries}
         existing: dict[str, dict[str, Any]] = {}
@@ -3439,12 +3598,10 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 if _gen_row_matches_context(
                     row, manifest_sha=manifest_sha, model_key=mk, revision=spec["revision"],
                     task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
+                    gen_batch_size=gen_bs,
                 ) and exp_e is not None:
                     existing[cid_r] = row
 
-        gen_bs = int(getattr(args, "gen_batch_size", 1))
-        if gen_bs < 1:
-            raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
         with gen_path.open("a", encoding="utf-8", newline="\n") as stream:
             if gen_bs == 1:
                 for i, e in enumerate(sel_entries):
@@ -3465,6 +3622,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         st256 = _generate_one_greedy_nocache(model, processor, rgb, f"上限256トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 256, eos_ids, sender_forward_calls=2)
                     row = {
                         "gen_format_version": GEN_FORMAT_VERSION,
+                        "gen_batch_size": gen_bs,
                         "manifest_sha256": manifest_sha,
                         "env_sig": esig,
                         "prompt_hashes": prompt_hashes,
@@ -3504,6 +3662,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                             cid = e["child_id"]
                             row = {
                                 "gen_format_version": GEN_FORMAT_VERSION,
+                                "gen_batch_size": gen_bs,
                                 "manifest_sha256": manifest_sha,
                                 "env_sig": esig,
                                 "prompt_hashes": prompt_hashes,
@@ -3554,24 +3713,30 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
 # V5-09 / V5-10 Train & Eval
 # ---------------------------------------------------------------------------
 
-def _build_diffs_from_parents(parent_by_arm: Mapping[str, Mapping[str, Mapping[str, Any]]], pids: Sequence[str], *, best_dec: str, best_swap: str, best_ja: str, best_ja_emb: str) -> dict[str, list[float]]:
-    def _d(a: str, b: str) -> list[float]:
-        return [parent_by_arm[a][p]["mean_score"] - parent_by_arm[b][p]["mean_score"] for p in pids]
+def _diff_arm_pairs(*, best_dec: str, best_swap: str, best_ja: str, best_ja_emb: str) -> dict[str, tuple[str, str]]:
     return {
-        "best_decoder_minus_none": _d(best_dec, "none_text"),
-        "best_decoder_minus_swapped": _d(best_dec, best_swap),
-        "best_decoder_minus_best_ja": _d(best_dec, best_ja),
-        "best_decoder_minus_vision_input_linear": _d(best_dec, "vision_input_4x4_linear"),
-        "best_decoder_minus_best_ja_embed_linear": _d(best_dec, best_ja_emb),
-        "best_decoder_minus_const_slots": _d(best_dec, "const_slots"),
-        "best_decoder_minus_zero_slots": _d(best_dec, "zero_slots"),
-        "best_decoder_minus_question_prior": _d(best_dec, "dev_question_prior_rule"),
-        "free_ja_8192_minus_32": _d("free_ja_8192", "free_ja_32"),
-        "structured_ja_8192_minus_32": _d("structured_ja_8192", "structured_ja_32"),
-        "quant_32_minus_free_ja_bytes_520": _d("quant_32_linear", "free_ja_bytes_520"),
-        "quant_128_minus_free_ja_bytes_2056": _d("quant_128_linear", "free_ja_bytes_2056"),
-        "quant_32_minus_structured_ja_bytes_520": _d("quant_32_linear", "structured_ja_bytes_520"),
-        "quant_128_minus_structured_ja_bytes_2056": _d("quant_128_linear", "structured_ja_bytes_2056"),
+        "best_decoder_minus_none": (best_dec, "none_text"),
+        "best_decoder_minus_swapped": (best_dec, best_swap),
+        "best_decoder_minus_best_ja": (best_dec, best_ja),
+        "best_decoder_minus_vision_input_linear": (best_dec, "vision_input_4x4_linear"),
+        "best_decoder_minus_best_ja_embed_linear": (best_dec, best_ja_emb),
+        "best_decoder_minus_const_slots": (best_dec, "const_slots"),
+        "best_decoder_minus_zero_slots": (best_dec, "zero_slots"),
+        "best_decoder_minus_question_prior": (best_dec, "dev_question_prior_rule"),
+        "free_ja_8192_minus_32": ("free_ja_8192", "free_ja_32"),
+        "structured_ja_8192_minus_32": ("structured_ja_8192", "structured_ja_32"),
+        "quant_32_minus_free_ja_bytes_520": ("quant_32_linear", "free_ja_bytes_520"),
+        "quant_128_minus_free_ja_bytes_2056": ("quant_128_linear", "free_ja_bytes_2056"),
+        "quant_32_minus_structured_ja_bytes_520": ("quant_32_linear", "structured_ja_bytes_520"),
+        "quant_128_minus_structured_ja_bytes_2056": ("quant_128_linear", "structured_ja_bytes_2056"),
+    }
+
+
+def _build_diffs_from_parents(parent_by_arm: Mapping[str, Mapping[str, Mapping[str, Any]]], pids: Sequence[str], *, best_dec: str, best_swap: str, best_ja: str, best_ja_emb: str) -> dict[str, list[float]]:
+    pairs = _diff_arm_pairs(best_dec=best_dec, best_swap=best_swap, best_ja=best_ja, best_ja_emb=best_ja_emb)
+    return {
+        k: [parent_by_arm[a][p]["mean_score"] - parent_by_arm[b][p]["mean_score"] for p in pids]
+        for k, (a, b) in pairs.items()
     }
 
 
@@ -3596,6 +3761,27 @@ def _select_best_arms_on_dev(
         key=lambda k: (sum(r["score"] for r in arm_records[k]) / len(arm_records[k]), -JA_EMBED_CANDIDATES.index(k)),
     )
     return best_1layer, best_dec, best_ja, best_ja_emb
+
+
+def _build_arm_ckpt_meta(
+    *,
+    env_sig: Mapping[str, str],
+    manifest_sha256: str,
+    model_key: str,
+    task: str,
+    revision: str,
+    split_mode: str,
+    prereg_sha256: str | None,
+    adapters_sha256: str | None,
+    eval_batch_size: int,
+    recv_bs: int,
+) -> dict[str, Any]:
+    return {
+        "env_sig": dict(env_sig), "manifest_sha256": manifest_sha256, "model_key": model_key, "task": task,
+        "revision": revision, "split_mode": split_mode,
+        "prereg_sha256": prereg_sha256, "adapters_sha256": adapters_sha256,
+        "eval_batch_size": int(eval_batch_size), "recv_bs": int(recv_bs),
+    }
 
 
 def _run_train_and_eval(args) -> dict[str, Any]:
@@ -3629,48 +3815,30 @@ def _run_train_and_eval(args) -> dict[str, Any]:
     dev_sel_sha = None
     adapters_sha = None
     saved_adapters = None
-    start_check_path = Path(args.out_dir) / args.exp_id / mk / "dev_start_check.json"
+    exp_out_model_dir = Path(args.out_dir) / args.exp_id / mk
+    start_check_path = exp_out_model_dir / "dev_start_check.json"
     start_ok = False
-    if start_check_path.is_file():
+    if split_mode == "v5_eval":
+        prereq = _check_v5_eval_prereqs(
+            out_dir=out_dir,
+            exp_out_model_dir=exp_out_model_dir,
+            adapter_path=adapter_path,
+            manifest_sha=manifest_sha,
+            model_key=mk,
+            task=task,
+            prereg_path_arg=args.prereg_path,
+            force_diagnostic=bool(args.force_diagnostic),
+        )
+        start_ok = prereq["start_ok"]
+        prereg_posix = prereq["prereg_posix"]
+        prereg_sha = prereq["prereg_sha"]
+        dev_sel = prereq["dev_sel"]
+        dev_sel_sha = prereq["dev_sel_sha"]
+        adapters_sha = prereq["adapters_sha"]
+        saved_adapters = prereq["saved_adapters"]
+    elif start_check_path.is_file():
         sc_doc, _ = _read_json_no_cr(start_check_path)
         start_ok = bool(sc_doc.get("tasks", {}).get(task, {}).get("adopted", False))
-
-    if split_mode == "v5_eval":
-        if not start_ok and not args.force_diagnostic:
-            raise RuntimeError(
-                f"Task ({mk}, {task}) did not meet V5-08 start conditions. "
-                "Do not open v5_eval unless --force-diagnostic is explicitly set."
-            )
-        if not args.prereg_path or not Path(args.prereg_path).is_file():
-            raise ValueError("--prereg-path pointing to a frozen preregistration markdown is required for v5_eval")
-        prereg_path = Path(args.prereg_path)
-        prereg_raw = prereg_path.read_bytes()
-        if b"\r" in prereg_raw:
-            raise ValueError(f"CR byte found in preregistration markdown: {prereg_path}")
-        prereg_text = prereg_raw.decode("utf-8")
-        prereg_posix = prereg_path.as_posix()
-        prereg_sha = _sha256_bytes(prereg_raw)
-
-        dev_sel_path = out_dir / "dev_selection.json"
-        if not dev_sel_path.is_file():
-            raise FileNotFoundError(f"Missing dev_selection.json: {dev_sel_path}")
-        dev_sel, dev_sel_sha = _read_json_no_cr(dev_sel_path)
-        if (dev_sel.get("manifest_sha256") != manifest_sha
-                or dev_sel.get("model_key") != mk
-                or dev_sel.get("task") != task):
-            raise ValueError("dev_selection.json metadata mismatch")
-        if dev_sel_sha not in prereg_text:
-            raise ValueError("dev_selection.json SHA-256 missing from preregistration markdown")
-        if not adapter_path.is_file():
-            raise FileNotFoundError(f"Missing frozen adapter cache: {adapter_path}")
-        adapters_sha = _sha256_file(adapter_path)
-        if adapters_sha not in prereg_text:
-            raise ValueError("Frozen adapter SHA-256 missing from preregistration markdown")
-        saved_adapters = torch.load(adapter_path, map_location="cpu", weights_only=True)
-        for field in ("manifest_sha256", "model_key", "task", "best_1layer_key", "best_decoder_arm", "best_ja_arm", "best_ja_embed_arm"):
-            exp_val = manifest_sha if field == "manifest_sha256" else (mk if field == "model_key" else (task if field == "task" else dev_sel[field]))
-            if saved_adapters.get(field) != exp_val:
-                raise ValueError(f"Frozen adapter cache {field} mismatch against dev_selection.json")
 
     catalog_pre = load_models_catalog(args.models_json)
     expected_rev = catalog_pre[mk]["revision"]
@@ -3726,11 +3894,12 @@ def _run_train_and_eval(args) -> dict[str, Any]:
 
     ckpt_dir = cache_root / f"arm_ckpts_{split_mode}"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
-    ckpt_meta = {
-        "env_sig": esig, "manifest_sha256": manifest_sha, "model_key": mk, "task": task,
-        "revision": spec["revision"], "split_mode": split_mode,
-        "prereg_sha256": prereg_sha, "adapters_sha256": adapters_sha,
-    }
+    ckpt_meta = _build_arm_ckpt_meta(
+        env_sig=esig, manifest_sha256=manifest_sha, model_key=mk, task=task,
+        revision=spec["revision"], split_mode=split_mode,
+        prereg_sha256=prereg_sha, adapters_sha256=adapters_sha,
+        eval_batch_size=eval_bs, recv_bs=recv_bs,
+    )
 
     def _load_ckpt(stem: str):
         cp = ckpt_dir / f"{stem}.pt"
@@ -4353,6 +4522,25 @@ def verify_colab_summary(
     m_bonf = meta.get("m_bonferroni")
     if type(num_adopted) is not int or num_adopted < 1 or m_bonf != 3 * num_adopted:
         raise ValueError(f"Invalid Bonferroni accounting: num_adopted_pairs={num_adopted!r}, m_bonferroni={m_bonf!r}")
+    declared_pairs = {int(x) for x in re.findall(r"\bnum_adopted_pairs\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_m = {int(x) for x in re.findall(r"\b(?:bonferroni_m|m_bonferroni)\s*[=:]\s*(\d+)\b", prereg_text)}
+    if declared_pairs != {num_adopted}:
+        raise ValueError(f"num_adopted_pairs ({num_adopted}) does not match preregistration markdown declarations: {sorted(declared_pairs)!r}")
+    if declared_m != {m_bonf}:
+        raise ValueError(f"m_bonferroni ({m_bonf}) does not match preregistration markdown declarations: {sorted(declared_m)!r}")
+
+    # Strict message_stats.json verification (LF, gate_verdict_allowed=false, SHA-256)
+    msg_name = meta.get("message_stats_file")
+    if not isinstance(msg_name, str) or not msg_name or Path(msg_name).name != msg_name:
+        raise ValueError(f"Invalid or missing message_stats_file reference: {msg_name!r}")
+    msg_path = summary_path.parent / msg_name
+    if not msg_path.is_file():
+        raise ValueError(f"Missing message_stats_file alongside summary: {msg_path}")
+    msg_doc, msg_sha = _read_json_no_cr(msg_path, label=str(msg_path))
+    if msg_doc.get("gate_verdict_allowed") is not False:
+        raise ValueError(f"message_stats.json must have gate_verdict_allowed=false, got {msg_doc.get('gate_verdict_allowed')!r}")
+    if meta.get("message_stats_sha256") != msg_sha:
+        raise ValueError(f"message_stats_sha256 mismatch: saved={meta.get('message_stats_sha256')!r} vs disk={msg_sha!r}")
 
     strata = [r["stratum"] for r in rows]
     pids = [r["parent_id"] for r in rows]
@@ -4385,6 +4573,10 @@ def verify_colab_summary(
         s_acc = float(ainfo["strict_valid_accuracy"])
         p_acc = float(ainfo["parent_mean_accuracy"])
         sp_acc = float(ainfo["strict_valid_parent_mean_accuracy"])
+        if not math.isclose(acc, p_acc, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError(f"accuracy ({acc}) != parent_mean_accuracy ({p_acc}) for {aname!r}")
+        if not math.isclose(s_acc, sp_acc, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError(f"strict_valid_accuracy ({s_acc}) != strict_valid_parent_mean_accuracy ({sp_acc}) for {aname!r}")
         if not (0.0 <= s_acc <= acc + 1e-12) or not (0.0 <= sp_acc <= p_acc + 1e-12):
             raise ValueError(f"Invalid strict_valid bounds for {aname!r}")
         if math.isclose(float(ainfo["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0):
@@ -4401,6 +4593,18 @@ def verify_colab_summary(
             raise ValueError(f"strict_valid_bootstrap {field} mismatch")
     if set(svb.get("differences", {})) != set(saved_boot.get("differences", {})):
         raise ValueError("strict_valid_bootstrap difference keys mismatch")
+    diff_pairs = _diff_arm_pairs(best_dec=best_dec, best_swap=best_swap, best_ja=best_ja, best_ja_emb=best_ja_emb)
+    for dk, (arm_a, arm_b) in diff_pairs.items():
+        if arm_a in arms_meta and arm_b in arms_meta and dk in svb["differences"]:
+            exp_sv_mean = (
+                float(arms_meta[arm_a]["strict_valid_parent_mean_accuracy"])
+                - float(arms_meta[arm_b]["strict_valid_parent_mean_accuracy"])
+            )
+            got_sv_mean = float(svb["differences"][dk]["mean"])
+            if not math.isclose(got_sv_mean, exp_sv_mean, rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(
+                    f"strict_valid_bootstrap mean mismatch for {dk!r}: got {got_sv_mean}, expected {exp_sv_mean}"
+                )
     if all(
         a in arms_meta and math.isclose(float(arms_meta[a]["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0)
         for a in (best_dec, "none_text", best_swap, best_ja)
@@ -4408,6 +4612,33 @@ def verify_colab_summary(
         for pk in PRIMARY_DIFF_KEYS:
             if svb["differences"][pk] != saved_boot["differences"][pk]:
                 raise ValueError(f"strict_valid_bootstrap primary contrast mismatch for {pk!r}")
+
+    ceil_path = summary_path.parent / "eval_reference_ceilings.json"
+    if ceil_path.is_file():
+        ceil_doc, _ = _read_json_no_cr(ceil_path, label=str(ceil_path))
+        if ceil_doc.get("gate_verdict_allowed") is not False:
+            raise ValueError("eval_reference_ceilings.json must have gate_verdict_allowed=false")
+        if ceil_doc.get("manifest_sha256") != meta.get("manifest_sha256"):
+            raise ValueError("eval_reference_ceilings.json manifest_sha256 mismatch")
+        if "prereg_sha256" in ceil_doc and ceil_doc.get("prereg_sha256") != meta.get("prereg_sha256"):
+            raise ValueError("eval_reference_ceilings.json prereg_sha256 mismatch")
+        for ck in ("direct_image", "numeric_table", "none_text"):
+            ci = ceil_doc.get(ck)
+            if not isinstance(ci, dict):
+                continue
+            c_acc = float(ci["accuracy"])
+            c_pacc = float(ci["parent_mean_accuracy"])
+            c_sacc = float(ci["strict_valid_accuracy"])
+            c_spacc = float(ci["strict_valid_parent_mean_accuracy"])
+            if not math.isclose(c_acc, c_pacc, rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(f"eval_reference_ceilings.json {ck} accuracy != parent_mean_accuracy")
+            if not (0.0 <= c_sacc <= c_acc + 1e-12) or not (0.0 <= c_spacc <= c_pacc + 1e-12):
+                raise ValueError(f"eval_reference_ceilings.json {ck} invalid strict_valid bounds")
+            if math.isclose(float(ci["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0):
+                if not math.isclose(c_sacc, c_acc, rel_tol=0.0, abs_tol=1e-12):
+                    raise ValueError(f"eval_reference_ceilings.json {ck} strict_valid_accuracy != accuracy")
+                if not math.isclose(c_spacc, c_pacc, rel_tol=0.0, abs_tol=1e-12):
+                    raise ValueError(f"eval_reference_ceilings.json {ck} strict_valid_parent_mean_accuracy != parent_mean_accuracy")
 
     recomp_v6 = compute_v6_eligibility(saved_boot, start_conditions_met=bool(meta.get("start_conditions_met")))
     if meta.get("v6_eligibility") != recomp_v6:

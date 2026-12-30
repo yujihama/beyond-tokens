@@ -750,24 +750,33 @@ class VisionV5Tests(unittest.TestCase):
             token_limit=32,
         )
         self.assertFalse(eos_at_lim["receiver_truncated"])
+        self.assertFalse(eos_at_lim["hit_generation_limit"])
+        self.assertFalse(eos_at_lim["sender_body_stripped"])
+        self.assertFalse(eos_at_lim["wire_bytes_truncated"])
         self.assertTrue(eos_at_lim["reached_limit"])
         self.assertEqual(eos_at_lim["stop_reason"], "eos")
 
-        # Exact token limit + non-EOS -> truncated.
+        # Exact token limit + non-EOS -> hit generation limit, NOT stripped on delivery.
         hit_at_lim = v5._message_variant(
             tok, {"token_ids": [1] * 32, "text": "x" * 32, "generated_tokens": 32, "stop_reason": "max_new_tokens", "sender_forward_calls": 2},
             token_limit=32,
         )
         self.assertTrue(hit_at_lim["receiver_truncated"])
+        self.assertTrue(hit_at_lim["hit_generation_limit"])
+        self.assertFalse(hit_at_lim["sender_body_stripped"])
+        self.assertFalse(hit_at_lim["wire_bytes_truncated"])
         self.assertTrue(hit_at_lim["reached_limit"])
         self.assertEqual(hit_at_lim["stop_reason"], "max_new_tokens")
 
-        # Longer than token limit -> truncated even if source hit EOS later.
+        # Longer than token limit -> stripped on delivery even if source hit EOS later.
         over_lim = v5._message_variant(
             tok, {"token_ids": [1] * 40, "text": "x" * 40, "generated_tokens": 40, "stop_reason": "eos", "sender_forward_calls": 1},
             token_limit=32,
         )
         self.assertTrue(over_lim["receiver_truncated"])
+        self.assertFalse(over_lim["hit_generation_limit"])
+        self.assertTrue(over_lim["sender_body_stripped"])
+        self.assertFalse(over_lim["wire_bytes_truncated"])
         self.assertTrue(over_lim["reached_limit"])
         self.assertEqual(over_lim["stop_reason"], "max_new_tokens")
 
@@ -777,6 +786,8 @@ class VisionV5Tests(unittest.TestCase):
             byte_limit=10,
         )
         self.assertFalse(exact_b["receiver_truncated"])
+        self.assertFalse(exact_b["sender_body_stripped"])
+        self.assertFalse(exact_b["wire_bytes_truncated"])
         self.assertTrue(exact_b["reached_limit"])
         self.assertEqual(exact_b["stop_reason"], "eos")
 
@@ -785,6 +796,9 @@ class VisionV5Tests(unittest.TestCase):
             byte_limit=10,
         )
         self.assertTrue(over_b["receiver_truncated"])
+        self.assertFalse(over_b["hit_generation_limit"])
+        self.assertTrue(over_b["sender_body_stripped"])
+        self.assertTrue(over_b["wire_bytes_truncated"])
         self.assertTrue(over_b["reached_limit"])
         self.assertEqual(over_b["stop_reason"], "byte_limit")
 
@@ -955,6 +969,29 @@ class VisionV5Tests(unittest.TestCase):
         self.assertEqual(paired["n_winner_correct"], 1)
         self.assertEqual(paired["receiver_accuracy_when_winner_not_correct"], 0.25)
         self.assertEqual(paired["n_winner_not_correct"], 3)
+
+        # Multi-feature clauses must not cross-bleed values, and integer boundaries (-1, 0, 1) must parse.
+        multi = (
+            "左上の赤み0.9、明るさ0.1。"
+            "右上の赤み0.1、明るさ0.9。"
+            "左下の赤み0、明るさ0。"
+            "右下の赤み-1、明るさ0。"
+        )
+        parsed_m = v5._extract_japanese_feature_claims(multi)["numeric_values"]
+        self.assertEqual(parsed_m["redness"], {"top_left": [0.9], "top_right": [0.1], "bottom_left": [0.0], "bottom_right": [-1.0]})
+        self.assertEqual(parsed_m["brightness"], {"top_left": [0.1], "top_right": [0.9], "bottom_left": [0.0], "bottom_right": [0.0]})
+        wr_m = v5.audit_japanese_text_winner_recovery(multi, pos_o)
+        self.assertEqual(wr_m["per_feature"]["redness"]["status"], "unique_winner")
+        self.assertEqual(wr_m["per_feature"]["redness"]["pred_winner"], "top_left")
+        self.assertEqual(wr_m["per_feature"]["brightness"]["status"], "unique_winner")
+        self.assertEqual(wr_m["per_feature"]["brightness"]["pred_winner"], "top_right")
+        for minus in ("-", "−", "－"):
+            parsed_b = v5._extract_japanese_feature_claims(
+                f"### 左上\n- 赤み（{minus}1〜1）: {minus}1\n- 明るさ（0〜1）: 1\n- 明暗差: 0"
+            )["numeric_values"]
+            self.assertEqual(parsed_b["redness"]["top_left"], [-1.0], repr(minus))
+            self.assertEqual(parsed_b["brightness"]["top_left"], [1.0], repr(minus))
+            self.assertEqual(parsed_b["contrast"]["top_left"], [0.0], repr(minus))
 
     def test_sender_vs_receiver_body_token_lengths(self):
         model_dir = v5.DEFAULT_MODEL_DIRS["4b"]

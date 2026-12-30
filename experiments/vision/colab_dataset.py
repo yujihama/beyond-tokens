@@ -22,6 +22,7 @@ import urllib.request
 from experiments.vision import dataset as v5_dataset
 from experiments.vision import preflight
 
+REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INITIAL_MANIFEST = Path(__file__).with_name("v5_manifest.json")
 DEFAULT_INITIAL_PROCESSED_DIR = Path.home() / ".cache" / "beyond-tokens-vision-data" / "processed_448"
 DEFAULT_CACHE_ROOT = Path.home() / ".cache" / "beyond-tokens-vision-data" / "colab_v5"
@@ -1313,6 +1314,15 @@ def _evaluate_question_prior_self(oracles: list[dict[str, Any]]) -> dict[str, An
     return {"chosen_quadrant_by_feature": chosen, "accuracy": hits / n_q, "correct": hits, "total": n_q}
 
 
+def _repo_relative_posix(path: Path) -> str:
+    """Serialize repo-local paths as repo-relative POSIX strings; keep external paths POSIX."""
+    resolved = path.resolve()
+    try:
+        return resolved.relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
 def _build_tarballs(cache_root: Path, entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     tar_specs = {
         "colab_v5_images_train_dev.tar": {"smoke", "train", "dev"},
@@ -2027,7 +2037,7 @@ def build_dataset(
     audit = {
         "dataset_id": DATASET_ID,
         "seed": seed,
-        "manifest_path": str(manifest_out),
+        "manifest_path": _repo_relative_posix(manifest_out),
         "manifest_sha256": manifest_sha,
         "total_candidates_downloaded": len(candidates),
         "total_parents": len(parent_nat768),
@@ -2626,10 +2636,10 @@ def build_v2_from_source_manifest(
     audit = {
         "dataset_id": DATASET_ID_V2,
         "stimulus_version": "v2",
-        "source_v1_manifest_path": str(source_manifest),
+        "source_v1_manifest_path": _repo_relative_posix(source_manifest),
         "source_v1_manifest_sha256": src_manifest_sha,
         "seed": seed,
-        "manifest_path": str(manifest_out),
+        "manifest_path": _repo_relative_posix(manifest_out),
         "manifest_sha256": manifest_sha,
         "tuning_basis": (
             "Section 16.4 stimulus revision motivated strictly by v5c_r1 dev failures "

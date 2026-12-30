@@ -107,11 +107,15 @@ _FEATURE_PATTERNS = {
     "detail": r"(?:細かい濃淡|濃淡|質感|ディテール|テクスチャ|細かさ|精細)",
 }
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
-_SIGNED_NUM_CORE = r"[-－−﹣+＋]?(?:0\.\d+|1\.0+)"
+_SIGNED_NUM_CORE = r"[-－−﹣‐–+＋]?(?:0\.\d+|1\.0+|[01])"
+_NUM_PREFIX_GUARD = r"(?<![0-9A-Za-z._])"
+_NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
 _MINUS_TRANS = str.maketrans({
     "\uff0d": "-",
     "\u2212": "-",
     "\ufe63": "-",
+    "\u2010": "-",
+    "\u2013": "-",
     "\uff0b": "+",
 })
 
@@ -580,13 +584,41 @@ def apply_pca_quant_codec(vecs, codec: Mapping[str, Any]):
     return q_latents, recon, packets, {"recon_mse": mse, "mean_cosine": mean_cos}
 
 
+def _is_range_endpoint(text: str, start: int, end: int) -> bool:
+    """Ignore literal prompt scale bounds ('-1〜1', '0〜1') and truncated interval tails ('0.4〜0'), keeping intervals like '0.8〜0.9'."""
+    tok = text[start:end].translate(_MINUS_TRANS)
+    before = text[:start].translate(_MINUS_TRANS)
+    after = text[end:].translate(_MINUS_TRANS)
+    if tok in ("-1", "-1.0", "0", "0.0") and re.match(r"^\s*[〜~～]\s*\+?1(?:\.0+)?(?![0-9A-Za-z]|[.,][0-9])", after):
+        return True
+    if tok in ("1", "1.0", "+1", "+1.0") and re.search(r"(?<![0-9A-Za-z._])(?:-1(?:\.0+)?|0(?:\.0+)?)\s*[〜~～]\s*$", before):
+        return True
+    if tok == "0" and re.search(r"\d\.\d+\s*[〜~～]\s*$", before):
+        return True
+    return False
+
+
+def _find_feature_spans(clause: str) -> list[tuple[int, int, str]]:
+    hits: list[tuple[int, int, str]] = []
+    for feat, feat_re in _FEATURE_PATTERNS.items():
+        for m in re.finditer(feat_re, clause):
+            hits.append((m.start(), m.end(), feat))
+    hits.sort(key=lambda x: (-(x[1] - x[0]), x[0]))
+    kept: list[tuple[int, int, str]] = []
+    for st, en, feat in hits:
+        if any(not (en <= ks or st >= ke) for ks, ke, _ in kept):
+            continue
+        kept.append((st, en, feat))
+    kept.sort(key=lambda x: x[0])
+    return kept
+
+
 def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
     """Parse comparative superlative mentions and signed numeric estimates per (feature, quadrant)."""
     comp_by_feat: dict[str, list[str]] = {f: [] for f in FEATURES}
     num_by_feat_quad: dict[str, dict[str, list[float]]] = {f: defaultdict(list) for f in FEATURES}
     superlative = r"(?:最も|一番|もっとも|最大)"
-    p_inline_num = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}?({_SIGNED_NUM_CORE})(?![0-9])")
-    p_fallback_num = re.compile(rf"(?<![0-9.])({_SIGNED_NUM_CORE})(?![0-9])")
+    p_fallback_num = re.compile(rf"{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
     active_quad: str | None = None
 
     for raw_ln in text.splitlines():
@@ -607,34 +639,59 @@ def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
 
         clauses = [c.strip() for c in re.split(r"[。；;]+", ln) if c.strip()]
         for clause in clauses:
-            clause_quads = {JA_TO_QUADRANT[q] for q in re.findall(_JA_QUAD_PATTERN, clause)}
+            quad_spans = [(m.start(), m.end(), JA_TO_QUADRANT[m.group(0)]) for m in re.finditer(_JA_QUAD_PATTERN, clause)]
+            clause_quads = {q for _, _, q in quad_spans}
             no_conflict = (active_quad is not None) and not (clause_quads - {active_quad})
             clause_matched_num = False
+
             for feat, feat_re in _FEATURE_PATTERNS.items():
                 p1 = re.compile(rf"{superlative}.{{0,8}}{feat_re}.{{0,18}}({_JA_QUAD_PATTERN})")
                 p2 = re.compile(rf"({_JA_QUAD_PATTERN}).{{0,18}}{superlative}.{{0,8}}{feat_re}")
                 matched_quads = [m.group(1) for m in p1.finditer(clause)] + [m.group(1) for m in p2.finditer(clause)]
                 if matched_quads:
                     comp_by_feat[feat].append(JA_TO_QUADRANT[matched_quads[0]])
-                if re.search(feat_re, clause):
-                    matched_inline = False
-                    for m in p_inline_num.finditer(clause):
-                        val = _parse_signed_unit_float(m.group(2))
+
+            feat_spans = _find_feature_spans(clause)
+            for idx, (f_start, f_end, feat) in enumerate(feat_spans):
+                scope_end = feat_spans[idx + 1][0] if (idx + 1) < len(feat_spans) else len(clause)
+                scope_quads = [(qs, qe, qk) for qs, qe, qk in quad_spans if f_end <= qs < scope_end]
+                matched_inline = False
+                for q_idx, (qs, qe, qk) in enumerate(scope_quads):
+                    seg_end = scope_quads[q_idx + 1][0] if (q_idx + 1) < len(scope_quads) else scope_end
+                    seg = clause[qe:seg_end]
+                    for m in p_fallback_num.finditer(seg):
+                        if m.start() > 16:
+                            break
+                        if _is_range_endpoint(seg, m.start(), m.end()):
+                            continue
+                        val = _parse_signed_unit_float(m.group(1))
                         if _is_valid_feature_value(feat, val):
-                            q_key = JA_TO_QUADRANT[m.group(1)]
-                            num_by_feat_quad[feat][q_key].append(val)
+                            num_by_feat_quad[feat][qk].append(val)
                             matched_inline = True
                             clause_matched_num = True
-                    if not matched_inline and no_conflict:
-                        p_ctx = re.compile(rf"{feat_re}[^0-9]{{0,48}}?(?<![0-9.])({_SIGNED_NUM_CORE})(?![0-9])")
-                        for m in p_ctx.finditer(clause):
-                            val = _parse_signed_unit_float(m.group(1))
-                            if _is_valid_feature_value(feat, val):
-                                num_by_feat_quad[feat][active_quad].append(val)
-                                clause_matched_num = True
+                            break
+                if matched_inline:
+                    continue
+
+                prev_quads = [qk for _, qe, qk in quad_spans if qe <= f_start]
+                target_quad = prev_quads[-1] if prev_quads else (active_quad if no_conflict else None)
+                if target_quad is None:
+                    continue
+                val_end = scope_quads[0][0] if scope_quads else scope_end
+                seg = clause[f_end:val_end]
+                for m in p_fallback_num.finditer(seg):
+                    if _is_range_endpoint(seg, m.start(), m.end()):
+                        continue
+                    val = _parse_signed_unit_float(m.group(1))
+                    if _is_valid_feature_value(feat, val):
+                        num_by_feat_quad[feat][target_quad].append(val)
+                        clause_matched_num = True
+
             if not clause_matched_num and len(line_feats) == 1 and no_conflict:
                 feat = line_feats[0]
                 for m in p_fallback_num.finditer(clause):
+                    if _is_range_endpoint(clause, m.start(), m.end()):
+                        continue
                     val = _parse_signed_unit_float(m.group(1))
                     if _is_valid_feature_value(feat, val):
                         num_by_feat_quad[feat][active_quad].append(val)
@@ -3014,11 +3071,14 @@ def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int
     sender_gen_len = len(raw_ids)
     sender_stop = str(gen_rec["stop_reason"])
     sender_ended_with_eos = (sender_stop == "eos")
+    hit_generation_limit = (sender_stop == "max_new_tokens")
     if token_limit is not None:
         ids = raw_ids[:token_limit]
         text = tok.decode(ids, skip_special_tokens=True)
         body_ids = tok.encode(text, add_special_tokens=False)
-        truncated = (len(raw_ids) > token_limit) or (len(raw_ids) == token_limit and sender_stop != "eos")
+        sender_body_stripped = len(raw_ids) > token_limit
+        wire_bytes_truncated = False
+        truncated = sender_body_stripped or (len(raw_ids) == token_limit and sender_stop != "eos")
         reached = len(raw_ids) >= token_limit
         stop = "max_new_tokens" if truncated else sender_stop
     elif byte_limit is not None:
@@ -3026,14 +3086,18 @@ def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int
         body_ids = tok.encode(text, add_special_tokens=False)
         ids = body_ids
         raw_b = len(gen_rec["text"].encode("utf-8"))
-        truncated = raw_b > byte_limit
+        sender_body_stripped = raw_b > byte_limit
+        wire_bytes_truncated = sender_body_stripped
+        truncated = sender_body_stripped
         reached = raw_b >= byte_limit
         stop = "byte_limit" if truncated else sender_stop
     else:
         ids = raw_ids
         text = gen_rec["text"]
         body_ids = tok.encode(text, add_special_tokens=False)
-        truncated = sender_stop == "max_new_tokens"
+        sender_body_stripped = False
+        wire_bytes_truncated = False
+        truncated = hit_generation_limit
         reached = truncated
         stop = sender_stop
     utf8_b = len(text.encode("utf-8"))
@@ -3049,6 +3113,10 @@ def _message_variant(tok, gen_rec: Mapping[str, Any] | None, *, token_limit: int
         "sent_tokens": len(ids),
         "receiver_read_tokens": len(ids),
         "receiver_body_tokens": len(body_ids),
+        "hit_generation_limit": bool(hit_generation_limit),
+        "sender_body_stripped": bool(sender_body_stripped),
+        "wire_bytes_truncated": bool(wire_bytes_truncated),
+        "receiver_clipped": bool(sender_body_stripped),
         "receiver_truncated": bool(truncated),
         "body_truncated_for_delivery": bool(truncated),
         "reached_limit": bool(reached),
@@ -3460,6 +3528,9 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                         "mean_sent_utf8_bytes": sum(v["sent_utf8_bytes"] for v in m_map.values()) / len(m_map),
                         "mean_wire_bits": sum(v["wire_bits"] for v in m_map.values()) / len(m_map),
                         "max_utf8_bytes": max(v["utf8_bytes"] for v in m_map.values()),
+                        "hit_generation_limit_rate": sum(bool(v.get("hit_generation_limit", v.get("sender_stop_reason") == "max_new_tokens")) for v in m_map.values()) / len(m_map),
+                        "sender_body_stripped_rate": sum(bool(v.get("sender_body_stripped", False)) for v in m_map.values()) / len(m_map),
+                        "wire_bytes_truncated_rate": sum(bool(v.get("wire_bytes_truncated", False)) for v in m_map.values()) / len(m_map),
                         "truncated_rate": sum(v["receiver_truncated"] for v in m_map.values()) / len(m_map),
                         "body_truncated_for_delivery_rate": sum(v["body_truncated_for_delivery"] for v in m_map.values()) / len(m_map),
                         "mean_receiver_body_tokens": sum(v["receiver_body_tokens"] for v in m_map.values()) / len(m_map),
@@ -4106,6 +4177,9 @@ def recompute_cached_eval_summaries(
             "mean_sent_utf8_bytes": sum(v["sent_utf8_bytes"] for v in m_map.values()) / len(m_map),
             "mean_wire_bits": sum(v["wire_bits"] for v in m_map.values()) / len(m_map),
             "max_utf8_bytes": max(v["utf8_bytes"] for v in m_map.values()),
+            "hit_generation_limit_rate": sum(bool(v.get("hit_generation_limit", v.get("sender_stop_reason") == "max_new_tokens")) for v in m_map.values()) / len(m_map),
+            "sender_body_stripped_rate": sum(bool(v.get("sender_body_stripped", False)) for v in m_map.values()) / len(m_map),
+            "wire_bytes_truncated_rate": sum(bool(v.get("wire_bytes_truncated", False)) for v in m_map.values()) / len(m_map),
             "truncated_rate": sum(v["receiver_truncated"] for v in m_map.values()) / len(m_map),
             "body_truncated_for_delivery_rate": sum(v["body_truncated_for_delivery"] for v in m_map.values()) / len(m_map),
             "mean_receiver_body_tokens": sum(v["receiver_body_tokens"] for v in m_map.values()) / len(m_map),

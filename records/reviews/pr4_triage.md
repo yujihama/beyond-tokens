@@ -113,3 +113,23 @@
 | Fable `[P3]-2` | `recompute_cached_eval_summaries` の検証前上書き防止 | 採択・実装済み | 一時ディレクトリへ CSV と仮 `v5_summary.json` を書き出して `verify_v5_summary` を先に通し、成功時のみ `out_dir` の2 JSON を更新する順序へ変更。失敗時未上書きテストを追加。 |
 | Fable `[P3]-3` | `strict_valid_*` に対する `--verify` と `--stage recompute-eval-summary` の検証範囲明記 | 採択・完了 | [visual_v5_pr4.md](../visual_v5_pr4.md) の `strict_valid_*` 節に、強制選択 CSV に基づく `--verify` の検証範囲と全再計算経路を明記。 |
 | Fable `[P3]-4` | 本ファイルの Round 1 コミット確定および Round 2 完了記録 | 採択・完了 | 上記 Round 1 記述を `5ed8075` 反映済みに更新し、本節を追記。 |
+
+## Round 1 外部レビュー（`a462571`、Colab V5 再検証）への対応記録
+
+2026-12-31 に受領した Round 1 外部レビュー2件（差分: `e30e898..a462571aa40b156b8db6f5ff170a26baa47ad78d`）の全10件の統合指摘への対応を記録します。凍結ファイル（初回 V5 の11ファイル、`records/preregistration_V5_colab.md`［SHA-256 `756060b920659010b9989f53572f9f2a3d2757fabf20a5e41fab6e8125181a38`］、`experiments/vision/v5_colab_manifest.json`、`results/vision/v5_colab/dataset_audit.json`、`experiments/vision/v5_colab_v2_manifest.json`、`results/vision/v5_colab/dataset_audit_v2.json`、`results/vision/v5_colab/v5c_r1/**`、`results/vision/v5_colab/v5c_r2/**` の既存結果、PR #1〜#3 のファイル）および `eligible_for_v6=false` は変更されていません。
+
+- [PR #4 Review R1 (GPT-6.3-Astra)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:1af83dce77e7f8d3b4044320c2fad407916125944e7788e290b4c9fdd0ae34da)
+- [PR #4 Review R1 (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:3ac32bec9e5590e305647570ad6f0c55387269ac8b0a7cd5488db374b513f723)
+
+| ID | 対象・概要 | 判定 | 対象ファイル・対応内容 |
+|---|---|---|---|
+| `Astra #1`・`Fable #1` | キャッシュキーへの `eval_batch_size` / `recv_bs` / `gen_batch_size` 追加と `dev`/`v5_eval` バッチ差開示 | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`、`records/visual_v5_colab_pr4.md`（バッチ変更時のキャッシュ無効化テストおよび `eval_batch_size=16` 対 `4` 履歴の明記） |
+| `Astra #2`・`Fable #7` | `_check_v5_eval_prereqs` 統合と `adapters_sha256` 厳密照合 | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（抽出・評価双方で `dev_start_check.json`・`adopted==True`・LF事前登録票・`dev_selection["adapters_sha256"]` 完全一致を必須化） |
+| `Astra #3`・`Astra #4` | `verify_colab_summary` の多重比較数・`message_stats.json`・`accuracy`/`strict_valid_bootstrap` 検査強化 | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（`fe101599` `summary.json` 通過維持、改ざん4経路の拒否テスト追加） |
+| `Fable #3` | 監査JSON相対POSIXパス化、補助スクリプト生成物の由来明記、`eval_reference_ceilings.json` 照合 | 採用 | `experiments/vision/colab_dataset.py`、`experiments/vision/colab_v5.py`、`experiments/vision/README.md`、`records/visual_v5_colab_pr4.md`（凍結済み監査JSON2件は不変） |
+| `Astra #5`・`Fable #5` | 場面3層と `場面×難易度帯` 9層感度分析の比較および `docs/plan.md` 16節との差異明記 | 採用 | `records/visual_v5_colab_pr4.md`（`eval_parents.csv` から再計算した9層非事前登録行を追記、`eligible_for_v6=false` 不変） |
+| `Astra #6` | 生成上限停止率と本文切詰／送信剥離率の分離および既存 `body_truncated_rate` 定義明記 | 採用 | `experiments/vision/colab_v5.py`、`experiments/vision/v5_study.py`、`tests/test_vision_colab.py`、`tests/test_vision_v5.py`、`records/visual_v5_colab_pr4.md`、`records/visual_v5_pr4.md` |
+| `Astra #7` | 日本語複数特徴一意勝者パーサーの属性局所化と整数境界（`-1`/`0`/`1`）受理 | 採用 | `experiments/vision/colab_v5.py`、`experiments/vision/v5_study.py`、`tests/test_vision_colab.py`、`tests/test_vision_v5.py`、`records/visual_v5_colab_pr4.md`、`records/visual_v5_pr4.md` |
+| `Astra #8`・`Fable #2` | `README.md`・`experiments/vision/README.md` の古い未実施表記修正、`v5_eval` コマンド追記、関連文書リンク追加 | 採用 | [README.md](../../README.md)、[experiments/vision/README.md](../../experiments/vision/README.md)（`qwen38_27b` `v5c_r2` のみ `unassessed_gpu_unavailable` と明記） |
+| `Fable #4` | `train_metas`（12変換器）の追記と線形注入不整合対学習不足の分離不能性明記 | 採用 | `records/visual_v5_colab_pr4.md`（`ln 4 = 1.386294` との対比を追記） |
+| `Fable #6`・`Fable #8` | `strict_valid` 注記・`const_slots` 対照追記、見出し述語統一・数値重複削減 | 採用 | `records/visual_v5_colab_pr4.md`（V6 資格判定は強制選択のみである旨を明記） |
