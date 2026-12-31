@@ -428,6 +428,46 @@ class TestCommonsMetadataCacheAndMerkle(unittest.TestCase):
             saved3 = json.loads(cache3.read_text(encoding="utf-8"))
             self.assertIn("http 503", saved3["pages"]["1004"]["fetch_error"])
 
+            def empty_rev_content_api(params: dict[str, str]) -> dict[str, object]:
+                return {
+                    "query": {
+                        "pages": [
+                            {
+                                "pageid": 1005,
+                                "title": "File:EmptyRev.jpg",
+                                "revisions": [{}],
+                                "imageinfo": [{"extmetadata": {"Artist": {"value": "Eve"}}}],
+                            }
+                        ]
+                    }
+                }
+
+            def empty_imageinfo_em_api(params: dict[str, str]) -> dict[str, object]:
+                return {
+                    "query": {
+                        "pages": [
+                            {
+                                "pageid": 1006,
+                                "title": "File:EmptyII.jpg",
+                                "revisions": [{"slots": {"main": {"content": "{{Information}}"}}}],
+                                "imageinfo": [{}],
+                            }
+                        ]
+                    }
+                }
+
+            cache4 = Path(tmp) / "c4.json"
+            with self.assertRaisesRegex(RuntimeError, "1005"):
+                cd.fetch_commons_metadata([1005], cache4, sleep_sec=0.0, api_query_fn=empty_rev_content_api, strict=True)
+            saved4 = json.loads(cache4.read_text(encoding="utf-8"))
+            self.assertEqual(saved4["pages"]["1005"]["fetch_error"], "missing_revisions_content")
+
+            cache5 = Path(tmp) / "c5.json"
+            with self.assertRaisesRegex(RuntimeError, "1006"):
+                cd.fetch_commons_metadata([1006], cache5, sleep_sec=0.0, api_query_fn=empty_imageinfo_em_api, strict=True)
+            saved5 = json.loads(cache5.read_text(encoding="utf-8"))
+            self.assertEqual(saved5["pages"]["1006"]["fetch_error"], "missing_imageinfo_extmetadata")
+
     def test_build_v3_dataset_fails_closed_on_incomplete_commons_meta(self) -> None:
         from unittest import mock
 

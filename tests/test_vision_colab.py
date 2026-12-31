@@ -505,6 +505,16 @@ class TestSignedRednessWinnerQuantProbeAndV6(unittest.TestCase):
             ("左上が最も明るいことは間違いありません。", "unique_winner", "top_left"),
             ("左上が最も明るいのではないでしょうか。", "unique_winner", "top_left"),
             ("左上が最も明るいものの影も少ない。", "unique_winner", "top_left"),
+            # Round 2 Delta closing sentences (Fable B1 + Astra #3; ja_winner_recovery_v6 retained with 0/384 frozen diffs):
+            ("左上が最も明るいとは思えない。", "missing_winner", None),
+            ("左上が最も明るいとは断言できない。", "missing_winner", None),
+            ("左上が最も明るいとは考えられない。", "missing_winner", None),
+            ("左上が最も明るいようには見えない。", "missing_winner", None),
+            ("左上が最も明るいわけがない。", "missing_winner", None),
+            ("左上が最も明るいはずがない。", "missing_winner", None),
+            ("左上が最も明るいとは必ずしも言えない。", "missing_winner", None),
+            ("最も明るいのは左上とは思えない。", "missing_winner", None),
+            ("左上が最も明るいことは間違いない。", "unique_winner", "top_left"),
         ):
             wr_r1 = cv5.audit_japanese_text_winner_recovery(sent, oracle)
             self.assertEqual(wr_r1["per_feature"]["brightness"]["status"], exp_status, sent)
@@ -2421,6 +2431,43 @@ class TestBottleneckCompareHarness(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "message_stats.structured_ja_2048"):
                 cv5.verify_colab_summary(sum_p, manifest_path=man_p)
             msg_p.write_bytes(orig_ms_bytes)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            # 7c) Round 2 Delta closing tamper tests (Fable B2 + Astra #1 + ridge_alpha trailing boundary):
+            ex_p = out_task / "extract_summary_v5_eval.json"
+            orig_ex_bytes = ex_p.read_bytes()
+            ex_p.unlink()
+            bad_s_ex = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s_ex.pop("gen_batch_size", None)
+            cv5._write_json_lf(sum_p, bad_s_ex)
+            with self.assertRaisesRegex(ValueError, "extract_summary_v5_eval.json is missing"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            ex_p.write_bytes(orig_ex_bytes)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            bad_s_loo = json.loads(orig_sum_bytes.decode("utf-8"))
+            del bad_s_loo["loo_donor_expectation"]
+            cv5._write_json_lf(sum_p, bad_s_loo)
+            with self.assertRaisesRegex(ValueError, "loo_donor_expectation"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            bad_s_aux = json.loads(orig_sum_bytes.decode("utf-8"))
+            del bad_s_aux["arms"]["vision_input_4x4_linear"]
+            cv5._write_json_lf(sum_p, bad_s_aux)
+            with self.assertRaisesRegex(ValueError, "vision_input_4x4_linear"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            orig_pr_bytes = pr_p.read_bytes()
+            pr_bad_alpha = orig_pr_bytes.decode("utf-8").replace("ridge_alpha=1.0", "ridge_alpha=1.5で").encode("utf-8")
+            pr_p.write_bytes(pr_bad_alpha)
+            bad_s_al = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s_al["prereg_sha256"] = cv5._sha256_bytes(pr_bad_alpha)
+            cv5._write_json_lf(sum_p, bad_s_al)
+            with self.assertRaisesRegex(ValueError, "1.5"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            pr_p.write_bytes(orig_pr_bytes)
             sum_p.write_bytes(orig_sum_bytes)
 
             # 8) H2 on bottleneck-compare: missing step_peak_reserved_bytes in signal cache rejected

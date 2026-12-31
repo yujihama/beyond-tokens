@@ -181,7 +181,7 @@ CPU 上の固定プロセッサ照合（`Qwen/Qwen3.8-27B`・`google/gemma-4-12B
 
 ## CPU 検証コマンドと成果物ハッシュを記録する
 
-以下のコマンドで凍結済み `v5c_pr5` を CPU 照合できる。Round 1 修正後の `verify_bottleneck_summary` は、純粋 LF、全 JSON/CSV・事前登録票・マニフェストの SHA-256、git 管理外 `.pt` キャッシュ（`adapters_bottleneck_*`・`ridge_probe_*`）の記録済み SHA-256 結合、`dev_start_check_sha256`、`ridge_alpha`、`eval_batch_size` および `extract_summary_v5_eval.json` 経由の `gen_batch_size` 一致、`raw_predicted_values` からの6桁丸め予測表およびマニフェスト `oracles` からの正解表の再生成、`ja_winner_recovery_v6` と `message_stats.json` の再計算、`per_question` と全11条件の `accuracy`・`parent_mean_accuracy`、`stage_drop_diagnostics`、`loo_donor_expectation`、置換写像の全単射性、ならびに `M=10` ブートストラップ CI を検査する（凍結済み `transmitted_messages_eval.json` に `avg_semantic_logits` が保存されていないため、厳密均衡下の `loo_donor_expectation` は `(32 - s_i) / 127` の恒等式で照合される）。
+以下のコマンドで凍結済み `v5c_pr5` を CPU 照合できる。Round 2 までの修正を経た `verify_bottleneck_summary` は、純粋 LF、全 JSON/CSV・事前登録票・マニフェストの SHA-256、git 管理外 `.pt` キャッシュ（`adapters_bottleneck_*`・`ridge_probe_*`）の記録済み SHA-256 結合、`dev_start_check_sha256`、`ridge_alpha`（`(?![0-9.])` 境界照合）、`eval_batch_size` および `gen_batch_size`（`summary.json` 欠落時は `extract_summary_v5_eval.json` を必須化し `exp_id`・`model_key`・`task`・`manifest_sha256` を照合）、`raw_predicted_values` からの6桁丸め予測表およびマニフェスト `oracles` からの正解表の再生成、`eval_ridge_metrics`・`eval_ridge_metrics_rounded_6dec` の再計算、`ja_winner_recovery_v6` および `message_stats.json` のメタデータ（`exp_id`・`model_key`・`task`・`ja_scorer_version`）・統計値再計算、`BOTTLENECK_ALL_ARMS` 全11条件の `arms`・`eval_parents.csv`・`transmitted_messages_eval.json` 存在検査、`per_question` と全11条件の `accuracy`・`parent_mean_accuracy`、`oracle_table_b_total_shifts` を含む `stage_drop_diagnostics` 集計値、`loo_donor_expectation` 必須2条件（凍結済み `transmitted_messages_eval.json` に `avg_semantic_logits` が保存されていないため厳密均衡下の `(32 - s_i) / 127` 恒等式で照合）、置換写像の全単射性、ならびに `M=10` ブートストラップ CI を検査する。一方、生モデルロジットを要する指標や本検査の対象外集計（`strict_valid_accuracy`、`cross_shift_flip_rate`、`full_vocab_top1_is_valid_rate`、`mean_full_vocab_valid_mass`、`mean_shift_accuracy`、`p0_accuracy`、および `stage_drop_diagnostics.quadrant_and_letter_distributions`）は CPU では再計算されない。
 
 ```sh
 python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr5/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json
@@ -189,9 +189,9 @@ python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr5/g
 
 | ファイル | サイズ（B） | SHA-256 |
 | --- | ---: | --- |
-| [colab_v5.py](../experiments/vision/colab_v5.py) | `351,953` | `6dc11b6aa2a00470980b12dc87e246556c9fc009bf63d9e1fe5667be13462897` |
-| [v5_study.py](../experiments/vision/v5_study.py) | `227,502` | `39aa61e5b4d896fe6c9ca109950e3c52f195682054d478ff8fa2c4b8c16d99ee` |
-| [colab_dataset.py](../experiments/vision/colab_dataset.py) | `246,837` | `28c004951ae19d7ef03062c0899de025a55911a20c70144da20eab57536329d2` |
+| [colab_v5.py](../experiments/vision/colab_v5.py) | `354,657` | `c80d9c1c458e5853dfb84a25050e7c20d8606e5edd4b747788116c6a06992d70` |
+| [v5_study.py](../experiments/vision/v5_study.py) | `227,753` | `28a13826bd8db3abae642c726df5e1747e164c6616ba10f1155f257869c87319` |
+| [colab_dataset.py](../experiments/vision/colab_dataset.py) | `247,881` | `cb99ffb491891d44ba22b062e56ed85b85926abdfe28a2142ebe0ac653a1cb6f` |
 | [v5_colab_v3_manifest.json](../experiments/vision/v5_colab_v3_manifest.json) | `6,766,105` | `2abc5bc25142729623e4f2247abfc969a00eea3af69a05624912e37551caed0e` |
 | [dataset_audit_v3.json](../results/vision/v5_colab/dataset_audit_v3.json) | `51,038` | `2f309735b868c51ee33d2d8dfd90f45a9f02a9fa1e7394ca3c50a6514f10c4d3` |
 | [preregistration_V5_bottleneck_pr5.md](preregistration_V5_bottleneck_pr5.md) | `17,968` | `1aace592cbc5d7a66c33aceb9657d6eddcc3cfb5195f4b9016c2ddfb772d93dc` |

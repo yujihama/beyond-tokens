@@ -1171,6 +1171,16 @@ class VisionV5Tests(unittest.TestCase):
             ("左上が最も明るいことは間違いありません。", "unique_winner", "top_left"),
             ("左上が最も明るいのではないでしょうか。", "unique_winner", "top_left"),
             ("左上が最も明るいものの影も少ない。", "unique_winner", "top_left"),
+            # Round 2 Delta closing sentences (Fable B1 + Astra #3; ja_winner_recovery_v6 retained with 0/384 frozen diffs):
+            ("左上が最も明るいとは思えない。", "missing_winner", None),
+            ("左上が最も明るいとは断言できない。", "missing_winner", None),
+            ("左上が最も明るいとは考えられない。", "missing_winner", None),
+            ("左上が最も明るいようには見えない。", "missing_winner", None),
+            ("左上が最も明るいわけがない。", "missing_winner", None),
+            ("左上が最も明るいはずがない。", "missing_winner", None),
+            ("左上が最も明るいとは必ずしも言えない。", "missing_winner", None),
+            ("最も明るいのは左上とは思えない。", "missing_winner", None),
+            ("左上が最も明るいことは間違いない。", "unique_winner", "top_left"),
         ):
             wr_r1 = v5.audit_japanese_text_winner_recovery(sent, pos_o)
             self.assertEqual(wr_r1["per_feature"]["brightness"]["status"], exp_status, sent)

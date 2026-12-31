@@ -1,6 +1,6 @@
 # PR #5 外部レビュー対応記録
 
-PR #5（`study/v5-bottleneck-pr5`、差分: `54b1682c0684265128318010e37432bb0da7871c..19a968ee41bbcae9bf1030d417ed90388c6584a9`）に対する Round 1 外部レビュー2件の指摘計11件（`GPT-6.3-Astra` 4件、`Claude Fable 5.2` 7件）への対応方針と検証結果を記録します。GPU 再測定、凍結済み PR #5 のデータ・事前登録票・評価結果（`experiments/vision/v5_colab_v3_manifest.json`、`records/preregistration_V5_bottleneck_pr5.md`、`results/vision/v5_colab/dataset_audit_v3.json`、`results/vision/v5_colab/v5c_pr5/**`）、および凍結済み PR #1〜#4 の成果物は変更されていません。修正コミット SHA および Round 2 差分レビューの結果は、再検証とプッシュの完了後に追記します。
+PR #5（`study/v5-bottleneck-pr5`、差分: `54b1682c0684265128318010e37432bb0da7871c..19a968ee41bbcae9bf1030d417ed90388c6584a9`）に対する Round 1 外部レビュー2件の指摘計11件（`GPT-6.3-Astra` 4件、`Claude Fable 5.2` 7件）、およびコミット `2a1d8205b759a6dbca897372c1460bc8f8b28309` に対する Round 2 差分レビュー2件の残指摘への対応方針と検証結果を記録します。GPU 再測定、凍結済み PR #5 のデータ・事前登録票・評価結果（`experiments/vision/v5_colab_v3_manifest.json`、`records/preregistration_V5_bottleneck_pr5.md`、`results/vision/v5_colab/dataset_audit_v3.json`、`results/vision/v5_colab/v5c_pr5/**`）、および凍結済み PR #1〜#4 の成果物は変更されていません。外部レビューは2ラウンドで完了し、Round 3 は実施しません。Round 2 最終修正コミットは `git log` の `2a1d8205b759a6dbca897372c1460bc8f8b28309..HEAD` に記録されます。
 
 ## 対象レビュー（原文リンク）
 
@@ -26,19 +26,28 @@ PR #5（`study/v5-bottleneck-pr5`、差分: `54b1682c0684265128318010e37432bb0da
 | `R1-F6` (`#6`) | Fable | `左上が最も明るく影も少ない。` 等の副次 `も` 節境界による誤取り込み | 採択・作業ツリー修正済み | [colab_v5.py](../../experiments/vision/colab_v5.py) と [v5_study.py](../../experiments/vision/v5_study.py) に `_SECONDARY_TOPIC_MO_RE` を追加し、`pair_end` 後の `win_end` を非否定逆接および副次 `も` 節の手前で区切るよう制限（`_FEATURE_PATTERNS` 非拡張、凍結済み `384` 本文の差分 `0` 件）。 |
 | `R1-F7` (`#7`) | Fable | 双対リッジ回帰における実効正則化係数（`ridge_alpha × D`）の未記載 | 採択・作業ツリー修正済み | [visual_v5_bottleneck_pr5.md](../visual_v5_bottleneck_pr5.md) 4節に、`fit_train_ridge_predictor` が標準化特徴グラム行列へ `ridge_alpha × D = 1.0 × 61,440 = 61,440` の対角正則化を加える仕様を明記。 |
 
-## 検証結果（コミット前作業ツリー）
+## Round 2 差分レビュー（`2a1d820`）への対応記録
+
+- [PR #5 Review R2 Delta (GPT-6.3-Astra)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:ed8ac6a7f12506cd7d9daaa396eca702ab5cd1074f7d67706fa4fa7493a0507f)
+- [PR #5 Review R2 Delta (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:d0753ae023352a87d955428d78b93703691116bf49d85d49ea4e1dcd6078c4b0)
+
+Round 1 修正コミットは `2a1d8205b759a6dbca897372c1460bc8f8b28309` です。Round 2 差分レビューの指摘および非ブロッキング注記への対応は以下のとおりです。
+
+| ID | レビュー元 | 対象・概要 | 判定 | 根拠と修正・検証内容 |
+| --- | --- | --- | --- | --- |
+| `R2-A1`・`R2-FB2` | Astra `#1` / Fable `B2` | `verify_bottleneck_summary` の欠落時バイパス・正規表現境界・補助指標照合不足 | 採択・修正済み | [colab_v5.py](../../experiments/vision/colab_v5.py) で `BOTTLENECK_ALL_ARMS` 全11条件の `arms`・`eval_parents.csv`・`transmitted_messages_eval.json` 必須化、`summary.json` が `gen_batch_size` を欠き事前登録票に宣言がある場合の `extract_summary_v5_eval.json` 必須化とメタデータ照合、`loo_donor_expectation` 必須化、`message_stats.json` トップレベルメタデータ（`exp_id`・`model_key`・`task`・`ja_scorer_version`）照合、`oracle_table_b_total_shifts == 4 * len(ot_tx_recs)`、`eval_ridge_metrics`・`eval_ridge_metrics_rounded_6dec` 再計算、および `ridge_alpha` 正規表現 `(?![0-9.])` を追加。[test_vision_colab.py](../../tests/test_vision_colab.py) に4件の拒否テストを追加し通過。 |
+| `R2-A2` | Astra `#2` | `fetch_commons_metadata` が `revisions=[{}]` や `imageinfo=[{}]` の空辞書を許容する恐れ | 採択・修正済み | [colab_dataset.py](../../experiments/vision/colab_dataset.py) で `revs[0]` の文字列本文フィールド欠落を `missing_revisions_content`、`ii_list[0]` の `extmetadata` 写像欠落を `missing_imageinfo_extmetadata` として `fetch_error` に設定し、`strict=True` および `_validate_complete_commons_metadata` で `RuntimeError` を送出。凍結済み `commons_metadata_cache.json` の全 `1,299` `pageid` は `validate_bad=0`・空 `wikitext=0`・空 `extmetadata=0` を確認。[test_vision_colab_dataset_v3.py](../../tests/test_vision_colab_dataset_v3.py) に両拒否テストを追加し通過。 |
+| `R2-A3`・`R2-FB1` | Astra `#3` / Fable `B1` | 動詞・可能形否定（`とは思えない`・`とは断言できない`・`わけがない` 等）および肯定表現（`間違いない`）の取りこぼし | 採択・修正済み | [colab_v5.py](../../experiments/vision/colab_v5.py) と [v5_study.py](../../experiments/vision/v5_study.py) の `_PREDICATE_NEG_RE` および `_TERMINAL_NEG_QUAD_SUFFIX_RE` を更新し、9件の新規回帰文を両テストファイルで検証（凍結済み `v5c_pr5` 全 `384` 本文の差分は `0` 件、`JA_SCORER_VERSION = "ja_winner_recovery_v6"` 維持）。 |
+| `R2-FN` | Fable 非ブロッキング注記 | `strict_valid_accuracy`・`mean_full_vocab_valid_mass` 等の CPU 非再計算範囲の明示、および隔離ワークツリーの `torch` DLL 制約 | 記録・対応済み | [visual_v5_bottleneck_pr5.md](../visual_v5_bottleneck_pr5.md) 9節に CPU 非再計算指標（`strict_valid_accuracy`、`cross_shift_flip_rate`、`full_vocab_top1_is_valid_rate`、`mean_full_vocab_valid_mass`、`mean_shift_accuracy`、`p0_accuracy`、`quadrant_and_letter_distributions`）を明記。`torch` 依存テスト群はローカル仮想環境 `C:\Users\nyham\.cache\beyond-tokens-vision-venv\Scripts\python.exe` で全件通過を確認。 |
+
+## 検証結果（Round 2 最終修正後）
 
 - `tests/test_vision_colab.py` + `tests/test_vision_v5.py`: `45/45` 通過
 - `tests/test_vision_colab_dataset_v3.py`: `15/15` 通過
 - 凍結済み `v5c_pr5` 全 `384` 本文に対する `ja_winner_recovery_v6` 差分: `colab_v5.py` `0` 件、`v5_study.py` `0` 件
 - `--verify` 照合（全3件 `verified=true`・`has_crlf=false`）: `v5_study`（`parents=96`）、`v5c_r2`（`parents=128`、`m_bonferroni=6`）、`v5c_pr5`（`parents=128`、`m_bonferroni=10`）
-- 凍結済み `colab_v5_v3/commons_metadata_cache.json`: 全 `1,299` `pageid` でエラー `0` 件・欠損 `0` 件
-- 修正対象コードのバイトサイズ・SHA-256（純粋 LF `cr=0`）:
-  - `experiments/vision/colab_v5.py`: `351,953` B、`6dc11b6aa2a00470980b12dc87e246556c9fc009bf63d9e1fe5667be13462897`
-  - `experiments/vision/v5_study.py`: `227,502` B、`39aa61e5b4d896fe6c9ca109950e3c52f195682054d478ff8fa2c4b8c16d99ee`
-  - `experiments/vision/colab_dataset.py`: `246,837` B、`28c004951ae19d7ef03062c0899de025a55911a20c70144da20eab57536329d2`
-
-## 未更新項目
-
-- Round 1 修正コミット SHA の確定（再検証・コミット・プッシュ後に記載）
-- Round 2 差分レビューの原文リンクおよび採否結果（受領・検証後に追記）
+- 凍結済み `colab_v5_v3/commons_metadata_cache.json`: 全 `1,299` `pageid` で `validate_bad=0`・エラー `0` 件・欠損 `0` 件
+- Round 2 最終修正対象コードのバイトサイズ・SHA-256（純粋 LF `cr=0`）:
+  - `experiments/vision/colab_v5.py`: `354,657` B、`c80d9c1c458e5853dfb84a25050e7c20d8606e5edd4b747788116c6a06992d70`
+  - `experiments/vision/v5_study.py`: `227,753` B、`28a13826bd8db3abae642c726df5e1747e164c6616ba10f1155f257869c87319`
+  - `experiments/vision/colab_dataset.py`: `247,881` B、`cb99ffb491891d44ba22b062e56ed85b85926abdfe28a2142ebe0ac653a1cb6f`

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+from collections.abc import Mapping
 import hashlib
 import io
 import itertools
@@ -3351,11 +3352,26 @@ def fetch_commons_metadata(
             missing = bool(page.get("missing", False))
             revs = page.get("revisions") or []
             wikitext = ""
-            if revs:
-                slot_main = (revs[0].get("slots") or {}).get("main") or {}
-                wikitext = str(slot_main.get("content") or revs[0].get("*") or "")
+            has_rev_content = False
+            if revs and isinstance(revs[0], Mapping):
+                slots = revs[0].get("slots")
+                slot_main = slots.get("main") if isinstance(slots, Mapping) else {}
+                if not isinstance(slot_main, Mapping):
+                    slot_main = {}
+                if "content" in slot_main and isinstance(slot_main["content"], str):
+                    wikitext = slot_main["content"]
+                    has_rev_content = True
+                elif "*" in slot_main and isinstance(slot_main["*"], str):
+                    wikitext = slot_main["*"]
+                    has_rev_content = True
+                elif "*" in revs[0] and isinstance(revs[0]["*"], str):
+                    wikitext = revs[0]["*"]
+                    has_rev_content = True
             ii_list = page.get("imageinfo") or []
-            raw_em = (ii_list[0].get("extmetadata") or {}) if ii_list else {}
+            has_em_mapping = bool(
+                ii_list and isinstance(ii_list[0], Mapping) and isinstance(ii_list[0].get("extmetadata"), Mapping)
+            )
+            raw_em = ii_list[0]["extmetadata"] if has_em_mapping else {}
             em_clean = {
                 k: _strip_html(v.get("value")) if isinstance(v, dict) else _strip_html(v)
                 for k, v in raw_em.items()
@@ -3371,8 +3387,12 @@ def fetch_commons_metadata(
                 rec_out["fetch_error"] = "missing_page"
             elif not revs:
                 rec_out["fetch_error"] = "missing_revisions"
+            elif not has_rev_content:
+                rec_out["fetch_error"] = "missing_revisions_content"
             elif not ii_list:
                 rec_out["fetch_error"] = "missing_imageinfo"
+            elif not has_em_mapping:
+                rec_out["fetch_error"] = "missing_imageinfo_extmetadata"
             pages_map[str(pid)] = rec_out
         for pid in chunk:
             if pid not in seen_in_batch:
