@@ -1125,6 +1125,33 @@ class TestReconstructFromManifest(unittest.TestCase):
                     sleep_sec=0.0,
                 )
 
+            # Deleting v5_eval_rgb_merkle_sha256 or its controlled_768 key fails closed.
+            no_eval_merkle_m = json.loads(json.dumps(manifest))
+            del no_eval_merkle_m["v5_eval_rgb_merkle_sha256"]
+            no_eval_merkle_path = root / "no_eval_merkle_manifest.json"
+            cd._write_json_lf(no_eval_merkle_path, no_eval_merkle_m)
+            with self.assertRaisesRegex(RuntimeError, "Manifest missing v5_eval_rgb_merkle_sha256"):
+                cd.reconstruct_from_manifest(
+                    no_eval_merkle_path,
+                    root / "recon_no_eval_merkle",
+                    raw_cache_dirs=[raw_dir],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+            no_ctrl_key_m = json.loads(json.dumps(manifest))
+            del no_ctrl_key_m["v5_eval_rgb_merkle_sha256"]["controlled_768"]
+            no_ctrl_key_path = root / "no_ctrl_key_manifest.json"
+            cd._write_json_lf(no_ctrl_key_path, no_ctrl_key_m)
+            with self.assertRaisesRegex(RuntimeError, r"Manifest missing v5_eval_rgb_merkle_sha256\['controlled_768'\]"):
+                cd.reconstruct_from_manifest(
+                    no_ctrl_key_path,
+                    root / "recon_no_ctrl_key",
+                    raw_cache_dirs=[raw_dir],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
 
 if __name__ == "__main__":
     unittest.main()

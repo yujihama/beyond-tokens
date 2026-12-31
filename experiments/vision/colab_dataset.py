@@ -5384,29 +5384,52 @@ def reconstruct_from_manifest(
             rebuilt_entries += 1
 
     verified_merkle_roots: dict[str, dict[str, str]] = {}
+    is_unfiltered = split_filter is None and task_filter is None
     for split_name, merkle_field in (
         ("dev", "dev_rgb_merkle_sha256"),
         ("v5_eval", "v5_eval_rgb_merkle_sha256"),
     ):
         expected_map = manifest.get(merkle_field)
-        if not isinstance(expected_map, Mapping):
-            continue
-        for task_name, expected_root in sorted(expected_map.items()):
-            full_ids = full_child_ids_by_split_task.get((split_name, task_name), set())
-            got_map = rgb_hashes_by_split_task.get(split_name, {}).get(task_name, {})
-            if full_ids and set(got_map.keys()) == full_ids:
-                actual_root = canonical_rgb_merkle_sha256(got_map)
-                if actual_root != expected_root:
-                    raise RuntimeError(
-                        f"Merkle SHA-256 mismatch for {merkle_field}[{task_name}]: "
-                        f"got {actual_root} != expected {expected_root}"
-                    )
-                verified_merkle_roots.setdefault(merkle_field, {})[task_name] = actual_root
-            elif split_filter is None and task_filter is None:
+        manifest_tasks_for_split = sorted(
+            {t for (sp, t), ids in full_child_ids_by_split_task.items() if sp == split_name and ids}
+        )
+        if is_unfiltered and isinstance(expected_map, Mapping):
+            extra_tasks = sorted(set(expected_map.keys()) - set(manifest_tasks_for_split))
+            if extra_tasks:
                 raise RuntimeError(
-                    f"Unfiltered reconstruction skipped Merkle verification for {merkle_field}[{task_name}]: "
+                    f"Unfiltered reconstruction skipped Merkle verification for {merkle_field} extra task(s): "
+                    f"{extra_tasks}"
+                )
+        for task_name in manifest_tasks_for_split:
+            full_ids = full_child_ids_by_split_task[(split_name, task_name)]
+            got_map = rgb_hashes_by_split_task.get(split_name, {}).get(task_name, {})
+            must_verify = (
+                (set(got_map.keys()) == full_ids)
+                or is_unfiltered
+                or (
+                    (split_filter is None or split_name in split_filter)
+                    and (task_filter is None or task_name in task_filter)
+                )
+            )
+            if not must_verify:
+                continue
+            if set(got_map.keys()) != full_ids:
+                raise RuntimeError(
+                    f"Incomplete entries for Merkle verification of {merkle_field}[{task_name!r}]: "
                     f"got {len(got_map)}/{len(full_ids)} entries"
                 )
+            expected_root = expected_map.get(task_name) if isinstance(expected_map, Mapping) else None
+            if not isinstance(expected_root, str) or not expected_root:
+                raise RuntimeError(
+                    f"Manifest missing {merkle_field}[{task_name!r}] required for Merkle verification"
+                )
+            actual_root = canonical_rgb_merkle_sha256(got_map)
+            if actual_root != expected_root:
+                raise RuntimeError(
+                    f"Merkle SHA-256 mismatch for {merkle_field}[{task_name}]: "
+                    f"got {actual_root} != expected {expected_root}"
+                )
+            verified_merkle_roots.setdefault(merkle_field, {})[task_name] = actual_root
 
     return {
         "manifest_sha256": manifest_sha256,

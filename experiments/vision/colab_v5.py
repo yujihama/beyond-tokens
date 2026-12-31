@@ -3659,7 +3659,7 @@ def _prompt_hashes() -> dict[str, str]:
 
 
 def _parse_prereg_positive_int_decls(prereg_text: str, key: str) -> set[int]:
-    pat = rf"(?<![0-9A-Za-z_]){re.escape(key)}\s*[=:]\s*([+-]?[0-9]+(?:\.[0-9]+)?|[+-]?\.[0-9]+|[A-Za-z_][0-9A-Za-z_]*)"
+    pat = rf"(?<![0-9A-Za-z_]){re.escape(key)}\s*[=:]\s*`?([0-9A-Za-z._/<>%+-]+)`?"
     vals: set[int] = set()
     for raw_tok in re.findall(pat, prereg_text):
         if not re.fullmatch(r"[1-9][0-9]*", raw_tok):
@@ -3684,6 +3684,19 @@ def _gen_row_matches_context(
     expected_prereg_sha: str | None = None,
     force_diagnostic: bool = False,
 ) -> bool:
+    if not isinstance(row, Mapping):
+        return False
+    if expected_prereg_sha is not None:
+        got_pr = row.get("prereg_sha256")
+        if got_pr is not None and got_pr != expected_prereg_sha:
+            if not force_diagnostic:
+                raise ValueError(
+                    f"v5_eval messages.jsonl row {row.get('child_id')!r} bound to different prereg_sha256: "
+                    f"{got_pr!r} != {expected_prereg_sha!r}"
+                )
+            return False
+        if got_pr != expected_prereg_sha:
+            return False
     if (row.get("gen_format_version") != GEN_FORMAT_VERSION
             or row.get("manifest_sha256") != manifest_sha
             or row.get("model_key") != model_key
@@ -3701,17 +3714,6 @@ def _gen_row_matches_context(
         if row.get("child_id") != expected_entry["child_id"]:
             return False
         if row.get("image_sha256") != expected_entry["image_sha256"]:
-            return False
-    if expected_prereg_sha is not None:
-        got_pr = row.get("prereg_sha256")
-        if got_pr is not None and got_pr != expected_prereg_sha:
-            if not force_diagnostic:
-                raise ValueError(
-                    f"v5_eval messages.jsonl row {row.get('child_id')!r} bound to different prereg_sha256: "
-                    f"{got_pr!r} != {expected_prereg_sha!r}"
-                )
-            return False
-        if got_pr != expected_prereg_sha:
             return False
     return True
 
@@ -3928,6 +3930,17 @@ def _signal_obj_matches_context(
     meta_m = obj.get("_meta_match")
     if not isinstance(meta_m, Mapping):
         return False, "missing _meta_match"
+    if expected_prereg_sha is not None:
+        got_pr = meta_m.get("prereg_sha256")
+        if got_pr is not None and got_pr != expected_prereg_sha:
+            if not force_diagnostic:
+                raise ValueError(
+                    f"v5_eval signal cache for {entry['child_id']!r} bound to different prereg_sha256: "
+                    f"{got_pr!r} != {expected_prereg_sha!r}"
+                )
+            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
+        if got_pr != expected_prereg_sha:
+            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
     checks = (
         ("child_id", entry["child_id"]),
         ("parent_id", entry["parent_id"]),
@@ -3945,17 +3958,6 @@ def _signal_obj_matches_context(
             return False, f"_meta_match[{k}]={meta_m.get(k)!r} != {exp!r}"
     if esig is not None and meta_m.get("env_sig") != dict(esig):
         return False, f"_meta_match[env_sig]={meta_m.get('env_sig')!r} != {dict(esig)!r}"
-    if expected_prereg_sha is not None:
-        got_pr = meta_m.get("prereg_sha256")
-        if got_pr is not None and got_pr != expected_prereg_sha:
-            if not force_diagnostic:
-                raise ValueError(
-                    f"v5_eval signal cache for {entry['child_id']!r} bound to different prereg_sha256: "
-                    f"{got_pr!r} != {expected_prereg_sha!r}"
-                )
-            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
-        if got_pr != expected_prereg_sha:
-            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
     ext_meta = obj.get("_extract_meta")
     if not isinstance(ext_meta, Mapping):
         return False, "missing _extract_meta"
@@ -4047,17 +4049,24 @@ def _compute_resolution_flip_stats(entries_768: Sequence[Mapping[str, Any]], ent
 
 def _start_check_prompt_signature(processor=None) -> str:
     tok = getattr(processor, "tokenizer", processor) if processor is not None else None
+    sample_table_prefix = (
+        build_numeric_table_text({f: {"values": {q: 0.123456 for q in QUADRANTS}} for f in FEATURES}) + "\n"
+    )
     payload: dict[str, Any] = {
         "question_bank": _receiver_question_bank_signature(),
         "answer_instruction": ANSWER_INSTRUCTION,
         "ja_sender_header": JA_SENDER_HEADER,
+        "table_format_version": TABLE_FORMAT_VERSION,
+        "rounding_rule": BOTTLENECK_ROUNDING_RULE,
+        "sample_numeric_table_prefix": sample_table_prefix,
     }
     if processor is not None and hasattr(tok, "apply_chat_template") and hasattr(tok, "encode"):
         rows: list[list[Any]] = []
+        mm_rows: list[list[Any]] = []
         for feat in FEATURES:
             for shift in range(4):
                 qt, _ = build_feature_question(feat, shift)
-                for pfx in ("", JA_SENDER_HEADER):
+                for pfx in ("", sample_table_prefix, JA_SENDER_HEADER):
                     if hasattr(processor, "apply_chat_template"):
                         rendered = render_chat(processor, [{"role": "user", "content": pfx + qt}], add_generation_prompt=True)
                     else:
@@ -4066,7 +4075,18 @@ def _start_check_prompt_signature(processor=None) -> str:
                             tokenize=False, add_generation_prompt=True, enable_thinking=False,
                         )
                     rows.append([feat, shift, pfx, [int(x) for x in tok.encode(rendered, add_special_tokens=False)]])
+                try:
+                    mm_rendered = render_chat(
+                        processor,
+                        [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": qt}]}],
+                        add_generation_prompt=True,
+                    )
+                    mm_rows.append([feat, shift, [int(x) for x in tok.encode(mm_rendered, add_special_tokens=False)]])
+                except Exception:
+                    pass
         payload["tokenized_prompts"] = rows
+        if mm_rows:
+            payload["tokenized_direct_image_prompts"] = mm_rows
     return _canonical_json_sha(payload)
 
 
@@ -5052,6 +5072,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             row, manifest_sha=manifest_sha, model_key=mk, revision=expected_rev,
             task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
             gen_batch_size=gen_bs,
+            expected_prereg_sha=(prereg_sha if exp_e["split"] == "v5_eval" else None),
+            force_diagnostic=bool(args.force_diagnostic),
         ):
             if cid_r in raw_gens:
                 raise ValueError(f"Duplicate valid generation row for {cid_r!r} in messages.jsonl")
@@ -5112,6 +5134,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             obj, entry=e, model_key=mk, revision=spec["revision"], task=task,
             layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
             post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
+            expected_prereg_sha=(prereg_sha if e["split"] == "v5_eval" else None),
+            force_diagnostic=bool(args.force_diagnostic),
         )
         if not ok_sig:
             raise ValueError(f"Signal cache metadata mismatch for {cid}: {reason}")
@@ -6512,6 +6536,8 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
             row, manifest_sha=manifest_sha, model_key=mk, revision=expected_rev,
             task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
             gen_batch_size=gen_bs,
+            expected_prereg_sha=(prereg_sha if exp_e["split"] == "v5_eval" else None),
+            force_diagnostic=bool(args.force_diagnostic),
         ):
             if cid_r in raw_gens:
                 raise ValueError(f"Duplicate valid generation row for {cid_r!r} in messages.jsonl")
@@ -6573,6 +6599,8 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
             obj, entry=e, model_key=mk, revision=spec["revision"], task=task,
             layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
             post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
+            expected_prereg_sha=(prereg_sha if e["split"] == "v5_eval" else None),
+            force_diagnostic=bool(args.force_diagnostic),
         )
         if not ok_sig:
             raise ValueError(f"Signal cache metadata mismatch for {cid}: {reason}")
@@ -8181,6 +8209,14 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         mk, Path(args.model_dir), models_json_path=args.models_json,
         verify_shard_hashes=not args.skip_shard_hash,
     )
+    sc_doc_chk, _ = _read_json_no_cr(start_check_path, label=str(start_check_path))
+    if "start_check_prompt_sha256" in sc_doc_chk:
+        cur_sc_prompt_sha = _start_check_prompt_signature(processor)
+        if sc_doc_chk["start_check_prompt_sha256"] != cur_sc_prompt_sha:
+            raise ValueError(
+                f"dev_start_check.json start_check_prompt_sha256 mismatch: "
+                f"{sc_doc_chk['start_check_prompt_sha256']!r} vs {cur_sc_prompt_sha!r}"
+            )
     esig = env_signature()
     eff_device = _infer_device(model)
     layer_indices = [int(x) for x in spec["capture_layers_1based"]]
@@ -8208,6 +8244,8 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
             obj, entry=e, model_key=mk, revision=spec["revision"], task=task,
             layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
             post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
+            expected_prereg_sha=(prereg_sha if e["split"] == "v5_eval" else None),
+            force_diagnostic=bool(args.force_diagnostic),
         )
         if not ok_sig:
             raise ValueError(f"Signal cache metadata mismatch for {cid}: {reason}")
@@ -8835,6 +8873,13 @@ def _validate_receiver_b_per_question_entry(
             raise ValueError(f"shift_preds mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
         if verify_shift_letters and q_ent.get("shift_letters") != recomp["shift_letters"]:
             raise ValueError(f"shift_letters mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if verify_shift_letters:
+            if "shift_letter_winners" not in q_ent:
+                raise ValueError(f"Missing shift_letter_winners for {cid!r}/{feat!r}/{an!r}")
+            if q_ent["shift_letter_winners"] != recomp["shift_letter_winners"]:
+                raise ValueError(f"shift_letter_winners mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        elif "shift_letter_winners" in q_ent and q_ent["shift_letter_winners"] != recomp["shift_letter_winners"]:
+            raise ValueError(f"shift_letter_winners mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
         if not all(
             math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=1e-12)
             for a, b in zip(scs, recomp["shift_scores"])

@@ -1341,6 +1341,7 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                     ], return_result=True)
 
             # 8) RC 5103905022: train-and-eval rejects gen_batch_size=4 row with actual_gen_batch_size=1
+            pr_sha_r2 = cv5._sha256_file(pr_p)
             (gen_dir / "messages.jsonl").write_text(
                 "\n".join(
                     json.dumps({
@@ -1349,6 +1350,7 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                         "manifest_sha256": m2_sha, "model_key": "gemma4_12b", "revision": cat_rev,
                         "task": "controlled_768", "prompt_hashes": ph, "env_sig": esig_now,
                         "child_id": cid, "image_sha256": isha,
+                        **({"prereg_sha256": pr_sha_r2} if cid.startswith("P_") else {}),
                     })
                     for cid, isha in (("T_000_c0", "1" * 64), ("P_000_c0", "2" * 64), ("P_001_c0", "3" * 64))
                 ) + "\n",
@@ -2369,6 +2371,25 @@ class TestBottleneckCompareHarness(unittest.TestCase):
             self.assertEqual(v_res["schema_version"], cv5.BOTTLENECK_SCHEMA_VERSION)
             self.assertEqual(v_res["m_bonferroni"], 10)
 
+            # Astra R2 P1-1: mismatched or missing prereg_sha256 on v5_eval signal .pt rejected during bottleneck-compare
+            bn_sig_p = cache_root / "signals" / f"{eval_e[0]['child_id']}.pt"
+            orig_bn_sig = bn_sig_p.read_bytes()
+            bn_obj_bad = torch.load(bn_sig_p, map_location="cpu", weights_only=True)
+            bn_obj_bad["_meta_match"]["prereg_sha256"] = "0" * 64
+            torch.save(bn_obj_bad, bn_sig_p)
+            with common_patches[0], common_patches[1], common_patches[2], common_patches[3], \
+                 common_patches[10], common_patches[11], common_patches[12]:
+                with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                    cv5._run_bottleneck_compare(args_ev)
+            bn_obj_miss = torch.load(bn_sig_p, map_location="cpu", weights_only=True)
+            bn_obj_miss["_meta_match"].pop("prereg_sha256", None)
+            torch.save(bn_obj_miss, bn_sig_p)
+            with common_patches[0], common_patches[1], common_patches[2], common_patches[3], \
+                 common_patches[10], common_patches[11], common_patches[12]:
+                with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                    cv5._run_bottleneck_compare(args_ev)
+            bn_sig_p.write_bytes(orig_bn_sig)
+
             # 6) Check pure LF on all outputs
             for fname in ("summary.json", "eval_parents.csv", "message_stats.json", "transmitted_messages_eval.json", "dev_bottleneck_selection.json"):
                 self.assertNotIn(b"\r", (out_task / fname).read_bytes(), fname)
@@ -3247,6 +3268,54 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
             det_p.write_bytes(orig_det)
             sum_p.write_bytes(orig_sum)
 
+            # Astra R2 P2-5: tamper shift_letter_winners (re-hashing details_sha256) rejected
+            bad_det_slw = json.loads(orig_det.decode("utf-8"))
+            bad_det_slw["images"][0]["per_question"]["redness"]["pred16_text_to_b"]["shift_letter_winners"][0] = ["Z"]
+            bad_sum_slw = json.loads(orig_sum.decode("utf-8"))
+            bad_sum_slw["details_sha256"] = cv5._write_json_lf(det_p, bad_det_slw)
+            cv5._write_json_lf(sum_p, bad_sum_slw)
+            with self.assertRaisesRegex(ValueError, "shift_letter_winners"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            det_p.write_bytes(orig_det)
+            sum_p.write_bytes(orig_sum)
+
+            # Astra R2 P1-1: mismatched or missing prereg_sha256 on v5_eval signal .pt rejected during receiver-input-eval
+            eval_sig_p = root / "cache" / exp_id / "gemma4_12b" / "controlled_768" / "signals" / f"{eval_e[0]['child_id']}.pt"
+            orig_eval_sig = eval_sig_p.read_bytes()
+            sig_obj_bad = torch.load(eval_sig_p, map_location="cpu", weights_only=True)
+            sig_obj_bad["_meta_match"]["prereg_sha256"] = "0" * 64
+            torch.save(sig_obj_bad, eval_sig_p)
+            with patch.object(cv5, "_load_colab_model", return_value=(model, proc, snap, spec)), \
+                 patch.object(cv5, "_check_answer_tokens", return_value=[20, 21, 22, 23]), \
+                 patch.object(cv5, "_select_slot_token_id", return_value=10), \
+                 patch.object(cv5, "_check_vram", return_value=20_000_000_000), \
+                 patch("torch.cuda.empty_cache"):
+                with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                    cv5.main([
+                        "--stage", "receiver-input-eval", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--task", "controlled_768", "--split", "v5_eval", "--eval-batch-size", "2",
+                        "--prereg-path", str(pr_p), "--skip-shard-hash",
+                    ], return_result=True)
+            sig_obj_miss = torch.load(eval_sig_p, map_location="cpu", weights_only=True)
+            sig_obj_miss["_meta_match"].pop("prereg_sha256", None)
+            torch.save(sig_obj_miss, eval_sig_p)
+            with patch.object(cv5, "_load_colab_model", return_value=(model, proc, snap, spec)), \
+                 patch.object(cv5, "_check_answer_tokens", return_value=[20, 21, 22, 23]), \
+                 patch.object(cv5, "_select_slot_token_id", return_value=10), \
+                 patch.object(cv5, "_check_vram", return_value=20_000_000_000), \
+                 patch("torch.cuda.empty_cache"):
+                with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                    cv5.main([
+                        "--stage", "receiver-input-eval", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--task", "controlled_768", "--split", "v5_eval", "--eval-batch-size", "2",
+                        "--prereg-path", str(pr_p), "--skip-shard-hash",
+                    ], return_result=True)
+            eval_sig_p.write_bytes(orig_eval_sig)
+
             ex_p = out_task / "extract_summary_v5_eval.json"
             orig_ex = ex_p.read_bytes()
             bad_ex = json.loads(orig_ex.decode("utf-8"))
@@ -3283,6 +3352,36 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
                         "--prereq-mode", "receiver-input", "--signals-only", "--prereg-path", str(pr_b), "--skip-shard-hash",
                     ], return_result=True)
             ex_p.write_bytes(orig_ex)
+
+            # Fable R2 P2-1: conflicting eval_batch_size=4 vs eval_batch_size: `8` rejected in _check_receiver_input_eval_prereqs
+            pr_conflict = root / "prereg_ri_conflict.md"
+            pr_conflict.write_bytes((pr_p.read_text(encoding="utf-8") + "eval_batch_size: `8`\n").encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "eval_batch_size"):
+                cv5._check_receiver_input_eval_prereqs(
+                    out_dir=out_task, exp_out_model_dir=out_model,
+                    mapper_path=root / "cache" / exp_id / "gemma4_12b" / "controlled_768" / "continuous_mappers_gemma4_12b_controlled_768.pt",
+                    ridge_path=root / "cache" / exp_id / "gemma4_12b" / "controlled_768" / "ridge_probe_gemma4_12b_controlled_768.pt",
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768",
+                    prereg_path_arg=pr_conflict, derangement_seed=cv5.DERANGEMENT_SEED,
+                    derangement_map_sha256=der_sha, exp_id=exp_id, expected_dev_n_images=len(dev_e),
+                )
+
+            # Fable R2 P2-3: changing TABLE_FORMAT_VERSION after start-check raises in receiver-input-eval when field present
+            sc_p_ri = out_model / "dev_start_check.json"
+            orig_sc_ri = sc_p_ri.read_bytes()
+            sc_with_sig = json.loads(orig_sc_ri.decode("utf-8"))
+            sc_with_sig["start_check_prompt_sha256"] = cv5._start_check_prompt_signature(proc)
+            cv5._write_json_lf(sc_p_ri, sc_with_sig)
+            with patch.object(cv5, "_load_colab_model", return_value=(model, proc, snap, spec)), \
+                 patch.object(cv5, "TABLE_FORMAT_VERSION", "ja_6dec_v99"):
+                with self.assertRaisesRegex(ValueError, "start_check_prompt_sha256 mismatch"):
+                    cv5.main([
+                        "--stage", "receiver-input-eval", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--task", "controlled_768", "--split", "dev", "--eval-batch-size", "2", "--skip-shard-hash",
+                    ], return_result=True)
+            sc_p_ri.write_bytes(orig_sc_ri)
 
             # Astra P2-5: malformed eval_batch_size=4.5 and -2 rejected
             for bad_val in ("4.5", "-2"):
@@ -3384,19 +3483,26 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
                         "--splits", "train", "dev", "--prereq-mode", "bottleneck",
                     ], return_result=True)
 
-            # Astra P2-5: malformed positive int declarations rejected
-            for bad_tok in ("4.5", "-2", "0", "abc"):
+            # Astra P2-5 + Astra R2 P2-3 + Fable R2 P2-1: malformed positive int declarations & backticked conflicts rejected
+            for bad_tok in ("4.5", "-2", "0", "abc", "8e1", "8_000", "8foo", "8/2", "+4", "<N>", "10%"):
                 with self.assertRaisesRegex(ValueError, "Malformed positive integer declaration"):
                     cv5._parse_prereg_positive_int_decls(f"eval_batch_size={bad_tok}\n", "eval_batch_size")
-            self.assertEqual(cv5._parse_prereg_positive_int_decls("eval_batch_size=4\n", "eval_batch_size"), {4})
+            self.assertEqual(cv5._parse_prereg_positive_int_decls("`eval_batch_size=4`、\n", "eval_batch_size"), {4})
+            self.assertEqual(cv5._parse_prereg_positive_int_decls("eval_batch_size: `4`\n", "eval_batch_size"), {4})
+            self.assertEqual(
+                cv5._parse_prereg_positive_int_decls("eval_batch_size=4\neval_batch_size: `8`\n", "eval_batch_size"),
+                {4, 8},
+            )
+            with self.assertRaisesRegex(ValueError, "Malformed positive integer declaration"):
+                cv5._parse_prereg_positive_int_decls("eval_batch_size: `4.5`\n", "eval_batch_size")
 
-            # Astra P1-1: v5_eval messages.jsonl row bound to different prereg_sha256 rejected
+            # Astra P1-1 + Fable R2 P2-2: prereg_sha256 mismatch raises even when gen_batch_size / env_sig also differ
             esig = cv5.env_signature()
             ph = cv5._prompt_hashes()
             row_a = {
                 "gen_format_version": cv5.GEN_FORMAT_VERSION, "manifest_sha256": m_sha,
                 "model_key": "gemma4_12b", "revision": "rev", "task": "controlled_768",
-                "prompt_hashes": ph, "env_sig": esig, "gen_batch_size": 1,
+                "prompt_hashes": ph, "env_sig": {"stale": "1"}, "gen_batch_size": 99,
                 "child_id": eval_e[0]["child_id"], "image_sha256": eval_e[0]["image_sha256"],
                 "prereg_sha256": "a" * 64,
             }
@@ -3405,6 +3511,16 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
                     row_a, manifest_sha=m_sha, model_key="gemma4_12b", revision="rev",
                     task="controlled_768", prompt_hashes=ph, esig=esig,
                     expected_entry=eval_e[0], gen_batch_size=1, expected_prereg_sha="b" * 64,
+                )
+            sig_bad_both = {
+                "_meta_match": {"child_id": eval_e[0]["child_id"], "task": "wrong_task", "env_sig": {"stale": "1"}, "prereg_sha256": "a" * 64},
+                "_extract_meta": {"tail_token_ids": [1]},
+            }
+            with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                cv5._signal_obj_matches_context(
+                    sig_bad_both, entry=eval_e[0], model_key="gemma4_12b", revision="rev",
+                    task="controlled_768", layer_indices=[12], expected_tail_ids=[1],
+                    post_image_tail_sha="x", esig=esig, expected_prereg_sha="b" * 64,
                 )
 
             # Astra P2-6: start_check_tasks.json invalidated when question template changes; legacy doc accepted
@@ -3450,8 +3566,16 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
                 sc3 = _run_sc()
             self.assertEqual(sc_calls["n"], 2)
             self.assertNotEqual(sc3["start_check_prompt_sha256"], sc1["start_check_prompt_sha256"])
+            # Astra R2 P1-2: changing build_numeric_table_text invalidates start_check_tasks.json cache reuse
+            orig_bntt = cv5.build_numeric_table_text
+            with patch.object(cv5, "build_numeric_table_text", side_effect=lambda o: orig_bntt(o) + "\n変更行"):
+                sc4 = _run_sc()
+            self.assertEqual(sc_calls["n"], 3)
+            self.assertNotEqual(sc4["start_check_prompt_sha256"], sc3["start_check_prompt_sha256"])
+            with patch.object(cv5, "TABLE_FORMAT_VERSION", "ja_6dec_v99"):
+                self.assertNotEqual(cv5._start_check_prompt_signature(proc), sc4["start_check_prompt_sha256"])
             ck_sc = json.loads((root / "cache" / "sc_exp" / "gemma4_12b" / "start_check_tasks.json").read_text(encoding="utf-8"))
-            self.assertEqual(ck_sc["start_check_prompt_sha256"], sc3["start_check_prompt_sha256"])
+            self.assertEqual(ck_sc["start_check_prompt_sha256"], sc4["start_check_prompt_sha256"])
 
             legacy_sc = {
                 "protocol": cv5.START_CHECK_PROTOCOL, "gate_verdict_allowed": False,
