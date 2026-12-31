@@ -98,6 +98,7 @@ DEFAULT_MODEL_DIRS = {
     "4b": Path(r"C:\Users\nyham\.cache\beyond-tokens-models\Qwen3-VL-4B-Instruct"),
 }
 TABLE_FORMAT_VERSION = "ja_6dec_v2"
+JA_SCORER_VERSION = "ja_winner_recovery_v6"
 GEN_FORMAT_VERSION = "tiered_batched_v2"
 SPLITS = ("smoke", "train", "dev", "v5_eval")
 _FEATURE_PATTERNS = {
@@ -109,7 +110,27 @@ _FEATURE_PATTERNS = {
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
 _CONTRASTIVE_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)")
-_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではない|ではありません|じゃない|じゃありません)")
+_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(
+    r"^\s*(?:(?:という)?わけでは(?:ない|ありません)|(?:という)?わけじゃ(?:ない|ありません)"
+    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限(?:らない|りません)"
+    r"|では(?:ない|ありません)(?!でしょうか)|じゃ(?:ない|ありません)(?!でしょうか)"
+    r"|(?:と|とは|ようには)?(?:思え|見え|考えられ|言い切れ|断定でき|断言でき|認められ|判断でき)(?:ない|ません)"
+    r"|(?:わけ|はず)が(?:ない|ありません))"
+)
+_PREDICATE_NEG_RE = re.compile(
+    r"(?:(?:という)?わけでは(?:ない|ありません)|(?:という)?わけじゃ(?:ない|ありません)"
+    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限(?:らない|りません)"
+    r"|では(?:ない|ありません)(?!でしょうか)|じゃ(?:ない|ありません)(?!でしょうか)"
+    r"|でなく|ではなく|じゃなく"
+    r"|(?<!間違いあり)(?<!違いあり)(?<!疑いあり)(?<!問題あり)(?<!紛れもあり)ません"
+    r"|(?<!間違いは)(?<!間違い)(?<!違いは)(?<!疑いは)(?<!疑い)(?<!問題は)(?<!紛れも)ない(?![がで]|でしょうか))"
+)
+_SECONDARY_TOPIC_MO_RE = re.compile(
+    r"(?<!こと)(?<!もの)(?<!わけ)(?<!の)[一-龥ァ-ヶー]{1,8}も(?=[一-龥ァ-ヶーぁ-ん])"
+)
+_COORD_QUAD_JOINER_RE = re.compile(
+    r"^\s*(?:と|や|・|／|/|および|及び|ならびに|または|あるいは|[、，,]\s*(?:および|及び|ならびに)?)\s*$"
+)
 _ADVERSATIVE_CONNECTOR_RE = re.compile(
     r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|ませんが|ますが|ないが|なかったが"
     r"|(?<!度合い)(?<!割合い)(?<!色合い)(?<!風合い)(?<!近く)(?<=[いくた])が)"
@@ -657,17 +678,32 @@ def _gap_is_clean(
     return re.search(r"[、，,]", seg) is None
 
 
+def _expand_coord_quad_group(
+    clause: str,
+    quad_spans: Sequence[tuple[int, int, str]],
+    seed_idx: int,
+) -> list[int]:
+    """Expand a quadrant index across adjacent quadrants linked solely by _COORD_QUAD_JOINER_RE."""
+    left = seed_idx
+    while left > 0 and _COORD_QUAD_JOINER_RE.match(clause[quad_spans[left - 1][1]:quad_spans[left][0]]) is not None:
+        left -= 1
+    right = seed_idx
+    while right + 1 < len(quad_spans) and _COORD_QUAD_JOINER_RE.match(clause[quad_spans[right][1]:quad_spans[right + 1][0]]) is not None:
+        right += 1
+    return list(range(left, right + 1))
+
+
 def _extract_superlative_claims(
     clause: str,
     feat_spans: Sequence[tuple[int, int, str]],
     quad_spans: Sequence[tuple[int, int, str]],
-) -> list[tuple[str, str]]:
+) -> list[tuple[str, frozenset[str]]]:
     pos_sups = [(m.start(), m.end()) for m in re.finditer(_POS_SUPERLATIVE_RE, clause)]
     min_exts = [(m.start(), m.end()) for m in re.finditer(_MIN_EXTREMUM_RE, clause)]
     all_exts = sorted(pos_sups + min_exts)
     if not pos_sups or not feat_spans or not quad_spans:
         return []
-    contrastive_neg_indices = {
+    raw_contrastive_neg = {
         i for i, (_, qe, _) in enumerate(quad_spans)
         if _CONTRASTIVE_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
     }
@@ -675,8 +711,14 @@ def _extract_superlative_claims(
         i for i, (_, qe, _) in enumerate(quad_spans)
         if _TERMINAL_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
     }
-    neg_quad_indices = contrastive_neg_indices | terminal_neg_indices
-    out: list[tuple[str, str]] = []
+    contrastive_neg_indices = set(raw_contrastive_neg)
+    for neg_i in list(raw_contrastive_neg):
+        contrastive_neg_indices.update(_expand_coord_quad_group(clause, quad_spans, neg_i))
+    all_terminal_neg = set(terminal_neg_indices)
+    for neg_i in list(terminal_neg_indices):
+        all_terminal_neg.update(_expand_coord_quad_group(clause, quad_spans, neg_i))
+    neg_quad_indices = contrastive_neg_indices | all_terminal_neg
+    out: list[tuple[str, frozenset[str]]] = []
     for f_idx, (f_start, f_end, feat) in enumerate(feat_spans):
         other_feats = [(s, e) for i, (s, e, _) in enumerate(feat_spans) if i != f_idx]
         quad_ranges = [(s, e) for s, e, _ in quad_spans]
@@ -702,6 +744,12 @@ def _extract_superlative_claims(
         comma_m = re.search(r"[、，,]", clause[pair_end:win_end])
         if comma_m is not None:
             win_end = min(win_end, pair_end + comma_m.start())
+        pol_adv_m = _ADVERSATIVE_CONNECTOR_RE.search(clause, pair_end, win_end)
+        if pol_adv_m is not None and not pol_adv_m.group(0).startswith(("ません", "ない", "なかった")):
+            win_end = min(win_end, pol_adv_m.start())
+        mo_m = _SECONDARY_TOPIC_MO_RE.search(clause, pair_end, win_end)
+        if mo_m is not None:
+            win_end = min(win_end, mo_m.start())
         for s, _ in other_feats + other_ext + quad_ranges:
             if s >= pair_end:
                 win_end = min(win_end, s)
@@ -709,8 +757,23 @@ def _extract_superlative_claims(
         if re.search(_MIN_EXTREMUM_RE, local_win) or re.search(_NEG_POLARITY_RE, local_win):
             continue
 
-        cand_quads: list[tuple[int, int, str]] = []
-        for q_idx, (qs, qe, qk) in enumerate(quad_spans):
+        pred_end = min(len(clause), pair_end + 18)
+        pred_comma = re.search(r"[、，,]", clause[pair_end:pred_end])
+        if pred_comma is not None:
+            pred_end = min(pred_end, pair_end + pred_comma.start())
+        for s, _ in other_feats + other_ext + quad_ranges:
+            if s >= pair_end:
+                pred_end = min(pred_end, s)
+        adv_m = _ADVERSATIVE_CONNECTOR_RE.search(clause, pair_end, pred_end)
+        if adv_m is not None:
+            if adv_m.group(0).startswith(("ません", "ない", "なかった")):
+                continue
+            pred_end = min(pred_end, adv_m.start())
+        if _PREDICATE_NEG_RE.search(clause[pair_end:pred_end]) is not None:
+            continue
+
+        cand_quads: list[tuple[int, int, frozenset[str]]] = []
+        for q_idx, (qs, qe, _) in enumerate(quad_spans):
             if q_idx in neg_quad_indices:
                 continue
             other_q = [
@@ -719,13 +782,21 @@ def _extract_superlative_claims(
             ]
             blockers = other_feats + other_ext + other_q
             if qs >= pair_end and qs - pair_end <= 24:
-                if re.match(r"^\s*が(?!\s*(?:該当|当た|あた|相当))", clause[qe:]) is not None:
+                group_idxs = _expand_coord_quad_group(clause, quad_spans, q_idx)
+                if any(gi in neg_quad_indices for gi in group_idxs):
+                    continue
+                if re.match(r"^\s*が(?!\s*(?:該当|当た|あた|相当))", clause[quad_spans[group_idxs[-1]][1]:]) is not None:
                     continue
                 if _gap_is_clean(clause, pair_end, qs, other_spans=blockers, allow_topic_comma=True):
-                    cand_quads.append((qs - pair_end, 0, qk))
+                    qset = frozenset(quad_spans[gi][2] for gi in group_idxs)
+                    cand_quads.append((qs - pair_end, 0, qset))
             elif qe <= pair_start and pair_start - qe <= 18:
+                group_idxs = _expand_coord_quad_group(clause, quad_spans, q_idx)
+                if any(gi in neg_quad_indices for gi in group_idxs):
+                    continue
                 if _gap_is_clean(clause, qe, pair_start, other_spans=blockers, allow_topic_comma=True):
-                    cand_quads.append((pair_start - qe, 1, qk))
+                    qset = frozenset(quad_spans[gi][2] for gi in group_idxs)
+                    cand_quads.append((pair_start - qe, 1, qset))
         if not cand_quads:
             continue
         cand_quads.sort(key=lambda x: (x[0], x[1]))
@@ -734,8 +805,8 @@ def _extract_superlative_claims(
 
 
 def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
-    """Parse comparative superlative mentions and signed numeric estimates per (feature, quadrant)."""
-    comp_by_feat: dict[str, list[str]] = {f: [] for f in FEATURES}
+    """Parse comparative superlative claim sets and signed numeric estimates per (feature, quadrant)."""
+    comp_by_feat: dict[str, list[frozenset[str]]] = {f: [] for f in FEATURES}
     num_by_feat_quad: dict[str, dict[str, list[float]]] = {f: defaultdict(list) for f in FEATURES}
     p_fallback_num = re.compile(rf"{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
     active_quad: str | None = None
@@ -764,8 +835,8 @@ def _extract_japanese_feature_claims(text: str) -> dict[str, Any]:
             clause_matched_num = False
 
             feat_spans = _find_feature_spans(clause)
-            for feat, qk in _extract_superlative_claims(clause, feat_spans, quad_spans):
-                comp_by_feat[feat].append(qk)
+            for feat, qset in _extract_superlative_claims(clause, feat_spans, quad_spans):
+                comp_by_feat[feat].append(qset)
 
             for idx, (f_start, f_end, feat) in enumerate(feat_spans):
                 scope_end = feat_spans[idx + 1][0] if (idx + 1) < len(feat_spans) else len(clause)
@@ -826,7 +897,10 @@ def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str,
 
     for feat in FEATURES:
         gold = oracle[feat]["argmax"]
-        for pred_q in parsed["comparative_winners"][feat]:
+        for pred_set in parsed["comparative_winners"][feat]:
+            if len(pred_set) != 1:
+                continue
+            pred_q = next(iter(pred_set))
             comp_claims += 1
             if pred_q == gold:
                 comp_correct += 1
@@ -878,13 +952,18 @@ def audit_japanese_text_winner_recovery(
         comp_list = parsed["comparative_winners"][feat]
         comp_set = set(comp_list)
         if not comp_set:
-            comp_status, comp_winner = "none", None
+            comp_status, comp_winner, comp_tied_set = "none", None, None
         elif len(comp_set) == 1:
-            comp_status, comp_winner = "unique", next(iter(comp_set))
+            only_set = next(iter(comp_set))
+            if len(only_set) == 1:
+                comp_status, comp_winner, comp_tied_set = "unique", next(iter(only_set)), None
+            else:
+                comp_status, comp_winner, comp_tied_set = "tied", None, only_set
         else:
-            comp_status, comp_winner = "contradictory", None
+            comp_status, comp_winner, comp_tied_set = "contradictory", None, None
 
         q_vals = parsed["numeric_values"][feat]
+        num_tied_set: frozenset[str] | None = None
         if len(q_vals) < len(QUADRANTS):
             num_status, num_winner = "missing", None
         else:
@@ -900,7 +979,7 @@ def audit_japanese_text_winner_recovery(
                 max_v = max(single_map.values())
                 tied = [q for q in QUADRANTS if single_map[q] == max_v]
                 if len(tied) >= 2:
-                    num_status, num_winner = "tied", None
+                    num_status, num_winner, num_tied_set = "tied", None, frozenset(tied)
                 else:
                     num_status, num_winner = "unique", tied[0]
             else:
@@ -908,6 +987,11 @@ def audit_japanese_text_winner_recovery(
 
         if comp_status == "contradictory" or num_status == "contradictory":
             status, pred_winner = "contradictory_winner", None
+        elif comp_status == "tied":
+            if num_status == "missing" or (num_status == "tied" and num_tied_set == comp_tied_set):
+                status, pred_winner = "tied_winner", None
+            else:
+                status, pred_winner = "contradictory_winner", None
         elif comp_status == "unique" and num_status == "unique":
             if comp_winner == num_winner:
                 status, pred_winner = "unique_winner", comp_winner

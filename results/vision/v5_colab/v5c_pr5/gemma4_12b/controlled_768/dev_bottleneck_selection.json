@@ -1,0 +1,1289 @@
+{
+  "protocol": "v5_colab_bottleneck_dev_selection_v1",
+  "schema_version": "colab_v5_bottleneck_v1",
+  "gate_verdict_allowed": false,
+  "exp_id": "v5c_pr5",
+  "model_key": "gemma4_12b",
+  "task": "controlled_768",
+  "manifest_sha256": "2abc5bc25142729623e4f2247abfc969a00eea3af69a05624912e37551caed0e",
+  "dev_start_check_sha256": "6620fceac104daed50398ee8bade718079f977340c3766588375baea3ada716f",
+  "adapters_sha256": "16711a128ff6a297732861bcf8910f5a4434d1c12a057652d94242182b458a88",
+  "ridge_probe_sha256": "e4838b03f700bddfe147b69def8bc8dc741bd2388ac5eb1c197df59cb36fa21e",
+  "ridge_alpha": 1.0,
+  "derangement_seed": 20261231,
+  "derangement_map_sha256": "eaddde7eb85db3a55901878eb40f1301e187f04686f8d0d246684ce87a017cbd",
+  "rounding_rule": "ja_6dec_half_even_signed",
+  "table_format_version": "ja_6dec_v2",
+  "env_sig": {
+    "python": "3.13.18",
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.1",
+    "gpu_name": "NVIDIA A100-SXM4-40GB"
+  },
+  "dev_ridge_metrics": {
+    "n_images": 128,
+    "n_questions": 512,
+    "overall_argmax_accuracy": 0.943359375,
+    "per_feature_argmax_accuracy": {
+      "redness": 0.9296875,
+      "brightness": 0.8671875,
+      "contrast": 0.9765625,
+      "detail": 1.0
+    },
+    "overall_mae": 0.06012484606523599,
+    "per_feature_mae": {
+      "redness": 0.08211191225344124,
+      "brightness": 0.08705662029618921,
+      "contrast": 0.05324001524966973,
+      "detail": 0.01809083646164379
+    },
+    "overall_r2": 0.8633015149535107,
+    "per_feature_r2": {
+      "redness": 0.6269615708906286,
+      "brightness": 0.5340945572677872,
+      "contrast": 0.7040729126211133,
+      "detail": 0.8209628886358664
+    }
+  },
+  "dev_ridge_metrics_rounded_6dec": {
+    "n_images": 128,
+    "n_questions": 512,
+    "overall_argmax_accuracy": 0.943359375,
+    "per_feature_argmax_accuracy": {
+      "redness": 0.9296875,
+      "brightness": 0.8671875,
+      "contrast": 0.9765625,
+      "detail": 1.0
+    },
+    "overall_mae": 0.0601248458342475,
+    "per_feature_mae": {
+      "redness": 0.0821118951472862,
+      "brightness": 0.08705662552635757,
+      "contrast": 0.053240026308927345,
+      "detail": 0.018090836354418896
+    },
+    "overall_r2": 0.8633014908323797,
+    "per_feature_r2": {
+      "redness": 0.6269615977784004,
+      "brightness": 0.534094342471488,
+      "contrast": 0.7040729096706495,
+      "detail": 0.8209628008976966
+    }
+  },
+  "arm_summaries_dev": {
+    "layer12_probe_direct_argmax": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.943359375,
+      "parent_mean_accuracy": 0.943359375,
+      "strict_valid_accuracy": 0.943359375,
+      "strict_valid_parent_mean_accuracy": 0.943359375,
+      "p0_accuracy": 0.943359375,
+      "mean_shift_accuracy": 0.943359375,
+      "cross_shift_flip_rate": 0.0,
+      "full_vocab_top1_is_valid_rate": 1.0,
+      "mean_full_vocab_valid_mass": 1.0,
+      "per_feature_accuracy": {
+        "redness": 0.9296875,
+        "brightness": 0.8671875,
+        "contrast": 0.9765625,
+        "detail": 1.0
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.8693181818181818,
+        "tier2_moderate": 0.9715909090909091,
+        "tier3_clear": 0.99375
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.943359375,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.84375,
+            "top_right": 0.875,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          },
+          "brightness": {
+            "top_left": 0.9375,
+            "top_right": 0.9375,
+            "bottom_left": 0.71875,
+            "bottom_right": 0.875
+          },
+          "contrast": {
+            "top_left": 0.96875,
+            "top_right": 0.96875,
+            "bottom_left": 1.0,
+            "bottom_right": 0.96875
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 1.0,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.943359375,
+        "decoupled_pair_both_correct_rate": 0.89453125
+      }
+    },
+    "layer12_probe_rounded_6dec_argmax": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.943359375,
+      "parent_mean_accuracy": 0.943359375,
+      "strict_valid_accuracy": 0.943359375,
+      "strict_valid_parent_mean_accuracy": 0.943359375,
+      "p0_accuracy": 0.943359375,
+      "mean_shift_accuracy": 0.943359375,
+      "cross_shift_flip_rate": 0.0,
+      "full_vocab_top1_is_valid_rate": 1.0,
+      "mean_full_vocab_valid_mass": 1.0,
+      "per_feature_accuracy": {
+        "redness": 0.9296875,
+        "brightness": 0.8671875,
+        "contrast": 0.9765625,
+        "detail": 1.0
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.8693181818181818,
+        "tier2_moderate": 0.9715909090909091,
+        "tier3_clear": 0.99375
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.943359375,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.84375,
+            "top_right": 0.875,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          },
+          "brightness": {
+            "top_left": 0.9375,
+            "top_right": 0.9375,
+            "bottom_left": 0.71875,
+            "bottom_right": 0.875
+          },
+          "contrast": {
+            "top_left": 0.96875,
+            "top_right": 0.96875,
+            "bottom_left": 1.0,
+            "bottom_right": 0.96875
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 1.0,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.943359375,
+        "decoupled_pair_both_correct_rate": 0.89453125
+      }
+    },
+    "decoder_layer12_4x4_linear": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.244140625,
+      "parent_mean_accuracy": 0.244140625,
+      "strict_valid_accuracy": 0.0986328125,
+      "strict_valid_parent_mean_accuracy": 0.0986328125,
+      "p0_accuracy": 0.255859375,
+      "mean_shift_accuracy": 0.255615234375,
+      "cross_shift_flip_rate": 0.8971354166666666,
+      "full_vocab_top1_is_valid_rate": 0.330078125,
+      "mean_full_vocab_valid_mass": 0.4166156820853315,
+      "per_feature_accuracy": {
+        "redness": 0.23828125,
+        "brightness": 0.23828125,
+        "contrast": 0.25,
+        "detail": 0.25
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.23295454545454544,
+        "tier2_moderate": 0.23579545454545456,
+        "tier3_clear": 0.265625
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.244140625,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.859375,
+            "top_right": 0.09375,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "brightness": {
+            "top_left": 0.09375,
+            "top_right": 0.859375,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "contrast": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.2421875,
+        "decoupled_pair_both_correct_rate": 0.037760416666666664
+      }
+    },
+    "decoder_layer12_4x4_swapped": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.244140625,
+      "parent_mean_accuracy": 0.244140625,
+      "strict_valid_accuracy": 0.0732421875,
+      "strict_valid_parent_mean_accuracy": 0.0732421875,
+      "p0_accuracy": 0.244140625,
+      "mean_shift_accuracy": 0.244140625,
+      "cross_shift_flip_rate": 0.8971354166666666,
+      "full_vocab_top1_is_valid_rate": 0.330078125,
+      "mean_full_vocab_valid_mass": 0.4166156820853315,
+      "per_feature_accuracy": {
+        "redness": 0.1953125,
+        "brightness": 0.28515625,
+        "contrast": 0.24609375,
+        "detail": 0.25
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.23295454545454544,
+        "tier2_moderate": 0.2585227272727273,
+        "tier3_clear": 0.240625
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.244140625,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.6875,
+            "top_right": 0.09375,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "brightness": {
+            "top_left": 0.21875,
+            "top_right": 0.921875,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "contrast": {
+            "top_left": 0.984375,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.240234375,
+        "decoupled_pair_both_correct_rate": 0.0390625
+      }
+    },
+    "vision_input_4x4_linear": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.248046875,
+      "parent_mean_accuracy": 0.248046875,
+      "strict_valid_accuracy": 0.0,
+      "strict_valid_parent_mean_accuracy": 0.0,
+      "p0_accuracy": 0.244140625,
+      "mean_shift_accuracy": 0.25048828125,
+      "cross_shift_flip_rate": 0.71484375,
+      "full_vocab_top1_is_valid_rate": 0.0,
+      "mean_full_vocab_valid_mass": 0.0007078993370243647,
+      "per_feature_accuracy": {
+        "redness": 0.2421875,
+        "brightness": 0.25,
+        "contrast": 0.25,
+        "detail": 0.25
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.25,
+        "tier2_moderate": 0.25,
+        "tier3_clear": 0.24375
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.248046875,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.0,
+            "top_right": 0.96875,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "brightness": {
+            "top_left": 0.0,
+            "top_right": 1.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "contrast": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.248046875,
+        "decoupled_pair_both_correct_rate": 0.057291666666666664
+      }
+    },
+    "vision_input_4x4_swapped": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.251953125,
+      "parent_mean_accuracy": 0.251953125,
+      "strict_valid_accuracy": 0.0,
+      "strict_valid_parent_mean_accuracy": 0.0,
+      "p0_accuracy": 0.2470703125,
+      "mean_shift_accuracy": 0.251953125,
+      "cross_shift_flip_rate": 0.71484375,
+      "full_vocab_top1_is_valid_rate": 0.0,
+      "mean_full_vocab_valid_mass": 0.0007078993370243647,
+      "per_feature_accuracy": {
+        "redness": 0.2578125,
+        "brightness": 0.25,
+        "contrast": 0.25,
+        "detail": 0.25
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.2471590909090909,
+        "tier2_moderate": 0.25,
+        "tier3_clear": 0.259375
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.251953125,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.0625,
+            "top_right": 0.96875,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "brightness": {
+            "top_left": 0.0,
+            "top_right": 1.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "contrast": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.25,
+        "decoupled_pair_both_correct_rate": 0.055989583333333336
+      }
+    },
+    "layer12_predicted_table_to_b": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.94140625,
+      "parent_mean_accuracy": 0.94140625,
+      "strict_valid_accuracy": 0.94140625,
+      "strict_valid_parent_mean_accuracy": 0.94140625,
+      "p0_accuracy": 0.939453125,
+      "mean_shift_accuracy": 0.94189453125,
+      "cross_shift_flip_rate": 0.004557291666666666,
+      "full_vocab_top1_is_valid_rate": 1.0,
+      "mean_full_vocab_valid_mass": 0.9999997994164005,
+      "per_feature_accuracy": {
+        "redness": 0.9296875,
+        "brightness": 0.8671875,
+        "contrast": 0.96875,
+        "detail": 1.0
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.8636363636363636,
+        "tier2_moderate": 0.9772727272727273,
+        "tier3_clear": 0.9875
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.94140625,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.84375,
+            "top_right": 0.875,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          },
+          "brightness": {
+            "top_left": 0.9375,
+            "top_right": 0.9375,
+            "bottom_left": 0.71875,
+            "bottom_right": 0.875
+          },
+          "contrast": {
+            "top_left": 0.9375,
+            "top_right": 0.96875,
+            "bottom_left": 1.0,
+            "bottom_right": 0.96875
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 1.0,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.94140625,
+        "decoupled_pair_both_correct_rate": 0.89453125
+      }
+    },
+    "layer12_predicted_table_swapped": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.234375,
+      "parent_mean_accuracy": 0.234375,
+      "strict_valid_accuracy": 0.234375,
+      "strict_valid_parent_mean_accuracy": 0.234375,
+      "p0_accuracy": 0.232421875,
+      "mean_shift_accuracy": 0.23291015625,
+      "cross_shift_flip_rate": 0.004557291666666666,
+      "full_vocab_top1_is_valid_rate": 1.0,
+      "mean_full_vocab_valid_mass": 0.9999997994164005,
+      "per_feature_accuracy": {
+        "redness": 0.2265625,
+        "brightness": 0.2265625,
+        "contrast": 0.25,
+        "detail": 0.234375
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.24431818181818182,
+        "tier2_moderate": 0.19318181818181818,
+        "tier3_clear": 0.26875
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.234375,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.15625,
+            "top_right": 0.1875,
+            "bottom_left": 0.28125,
+            "bottom_right": 0.28125
+          },
+          "brightness": {
+            "top_left": 0.15625,
+            "top_right": 0.3125,
+            "bottom_left": 0.1875,
+            "bottom_right": 0.25
+          },
+          "contrast": {
+            "top_left": 0.15625,
+            "top_right": 0.1875,
+            "bottom_left": 0.375,
+            "bottom_right": 0.28125
+          },
+          "detail": {
+            "top_left": 0.15625,
+            "top_right": 0.34375,
+            "bottom_left": 0.15625,
+            "bottom_right": 0.28125
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.234375,
+        "decoupled_pair_both_correct_rate": 0.06770833333333333
+      }
+    },
+    "oracle_numeric_table_to_b": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 1.0,
+      "parent_mean_accuracy": 1.0,
+      "strict_valid_accuracy": 1.0,
+      "strict_valid_parent_mean_accuracy": 1.0,
+      "p0_accuracy": 1.0,
+      "mean_shift_accuracy": 1.0,
+      "cross_shift_flip_rate": 0.0,
+      "full_vocab_top1_is_valid_rate": 1.0,
+      "mean_full_vocab_valid_mass": 0.9999999362626113,
+      "per_feature_accuracy": {
+        "redness": 1.0,
+        "brightness": 1.0,
+        "contrast": 1.0,
+        "detail": 1.0
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 1.0,
+        "tier2_moderate": 1.0,
+        "tier3_clear": 1.0
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 1.0,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 1.0,
+            "top_right": 1.0,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          },
+          "brightness": {
+            "top_left": 1.0,
+            "top_right": 1.0,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          },
+          "contrast": {
+            "top_left": 1.0,
+            "top_right": 1.0,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 1.0,
+            "bottom_left": 1.0,
+            "bottom_right": 1.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 1.0,
+        "decoupled_pair_both_correct_rate": 1.0
+      }
+    },
+    "structured_ja_2048": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.859375,
+      "parent_mean_accuracy": 0.859375,
+      "strict_valid_accuracy": 0.859375,
+      "strict_valid_parent_mean_accuracy": 0.859375,
+      "p0_accuracy": 0.8603515625,
+      "mean_shift_accuracy": 0.85888671875,
+      "cross_shift_flip_rate": 0.017578125,
+      "full_vocab_top1_is_valid_rate": 1.0,
+      "mean_full_vocab_valid_mass": 0.9999955379171297,
+      "per_feature_accuracy": {
+        "redness": 0.9609375,
+        "brightness": 0.78125,
+        "contrast": 0.8828125,
+        "detail": 0.8125
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.7386363636363636,
+        "tier2_moderate": 0.8806818181818182,
+        "tier3_clear": 0.96875
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.859375,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 1.0,
+            "top_right": 0.96875,
+            "bottom_left": 0.96875,
+            "bottom_right": 0.90625
+          },
+          "brightness": {
+            "top_left": 0.875,
+            "top_right": 0.8125,
+            "bottom_left": 0.6875,
+            "bottom_right": 0.75
+          },
+          "contrast": {
+            "top_left": 0.84375,
+            "top_right": 0.84375,
+            "bottom_left": 0.90625,
+            "bottom_right": 0.9375
+          },
+          "detail": {
+            "top_left": 0.84375,
+            "top_right": 0.75,
+            "bottom_left": 0.875,
+            "bottom_right": 0.78125
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.859375,
+        "decoupled_pair_both_correct_rate": 0.7434895833333334
+      }
+    },
+    "none_text": {
+      "questions": 512,
+      "images": 128,
+      "parents": 128,
+      "accuracy": 0.25,
+      "parent_mean_accuracy": 0.25,
+      "strict_valid_accuracy": 0.0,
+      "strict_valid_parent_mean_accuracy": 0.0,
+      "p0_accuracy": 0.25,
+      "mean_shift_accuracy": 0.25,
+      "cross_shift_flip_rate": 0.8333333333333333,
+      "full_vocab_top1_is_valid_rate": 0.0,
+      "mean_full_vocab_valid_mass": 0.0010909408365478157,
+      "per_feature_accuracy": {
+        "redness": 0.25,
+        "brightness": 0.25,
+        "contrast": 0.25,
+        "detail": 0.25
+      },
+      "per_tier_accuracy": {
+        "tier1_subtle": 0.25,
+        "tier2_moderate": 0.25,
+        "tier3_clear": 0.25
+      },
+      "balanced_4x4_macro": {
+        "balanced_macro_accuracy": 0.25,
+        "populated_cells": 16,
+        "total_cells": 16,
+        "cell_counts": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "cell_accuracies": {
+          "redness": {
+            "top_left": 0.0,
+            "top_right": 1.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "brightness": {
+            "top_left": 0.0,
+            "top_right": 1.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "contrast": {
+            "top_left": 0.0,
+            "top_right": 1.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          },
+          "detail": {
+            "top_left": 1.0,
+            "top_right": 0.0,
+            "bottom_left": 0.0,
+            "bottom_right": 0.0
+          }
+        }
+      },
+      "same_image_feature_contrasts": {
+        "images": 128,
+        "total_decoupled_pairs": 768,
+        "has_decoupled_pairs": true,
+        "single_feature_shortcut_accuracy": {
+          "redness": 0.25,
+          "brightness": 0.25,
+          "contrast": 0.25,
+          "detail": 0.25
+        },
+        "constant_quadrant_accuracy": {
+          "top_left": 0.25,
+          "top_right": 0.25,
+          "bottom_left": 0.25,
+          "bottom_right": 0.25
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0,
+        "best_question_blind_accuracy": 0.25,
+        "overall_accuracy": 0.25,
+        "decoupled_pair_both_correct_rate": 0.041666666666666664
+      }
+    }
+  },
+  "train_metas": {
+    "decoder_layer12_4x4_linear": {
+      "in_dim": 3840,
+      "out_dim": 3840,
+      "params": 14749440,
+      "epochs_run": 5,
+      "best_dev_loss": 2.017093,
+      "history": [
+        {
+          "epoch": 1,
+          "train_loss": 2.479173,
+          "dev_loss": 2.367714
+        },
+        {
+          "epoch": 2,
+          "train_loss": 2.240275,
+          "dev_loss": 2.200132
+        },
+        {
+          "epoch": 3,
+          "train_loss": 2.140089,
+          "dev_loss": 2.171793
+        },
+        {
+          "epoch": 4,
+          "train_loss": 2.085409,
+          "dev_loss": 2.094687
+        },
+        {
+          "epoch": 5,
+          "train_loss": 2.129915,
+          "dev_loss": 2.017093
+        }
+      ],
+      "scalar_embed_scale": 61.967734,
+      "target_emb_rms_scaled": 1.031678,
+      "logits_via_model_softcapping": true
+    },
+    "vision_input_4x4_linear": {
+      "in_dim": 3840,
+      "out_dim": 3840,
+      "params": 14749440,
+      "epochs_run": 5,
+      "best_dev_loss": 1.95089,
+      "history": [
+        {
+          "epoch": 1,
+          "train_loss": 2.449612,
+          "dev_loss": 2.252412
+        },
+        {
+          "epoch": 2,
+          "train_loss": 2.187008,
+          "dev_loss": 2.146837
+        },
+        {
+          "epoch": 3,
+          "train_loss": 2.132459,
+          "dev_loss": 2.125866
+        },
+        {
+          "epoch": 4,
+          "train_loss": 2.037163,
+          "dev_loss": 2.079314
+        },
+        {
+          "epoch": 5,
+          "train_loss": 2.015788,
+          "dev_loss": 1.95089
+        }
+      ],
+      "scalar_embed_scale": 61.967734,
+      "target_emb_rms_scaled": 1.031678,
+      "logits_via_model_softcapping": true
+    }
+  },
+  "eval_batch_size": 4,
+  "peak_reserved_bytes": 32335986688,
+  "max_step_peak_reserved_bytes": 32335986688,
+  "vram_limit_bytes": 36044976947,
+  "limit_bytes": 36044976947
+}
