@@ -78,11 +78,9 @@ Step 1 は、分割テンプレートへ B 自身のトークン埋め込みを�
 | `pred16_mlp_slots_minus_swapped` | `+0.670573` | `[+0.623047, +0.716797]` | `[+0.603516, +0.734375]` | 正方向（`mlp > swapped`） |
 | `pred16_text_minus_text_swapped` | `+0.699219` | `[+0.654297, +0.742188]` | `[+0.636719, +0.757812]` | 正方向（`text > swapped`） |
 
-`pred16_text_minus_mlp_slots`（`+0.030599`）は非補正の 95% CI では `[+0.007812, +0.054688]` と `0` を上回ったものの、事前登録した Bonferroni `m=8` の 99.375% CI では `[-0.000651, +0.063802]` と `0` をまたいだため、Bonferroni 補正下の差の方向は未判定となる。
-
 ### 変換器学習・プローブ一致・交換期待値の診断を示す
 
-- 連続スロット変換器学習（`dev` 上、`scalar_embed_scale=61.967734`、`scaled_emb_rms=1.031678`）:
+- 連続スロット変換器学習（`train` の8分割親非重複 OOF 丸め後予測値16個で学習し `dev` 損失で早期停止・選定、`scalar_embed_scale=61.967734`、`scaled_emb_rms=1.031678`）:
   - `linear16`: `1,044,480` パラメータ、`epochs_run=30`、`best_epoch=30`、`best_dev_loss=1.607145`、`train_loss_at_best_epoch=0.853562`、`final_train_loss=0.853562`
   - `mlp16_rms`: `7,927,952` パラメータ、`epochs_run=22`、`best_epoch=16`、`best_dev_loss=0.374358`、`train_loss_at_best_epoch=0.032104`、`final_train_loss=0.006753`、`slot_scale`（平均 `1.024053`、範囲 `[0.926438, 1.111947]`、初期 `1.031678`）
 - 厳密均衡下（`latin_square_exact_32=true`）の全127他親留去交換期待値 `(32 - s_i) / 127`:
@@ -141,6 +139,7 @@ Step 1 は、分割テンプレートへ B 自身のトークン埋め込みを�
 
 - `v5_eval`（`128` 親）は PR #5 で観測済みのデータ群であり、未見の確認用評価群ではないため、汎化性能の最終確定や正式なゲート判定はできない。
 - PR #6 では中間の16次元リッジ回帰予測値（`pred16`）を連続スロット変換器の入力に用いたため、中間の教師あり16値予測を介さずに生の `decoder_layer12_4x4`（`[16, 3,840]`）から直接 `[16, 3,840]` へ写像する end-to-end 変換器でも同等の正答率が得られるかは判断できない。
+- `linear16` は事前登録上限の `epochs_run=30`（`best_epoch=30`、26〜30エポックの `dev` 損失 `1.609682`→`1.607145`）で訓練損失が減少途中のまま終了したため、30エポックを超える学習や別最適化条件でのアフィン線形写像の上限は判断できない。
 - `pred16_text_minus_mlp_slots` は Bonferroni `m=8` の 99.375% CI が `0` をまたぐため、テキスト表と `mlp16_rms` 連続スロットの優劣は未判定である。
 - `controlled_768` の4属性単射刺激および単一の凍結モデル（`gemma4_12b`）を対象としたため、自然言語一般の表現容量上限、無加工自然写真、他モデル・別層、および人手による印象評価への一般化は判断できない。
 
@@ -153,7 +152,7 @@ Step 1 は、分割テンプレートへ B 自身のトークン埋め込みを�
 
 ## CPU 検証コマンドと成果物ハッシュを記録する
 
-以下のコマンドで凍結済み `v5c_pr6` の CPU 照合（純粋 LF、全 SHA-256、`shift_logits` からの全シフト勝者・`avg_logit_winners`・`shift_letter_winners`・得点再計算、Step 1 一致数再計算、置換写像の全単射性、および8対ブートストラップ CI 再計算）を実行できる。
+研究者は以下のコマンドで凍結済み `v5c_pr6` の CPU 照合（純粋 LF、マニフェスト・事前登録票・`dev_start_check.json`・`dev_receiver_input_selection.json`・`eval_parents.csv`・`receiver_input_eval_details.json` のバイト列 SHA-256 再計算、`extract_summary_v5_eval.json` の `prereg_sha256` 等メタ項目照合、管理外 `.pt` 2件の記録ハッシュ一致検査、`shift_logits` からの全シフト勝者・`avg_logit_winners`・`shift_letter_winners`・得点再計算、Step 1 一致数再計算、置換写像の全単射性、および8対ブートストラップ CI 再計算）を実行できる。
 
 ```sh
 python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json

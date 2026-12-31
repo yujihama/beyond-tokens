@@ -1,6 +1,6 @@
 # PR #6 外部レビュー対応記録
 
-PR #6（`study/v5-receiver-input-pr6`、起点: `0de1cf41e86876f3b6f647f5837dfd0c16d50f4a`）では、PR #5 オーナーレビュー（`pullrequestreview-6573050766`）のインライン指摘6件および受信側B入力方法検証ハーネスをコミット `8059ad67a269eb5d9e859b4a047da55b37d3bf5f` で実装し、Round 1 外部コードレビュー2件（コミット `3183d6c971aa7882667161ea9e2542de77a197fa`）と Round 2 差分コードレビュー2件（コミット `b575fa368444d1120f515f35ce0c4725fe535c9c`）で全指摘を解消したうえで、Stage C 事前登録票をコミット `3739077f442ecf573e1c6fc8c7a7e8eb2fa0ee0c` として凍結しました。凍結済み PR #1〜#5 の全成果物およびブランチ（`study/visual-communication-pr4`、`study/v5-bottleneck-pr5`）は変更されていません。
+PR #6（`study/v5-receiver-input-pr6`、起点: `0de1cf41e86876f3b6f647f5837dfd0c16d50f4a`）では、PR #5 オーナーレビュー（`pullrequestreview-6573050766`）のインライン指摘6件および受信側B入力方法検証ハーネスをコミット `8059ad67a269eb5d9e859b4a047da55b37d3bf5f` で実装し、Round 1 外部コードレビュー2件（コミット `3183d6c971aa7882667161ea9e2542de77a197fa`）と Round 2 差分コードレビュー2件（コミット `b575fa368444d1120f515f35ce0c4725fe535c9c`）で全指摘を解消したうえで、Stage C 事前登録票をコミット `3739077f442ecf573e1c6fc8c7a7e8eb2fa0ee0c` として凍結した。Stage D の `v5_eval` 実測および Stage E 実測報告コミット（`e134b7dadc17df74cd35d88106dd25575a2b0012`）の後、事後監査2件を実施して報告書の表記指摘を反映した。凍結済み PR #1〜#5 の全成果物およびブランチ（`study/visual-communication-pr4`、`study/v5-bottleneck-pr5`）は変更されていない。
 
 ## 対象レビュー（原文リンク）
 
@@ -8,8 +8,8 @@ PR #6（`study/v5-receiver-input-pr6`、起点: `0de1cf41e86876f3b6f647f5837dfd0
 - [PR #6 Code Review R1 (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:84367a1e367bce09e365ce0bb18b912a8f1f05a688dce8be8fe51793feb49ded)
 - [PR #6 Code Review R2 Delta (GPT-6.3-Astra)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:15914f2d15aff46388742cc1db60ad58f9b6efafb50f87c9a67231867f5f2b97)
 - [PR #6 Code Review R2 Delta (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:15aed58434e8bf15a0f3d0f0fba5ef6321633fff4c8664aadc7b91a0b37b0a06)
-
-Stage D 実測成果物に対する事後監査レビューは、コーディネーターが追加実施を指示した場合に本節へ追記します。
+- [PR #6 Post-GPU Artifact Audit (GPT-6.3-Astra)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:b5450878ea0222fc5a206f0057ca3d9dceac16923af2ddb8e727238ce906c432)
+- [PR #6 Post-GPU Artifact Audit (Claude Fable 5.2)](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:8303f00ce75f028a2cc5c22db4840edd73ef2139a0f01900763dd5c53c18536c)
 
 ## PR #5 オーナーレビュー（`pullrequestreview-6573050766`）6件への初期対応（`8059ad67`）
 
@@ -56,7 +56,17 @@ Stage D 実測成果物に対する事後監査レビューは、コーディネ
 | `R2-F2` (`P2-2`) | Fable | `env_sig`・`gen_batch_size` 同時不一致時に `prereg_sha256` 不一致が隠蔽される順序 | 採択・修正済み。`_gen_row_matches_context` と `_signal_obj_matches_context` の先頭で `expected_prereg_sha` を検査 |
 | `R2-F3` (`P2-3`) | Fable | `receiver-input-eval` 開始時の `start_check_prompt_sha256` 未照合 | 採択・修正済み。`_load_colab_model` 直後に `dev_start_check.json` の署名一致を検査（旧 PR #4/#5 互換維持） |
 
-## 検証結果（`b575fa36` 時点・および Stage D 実測後）
+## Stage D/E 成果物・実測報告の事後監査指摘と対応
+
+| ID | レビュー元 | 指摘概要 | 判定・修正内容 |
+| --- | --- | --- | --- |
+| `PG-A1` (`P2-1`) | Astra | [visual_v5_receiver_input_pr6.md](../visual_v5_receiver_input_pr6.md) の変換器学習データ表記（`dev` 上）の不正確さ | 採択・修正済み。`train` 8分割親非重複 OOF 丸め後予測値16個で学習し `dev` 損失で早期停止・選定した旨へ修正 |
+| `PG-A2` (`P2-2`) | Astra | CPU `--verify` 照合範囲の表記（全 SHA-256）と実検査対象の乖離 | 採択・修正済み。バイト列 SHA-256 再計算対象、`extract_summary_v5_eval.json` のメタ項目照合、および管理外 `.pt` 2件の記録ハッシュ一致検査を区別して明記 |
+| `PG-F0` (`0` 件) | Fable | 成果物・数値・再計算の総合監査（P0〜P2 欠陥なし） | 確認済み。管理14ファイル SHA-256、`--verify`、全10条件、`m=8` 20万回再計算、属性別分布、置換 `shift_logits`、事後24順列 `492/512`、PR #5 不変性を確認 |
+| `PG-F1` (`P3-2`) | Fable | `pred16_text_minus_mlp_slots` の未判定記述が表直後と判断できない範囲で重複 | 採択・修正済み。ブートストラップ表直後の重複段落を削除し、表と判断できない範囲の各1回へ整理 |
+| `PG-F2` (`P3-3`) | Fable | `linear16` が上限 `epochs_run=30`（`best_epoch=30`）で終了した制約の未記載 | 採択・修正済み。26〜30エポックの `dev` 損失 `1.609682`→`1.607145` を実データで確認し、判断できない範囲へ追記 |
+
+## 検証結果（`b575fa36` 時点・および Stage D 後）
 
 - Python 全単体テスト（`unittest discover -s tests -v`）: `152/152` 通過
 - Node.js トラッカーテスト（`node tests/test_tracker.js`）: 通過
