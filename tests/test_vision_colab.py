@@ -496,6 +496,19 @@ class TestSignedRednessWinnerQuantProbeAndV6(unittest.TestCase):
             oracle,
         )
         self.assertEqual(wr_tie_mismatch["per_feature"]["brightness"]["status"], "contradictory_winner")
+        # Round 1 JA auxiliary scoring refinements (ja_winner_recovery_v6):
+        for sent, exp_status, exp_pred in (
+            ("最も明るいのは左上というわけではありません。", "missing_winner", None),
+            ("最も明るいのは左上とは言えません。", "missing_winner", None),
+            ("最も明るいのは左上とは限りません。", "missing_winner", None),
+            ("最も明るいのは左上と右下というわけではありません。", "missing_winner", None),
+            ("左上が最も明るいことは間違いありません。", "unique_winner", "top_left"),
+            ("左上が最も明るいのではないでしょうか。", "unique_winner", "top_left"),
+            ("左上が最も明るいものの影も少ない。", "unique_winner", "top_left"),
+        ):
+            wr_r1 = cv5.audit_japanese_text_winner_recovery(sent, oracle)
+            self.assertEqual(wr_r1["per_feature"]["brightness"]["status"], exp_status, sent)
+            self.assertEqual(wr_r1["per_feature"]["brightness"]["pred_winner"], exp_pred, sent)
 
     def test_quant_packet_exact_bytes_and_probe(self):
         rng = np.random.default_rng(7)
@@ -2245,9 +2258,28 @@ class TestBottleneckCompareHarness(unittest.TestCase):
                 f"derangement_map_sha256={der_sha}",
                 f"rounding_rule={cv5.BOTTLENECK_ROUNDING_RULE}",
                 f"bonferroni_m={cv5.BOTTLENECK_BONFERRONI_M}",
+                "ridge_alpha=1.0",
+                "gen_batch_size=1",
+                "eval_batch_size=4",
                 *cv5.BOTTLENECK_PRIMARY_ARMS,
             ]
             pr_p.write_bytes(("\n".join(pr_lines) + "\n").encode("utf-8"))
+
+            # 4a) Prereg parameter mismatch checks (ridge_alpha, gen_batch_size, eval_batch_size)
+            for kw_bad, rx_err in (
+                ({"ridge_alpha": 2.0}, "ridge_alpha"),
+                ({"gen_batch_size": 4}, "gen_batch_size"),
+                ({"eval_batch_size": 1}, "eval_batch_size"),
+            ):
+                with self.assertRaisesRegex(ValueError, rx_err):
+                    cv5._check_bottleneck_eval_prereqs(
+                        out_dir=out_task, exp_out_model_dir=out_model,
+                        adapter_path=cache_root / "adapters_bottleneck_gemma4_12b_controlled_768.pt",
+                        ridge_path=cache_root / "ridge_probe_gemma4_12b_controlled_768.pt",
+                        manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768",
+                        prereg_path_arg=pr_p, derangement_seed=cv5.DERANGEMENT_SEED,
+                        derangement_map_sha256=der_sha, exp_id=exp_id, **kw_bad,
+                    )
 
             # 4) Reject missing dev_start_check.json even with force_diagnostic=True
             sc_backup = (out_model / "dev_start_check.json").read_bytes()
@@ -2334,6 +2366,61 @@ class TestBottleneckCompareHarness(unittest.TestCase):
             cv5._write_json_lf(sum_p, bad_s3)
             with self.assertRaisesRegex(ValueError, "derangement_map_sha256"):
                 cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            # 7b) Round 1 Astra P1-2 + Fable #2 comprehensive tamper checks:
+            for mut_fn, rx_err in (
+                (lambda d: d["arms"]["none_text"].__setitem__("accuracy", 0.0), "accuracy mismatch"),
+                (lambda d: d.__setitem__("dev_start_check_sha256", "bad"), "dev_start_check_sha256"),
+                (lambda d: d.__setitem__("ridge_alpha", 99.0), "ridge_alpha"),
+                (lambda d: d.__setitem__("eval_batch_size", 1), "eval_batch_size"),
+                (lambda d: d.__setitem__("gen_batch_size", 2), "gen_batch_size"),
+                (lambda d: d["loo_donor_expectation"]["layer12_predicted_table_to_b"].__setitem__("mean_loo_expectation_empirical", 0.5), "loo_donor_expectation"),
+            ):
+                bad_s = json.loads(orig_sum_bytes.decode("utf-8"))
+                mut_fn(bad_s)
+                cv5._write_json_lf(sum_p, bad_s)
+                with self.assertRaisesRegex(ValueError, rx_err):
+                    cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+                sum_p.write_bytes(orig_sum_bytes)
+
+            # Tamper raw_predicted_values inside transmitted_messages_eval.json
+            bad_tr_rv = json.loads(orig_tr_bytes.decode("utf-8"))
+            bad_tr_rv["images"][0]["raw_predicted_values"]["redness"]["top_left"] += 0.5
+            new_rv_sha = cv5._write_json_lf(trans_p, bad_tr_rv)
+            bad_s_rv = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s_rv["transmitted_messages_sha256"] = new_rv_sha
+            cv5._write_json_lf(sum_p, bad_s_rv)
+            with self.assertRaisesRegex(ValueError, "rounded_predicted_values mismatch"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            trans_p.write_bytes(orig_tr_bytes)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            # Tamper per_question score inside transmitted_messages_eval.json
+            bad_tr_pq = json.loads(orig_tr_bytes.decode("utf-8"))
+            bad_tr_pq["images"][0]["per_question"]["redness"]["none_text"]["score"] = 0.0
+            bad_tr_pq["images"][0]["per_question"]["redness"]["none_text"]["shift_scores"][0] = 0.0
+            new_pq_sha = cv5._write_json_lf(trans_p, bad_tr_pq)
+            bad_s_pq = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s_pq["transmitted_messages_sha256"] = new_pq_sha
+            cv5._write_json_lf(sum_p, bad_s_pq)
+            with self.assertRaisesRegex(ValueError, "shift_scores"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            trans_p.write_bytes(orig_tr_bytes)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            # Tamper message_stats.json
+            msg_p = out_task / "message_stats.json"
+            orig_ms_bytes = msg_p.read_bytes()
+            bad_ms = json.loads(orig_ms_bytes.decode("utf-8"))
+            bad_ms["message_stats"]["structured_ja_2048"]["mean_wire_utf8_bytes"] += 1.0
+            new_ms_sha = cv5._write_json_lf(msg_p, bad_ms)
+            bad_s_ms = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s_ms["message_stats_sha256"] = new_ms_sha
+            cv5._write_json_lf(sum_p, bad_s_ms)
+            with self.assertRaisesRegex(ValueError, "message_stats.structured_ja_2048"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            msg_p.write_bytes(orig_ms_bytes)
             sum_p.write_bytes(orig_sum_bytes)
 
             # 8) H2 on bottleneck-compare: missing step_peak_reserved_bytes in signal cache rejected

@@ -363,17 +363,119 @@ class TestCommonsMetadataCacheAndMerkle(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             cache_path = Path(tmp) / "commons_cache.json"
-            pages = cd.fetch_commons_metadata([1001, 1002], cache_path, batch_size=40, sleep_sec=0.0, api_query_fn=fake_api)
+            pages = cd.fetch_commons_metadata(
+                [1001, 1002], cache_path, batch_size=40, sleep_sec=0.0, api_query_fn=fake_api, strict=False
+            )
             self.assertEqual(len(calls), 1)
             self.assertEqual(pages["1001"]["extmetadata"]["ObjectName"], "Sample Obj")
             self.assertTrue(pages["1002"]["missing"])
+            self.assertEqual(pages["1002"]["fetch_error"], "omitted_from_response")
             # Pure LF check.
             self.assertNotIn(b"\r", cache_path.read_bytes())
 
-            # Second call hits cache with zero API requests.
-            pages2 = cd.fetch_commons_metadata([1001, 1002], cache_path, batch_size=40, sleep_sec=0.0, api_query_fn=fake_api)
+            # Second call for valid cached page 1001 hits cache with zero API requests.
+            pages2 = cd.fetch_commons_metadata([1001], cache_path, batch_size=40, sleep_sec=0.0, api_query_fn=fake_api)
             self.assertEqual(len(calls), 1)
             self.assertEqual(pages2["1001"]["wikitext"], "{{Artwork|accession number=12.34.56}}")
+
+    def test_fetch_commons_metadata_strict_fails_closed_on_missing_or_error(self) -> None:
+        def omitted_api(params: dict[str, str]) -> dict[str, object]:
+            return {
+                "query": {
+                    "pages": [
+                        {
+                            "pageid": 1001,
+                            "title": "File:Sample.jpg",
+                            "revisions": [{"slots": {"main": {"content": "{{Information}}"}}}],
+                            "imageinfo": [{"extmetadata": {"Artist": {"value": "Alice"}}}],
+                        }
+                    ]
+                }
+            }
+
+        def missing_revs_api(params: dict[str, str]) -> dict[str, object]:
+            return {
+                "query": {
+                    "pages": [
+                        {
+                            "pageid": 1003,
+                            "title": "File:NoRevs.jpg",
+                            "imageinfo": [{"extmetadata": {"Artist": {"value": "Bob"}}}],
+                        }
+                    ]
+                }
+            }
+
+        def failing_api(params: dict[str, str]) -> dict[str, object]:
+            raise RuntimeError("http 503")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache1 = Path(tmp) / "c1.json"
+            with self.assertRaisesRegex(RuntimeError, "1002"):
+                cd.fetch_commons_metadata([1001, 1002], cache1, sleep_sec=0.0, api_query_fn=omitted_api, strict=True)
+            saved1 = json.loads(cache1.read_text(encoding="utf-8"))
+            self.assertEqual(saved1["pages"]["1002"]["fetch_error"], "omitted_from_response")
+
+            cache2 = Path(tmp) / "c2.json"
+            with self.assertRaisesRegex(RuntimeError, "1003"):
+                cd.fetch_commons_metadata([1003], cache2, sleep_sec=0.0, api_query_fn=missing_revs_api, strict=True)
+            saved2 = json.loads(cache2.read_text(encoding="utf-8"))
+            self.assertEqual(saved2["pages"]["1003"]["fetch_error"], "missing_revisions")
+
+            cache3 = Path(tmp) / "c3.json"
+            with self.assertRaisesRegex(RuntimeError, "1004"):
+                cd.fetch_commons_metadata([1004], cache3, sleep_sec=0.0, api_query_fn=failing_api, strict=True)
+            saved3 = json.loads(cache3.read_text(encoding="utf-8"))
+            self.assertIn("http 503", saved3["pages"]["1004"]["fetch_error"])
+
+    def test_build_v3_dataset_fails_closed_on_incomplete_commons_meta(self) -> None:
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_p = Path(tmp)
+            fake_cache = tmp_p / "v3_cache"
+            fake_cache.mkdir()
+            bad_commons = tmp_p / "commons_bad.json"
+            bad_commons.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "pages": {
+                            "10": {
+                                "pageid": 10,
+                                "title": "File:Broken.jpg",
+                                "missing": False,
+                                "fetch_error": "http 500",
+                                "wikitext": "",
+                                "extmetadata": {},
+                            }
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            fake_hist = {
+                "v5_records": [{"wikimedia_pageid": 10, "title": "File:Broken.jpg", "split": "train"}],
+                "v2_records": [],
+                "all_pageids": {10},
+            }
+            fake_cands = [{"pageid": 20, "title": "File:Fresh.jpg", "stratum": "indoor"}]
+            with (
+                mock.patch.object(cd, "load_initial_v5_bans", return_value={"raw_file_sha256": set(), "srgb_448_sha256": set()}),
+                mock.patch.object(cd, "load_historical_parent_records", return_value=fake_hist),
+                mock.patch.object(cd, "_load_v2_natural_vectors", return_value={}),
+                mock.patch.object(cd, "_merge_candidate_ledgers", return_value=fake_cands),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "10.*fetch_error|20.*not_in_cache"):
+                    cd.build_v3_dataset(
+                        cache_root=fake_cache,
+                        manifest_out=tmp_p / "m.json",
+                        audit_out=tmp_p / "a.json",
+                        commons_cache_path=bad_commons,
+                        dedup_commons_api=False,
+                        require_complete_commons_meta=True,
+                    )
 
     def test_canonical_rgb_merkle_sha256_order_invariant(self) -> None:
         h1 = cd.canonical_rgb_merkle_sha256({"b": "222", "a": "111"})

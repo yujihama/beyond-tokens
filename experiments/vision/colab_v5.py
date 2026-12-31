@@ -209,12 +209,21 @@ _FEATURE_PATTERNS = {
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
 _CONTRASTIVE_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)")
-_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではない|ではありません|じゃない|じゃありません)")
+_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(
+    r"^\s*(?:(?:という)?わけでは(?:ない|ありません)|(?:という)?わけじゃ(?:ない|ありません)"
+    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限(?:らない|りません)"
+    r"|では(?:ない|ありません)(?!でしょうか)|じゃ(?:ない|ありません)(?!でしょうか))"
+)
 _PREDICATE_NEG_RE = re.compile(
-    r"(?:わけでは(?:ない|ありません)|わけじゃ(?:ない|ありません)"
-    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限ら(?:ない|ません)"
-    r"|では(?:ない|ありません)|じゃ(?:ない|ありません)"
-    r"|でなく|ではなく|じゃなく|ません|ない(?![がで]))"
+    r"(?:(?:という)?わけでは(?:ない|ありません)|(?:という)?わけじゃ(?:ない|ありません)"
+    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限(?:らない|りません)"
+    r"|では(?:ない|ありません)(?!でしょうか)|じゃ(?:ない|ありません)(?!でしょうか)"
+    r"|でなく|ではなく|じゃなく"
+    r"|(?<!間違いあり)(?<!違いあり)(?<!疑いあり)(?<!問題あり)ません"
+    r"|(?:く|では|じゃ|も|は)(?<!間違いは)(?<!疑いは)(?<!問題は)ない(?![がで]|でしょうか))"
+)
+_SECONDARY_TOPIC_MO_RE = re.compile(
+    r"(?<!こと)(?<!もの)(?<!わけ)(?<!の)[一-龥ァ-ヶー]{1,8}も(?=[一-龥ァ-ヶーぁ-ん])"
 )
 _COORD_QUAD_JOINER_RE = re.compile(
     r"^\s*(?:と|や|・|／|/|および|及び|ならびに|または|あるいは|[、，,]\s*(?:および|及び|ならびに)?)\s*$"
@@ -1039,11 +1048,17 @@ def _extract_superlative_claims(
         pair_end = max(ps_en, f_end)
         other_ext = [(s, e) for s, e in all_exts if not (s == ps_st and e == ps_en)]
 
-        # Reject minimum/negative polarity in the local predicate window bounded before comma or next token.
+        # Reject minimum/negative polarity in the local predicate window bounded before comma, adversative connector, secondary topic (も), or next token.
         win_end = min(len(clause), pair_end + 10)
         comma_m = re.search(r"[、，,]", clause[pair_end:win_end])
         if comma_m is not None:
             win_end = min(win_end, pair_end + comma_m.start())
+        pol_adv_m = _ADVERSATIVE_CONNECTOR_RE.search(clause, pair_end, win_end)
+        if pol_adv_m is not None and not pol_adv_m.group(0).startswith(("ません", "ない", "なかった")):
+            win_end = min(win_end, pol_adv_m.start())
+        mo_m = _SECONDARY_TOPIC_MO_RE.search(clause, pair_end, win_end)
+        if mo_m is not None:
+            win_end = min(win_end, mo_m.start())
         for s, _ in other_feats + other_ext + quad_ranges:
             if s >= pair_end:
                 win_end = min(win_end, s)
@@ -4219,6 +4234,9 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
     if "v5_eval" in target_splits:
         prereq_mode = getattr(args, "prereq_mode", "standard")
         if prereq_mode == "bottleneck":
+            gen_bs_pre = int(getattr(args, "gen_batch_size", 1))
+            if gen_bs_pre < 1:
+                raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs_pre}")
             eval_entries_all = sorted([e for e in entries if e["split"] == "v5_eval"], key=lambda x: x["child_id"])
             d_seed = int(getattr(args, "derangement_seed", DERANGEMENT_SEED))
             d_sha = _canonical_json_sha(build_cross_parent_derangement_map(eval_entries_all, seed=d_seed))
@@ -4233,6 +4251,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 prereg_path_arg=args.prereg_path,
                 derangement_seed=d_seed,
                 derangement_map_sha256=d_sha,
+                gen_batch_size=gen_bs_pre,
                 exp_id=args.exp_id,
                 force_diagnostic=bool(getattr(args, "force_diagnostic", False)),
             )
@@ -5544,6 +5563,9 @@ def _check_bottleneck_eval_prereqs(
     prereg_path_arg: str | Path | None,
     derangement_seed: int,
     derangement_map_sha256: str,
+    ridge_alpha: float | None = None,
+    gen_batch_size: int | None = None,
+    eval_batch_size: int | None = None,
     exp_id: str | None = None,
     force_diagnostic: bool = False,
 ) -> dict[str, Any]:
@@ -5624,6 +5646,41 @@ def _check_bottleneck_eval_prereqs(
     ):
         if saved_ridge.get(field) != exp_val:
             raise ValueError(f"Frozen ridge probe cache {field} mismatch")
+    saved_ridge_alpha = saved_ridge.get("ridge_alpha")
+    if isinstance(saved_ridge_alpha, bool) or not isinstance(saved_ridge_alpha, (int, float)) or not math.isfinite(float(saved_ridge_alpha)):
+        raise ValueError(f"Frozen ridge probe cache invalid ridge_alpha: {saved_ridge_alpha!r}")
+    dev_sel_alpha = dev_sel.get("ridge_alpha")
+    if isinstance(dev_sel_alpha, bool) or not isinstance(dev_sel_alpha, (int, float)) or not math.isfinite(float(dev_sel_alpha)):
+        raise ValueError(f"dev_bottleneck_selection.json invalid ridge_alpha: {dev_sel_alpha!r}")
+    if not math.isclose(float(dev_sel_alpha), float(saved_ridge_alpha), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError(
+            f"ridge_alpha mismatch between dev_bottleneck_selection.json ({dev_sel_alpha}) and frozen ridge cache ({saved_ridge_alpha})"
+        )
+    declared_alphas = {float(x) for x in re.findall(r"\bridge_alpha\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)\b", prereg_text)}
+    if len(declared_alphas) != 1 or not math.isclose(next(iter(declared_alphas)), float(saved_ridge_alpha), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError(
+            f"ridge_alpha ({saved_ridge_alpha}) does not match preregistration markdown declarations: {sorted(declared_alphas)!r}"
+        )
+    if ridge_alpha is not None and not math.isclose(float(ridge_alpha), float(saved_ridge_alpha), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError(
+            f"CLI ridge_alpha ({ridge_alpha}) does not match frozen ridge cache ({saved_ridge_alpha})"
+        )
+    declared_gen_bs = {int(x) for x in re.findall(r"\bgen_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    if gen_batch_size is not None:
+        if declared_gen_bs != {int(gen_batch_size)}:
+            raise ValueError(
+                f"gen_batch_size ({gen_batch_size}) does not match preregistration markdown declarations: {sorted(declared_gen_bs)!r}"
+            )
+    elif len(declared_gen_bs) > 1:
+        raise ValueError(f"Conflicting gen_batch_size declarations in preregistration markdown: {sorted(declared_gen_bs)!r}")
+    declared_eval_bs = {int(x) for x in re.findall(r"\beval_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    if eval_batch_size is not None:
+        if declared_eval_bs != {int(eval_batch_size)}:
+            raise ValueError(
+                f"eval_batch_size ({eval_batch_size}) does not match preregistration markdown declarations: {sorted(declared_eval_bs)!r}"
+            )
+    elif len(declared_eval_bs) > 1:
+        raise ValueError(f"Conflicting eval_batch_size declarations in preregistration markdown: {sorted(declared_eval_bs)!r}")
 
     if manifest_sha not in prereg_text:
         raise ValueError("manifest_sha256 missing from preregistration markdown")
@@ -5817,6 +5874,12 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
     saved_ridge = None
     start_ok = False
     start_check_sha = None
+    gen_bs = int(getattr(args, "gen_batch_size", 1))
+    if gen_bs < 1:
+        raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
+    eval_bs = int(getattr(args, "eval_batch_size", 1))
+    if eval_bs < 1:
+        raise ValueError(f"eval_batch_size must be >= 1, got {eval_bs}")
     if split_mode == "v5_eval":
         prereq = _check_bottleneck_eval_prereqs(
             out_dir=out_dir,
@@ -5829,6 +5892,9 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
             prereg_path_arg=args.prereg_path,
             derangement_seed=der_seed,
             derangement_map_sha256=der_map_sha,
+            ridge_alpha=ridge_alpha,
+            gen_batch_size=gen_bs,
+            eval_batch_size=eval_bs,
             exp_id=args.exp_id,
             force_diagnostic=bool(args.force_diagnostic),
         )
@@ -5842,6 +5908,7 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
         saved_adapters = prereq["saved_adapters"]
         ridge_sha = prereq["ridge_sha"]
         saved_ridge = prereq["saved_ridge"]
+        ridge_alpha = float(saved_ridge["ridge_alpha"])
     else:
         if not start_check_path.is_file():
             raise RuntimeError(
@@ -6394,6 +6461,7 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
         "derangement_seed": der_seed,
         "derangement_map_sha256": der_map_sha,
         "ridge_alpha": float(ridge_alpha),
+        "gen_batch_size": int(gen_bs),
         "manifest_sha256": manifest_sha,
         "prereg_path": prereg_posix,
         "prereg_sha256": prereg_sha,
@@ -6536,6 +6604,10 @@ def verify_bottleneck_summary(
     )
     if sc_adopted != scm:
         raise ValueError(f"start_conditions_met ({scm!r}) mismatch against dev_start_check.json ({sc_adopted!r})")
+    if meta.get("dev_start_check_sha256") != sc_sha:
+        raise ValueError(
+            f"dev_start_check_sha256 mismatch: saved={meta.get('dev_start_check_sha256')!r} vs disk={sc_sha!r}"
+        )
 
     dev_sel_name = meta.get("dev_selection_file", "dev_bottleneck_selection.json")
     if not isinstance(dev_sel_name, str) or Path(dev_sel_name).name != dev_sel_name:
@@ -6553,6 +6625,56 @@ def verify_bottleneck_summary(
             or dev_sel.get("model_key") != mk
             or dev_sel.get("task") != task):
         raise ValueError("dev_bottleneck_selection.json metadata mismatch")
+
+    meta_alpha = meta.get("ridge_alpha")
+    if isinstance(meta_alpha, bool) or not isinstance(meta_alpha, (int, float)) or not math.isfinite(float(meta_alpha)):
+        raise ValueError(f"Invalid ridge_alpha in summary.json: {meta_alpha!r}")
+    dev_sel_alpha = dev_sel.get("ridge_alpha")
+    if isinstance(dev_sel_alpha, bool) or not isinstance(dev_sel_alpha, (int, float)) or not math.isfinite(float(dev_sel_alpha)):
+        raise ValueError(f"Invalid ridge_alpha in dev_bottleneck_selection.json: {dev_sel_alpha!r}")
+    if not math.isclose(float(meta_alpha), float(dev_sel_alpha), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError(f"ridge_alpha mismatch between summary.json ({meta_alpha}) and dev_bottleneck_selection.json ({dev_sel_alpha})")
+    declared_alphas = {float(x) for x in re.findall(r"\bridge_alpha\s*[=:]\s*([0-9]+(?:\.[0-9]+)?)\b", prereg_text)}
+    if len(declared_alphas) != 1 or not math.isclose(next(iter(declared_alphas)), float(meta_alpha), rel_tol=0.0, abs_tol=1e-12):
+        raise ValueError(f"ridge_alpha ({meta_alpha}) mismatch against preregistration markdown: {sorted(declared_alphas)!r}")
+
+    meta_eval_bs = meta.get("eval_batch_size")
+    if type(meta_eval_bs) is not int or meta_eval_bs < 1:
+        raise ValueError(f"Invalid eval_batch_size in summary.json: {meta_eval_bs!r}")
+    declared_eval_bs = {int(x) for x in re.findall(r"\beval_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    if declared_eval_bs and declared_eval_bs != {meta_eval_bs}:
+        raise ValueError(f"eval_batch_size ({meta_eval_bs}) mismatch against preregistration markdown: {sorted(declared_eval_bs)!r}")
+
+    declared_gen_bs = {int(x) for x in re.findall(r"\bgen_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    if len(declared_gen_bs) > 1:
+        raise ValueError(f"Conflicting gen_batch_size declarations in preregistration markdown: {sorted(declared_gen_bs)!r}")
+    meta_gen_bs = meta.get("gen_batch_size")
+    if meta_gen_bs is not None:
+        if type(meta_gen_bs) is not int or meta_gen_bs < 1:
+            raise ValueError(f"Invalid gen_batch_size in summary.json: {meta_gen_bs!r}")
+        if declared_gen_bs and declared_gen_bs != {meta_gen_bs}:
+            raise ValueError(f"gen_batch_size ({meta_gen_bs}) mismatch against preregistration markdown: {sorted(declared_gen_bs)!r}")
+    ex_eval_path = summary_path.parent / "extract_summary_v5_eval.json"
+    if ex_eval_path.is_file():
+        ex_doc, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+        if ex_doc.get("gate_verdict_allowed") is not False:
+            raise ValueError("extract_summary_v5_eval.json must have gate_verdict_allowed=false")
+        ex_gbs = ex_doc.get("gen_batch_size")
+        if type(ex_gbs) is not int or ex_gbs < 1:
+            raise ValueError(f"Invalid gen_batch_size in extract_summary_v5_eval.json: {ex_gbs!r}")
+        if meta_gen_bs is not None and ex_gbs != meta_gen_bs:
+            raise ValueError(f"gen_batch_size mismatch: summary.json ({meta_gen_bs}) vs extract_summary_v5_eval.json ({ex_gbs})")
+        if declared_gen_bs and declared_gen_bs != {ex_gbs}:
+            raise ValueError(f"extract_summary_v5_eval.json gen_batch_size ({ex_gbs}) mismatch against preregistration markdown: {sorted(declared_gen_bs)!r}")
+        planned_bs_hist = dict(sorted(
+            (str(k), v)
+            for k, v in Counter(len(chunk) for _, _, chunk, _ in _plan_generation_batches(eval_entries, ex_gbs) for _ in chunk).items()
+        ))
+        if ex_doc.get("actual_gen_batch_sizes") != planned_bs_hist:
+            raise ValueError(
+                f"extract_summary_v5_eval.json actual_gen_batch_sizes mismatch: "
+                f"{ex_doc.get('actual_gen_batch_sizes')!r} vs planned {planned_bs_hist!r}"
+            )
 
     for sha_key in ("adapters_sha256", "ridge_probe_sha256"):
         sv = meta.get(sha_key)
@@ -6601,15 +6723,31 @@ def verify_bottleneck_summary(
     t_imgs = trans_doc.get("images")
     if not isinstance(t_imgs, list) or {im["child_id"] for im in t_imgs} != set(eval_by_cid):
         raise ValueError("transmitted_messages_eval.json child_id set mismatch against manifest v5_eval")
+    t_imgs_by_cid = {im["child_id"]: im for im in t_imgs}
     raw_map: dict[str, Any] = {}
     rnd_map: dict[str, Any] = {}
-    for im in t_imgs:
-        cid = im["child_id"]
+    tx_text_arms = ("structured_ja_2048", "layer12_predicted_table_to_b", "oracle_numeric_table_to_b")
+    tx_text_buckets: dict[str, list[dict[str, Any]]] = {a: [] for a in tx_text_arms}
+    tx_prompt_lens: dict[str, list[int]] = {a: [] for a in tx_text_arms}
+    tx_records_by_arm: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in eval_entries:
+        cid = e["child_id"]
+        im = t_imgs_by_cid[cid]
         if im.get("donor_child_id") != exp_donors[cid]:
             raise ValueError(f"transmitted_messages_eval.json donor_child_id mismatch for {cid!r}")
-        raw_map[cid] = im["raw_predicted_values"]
-        rnd_map[cid] = im["rounded_predicted_values"]
-        for t_arm in ("structured_ja_2048", "layer12_predicted_table_to_b", "oracle_numeric_table_to_b"):
+        raw_vals = im["raw_predicted_values"]
+        rnd_vals = im["rounded_predicted_values"]
+        raw_map[cid] = raw_vals
+        rnd_map[cid] = rnd_vals
+        exp_pt_txt, exp_rnd = build_numeric_table_text_from_values(raw_vals)
+        if rnd_vals != exp_rnd:
+            raise ValueError(f"rounded_predicted_values mismatch against raw_predicted_values for {cid!r}")
+        if im["layer12_predicted_table_to_b"]["text"] != exp_pt_txt:
+            raise ValueError(f"layer12_predicted_table_to_b text mismatch against raw_predicted_values for {cid!r}")
+        exp_ot_txt = build_numeric_table_text(e["oracles"])
+        if im["oracle_numeric_table_to_b"]["text"] != exp_ot_txt:
+            raise ValueError(f"oracle_numeric_table_to_b text mismatch against manifest oracles for {cid!r}")
+        for t_arm in tx_text_arms:
             t_obj = im[t_arm]
             txt = t_obj["text"]
             wire = f"{JA_SENDER_HEADER}{txt}\n" if txt else ""
@@ -6617,6 +6755,63 @@ def verify_bottleneck_summary(
                 raise ValueError(f"body_utf8_bytes mismatch for {cid}/{t_arm}")
             if t_obj["wire_utf8_bytes"] != len(wire.encode("utf-8")):
                 raise ValueError(f"wire_utf8_bytes mismatch for {cid}/{t_arm}")
+            exp_wr = audit_japanese_text_winner_recovery(txt, e["oracles"])
+            if t_obj.get("ja_winner_recovery_v6") != exp_wr:
+                raise ValueError(f"ja_winner_recovery_v6 mismatch for {cid}/{t_arm}")
+            tx_text_buckets[t_arm].append({"child_id": cid, **t_obj})
+            if isinstance(t_obj.get("receiver_total_prompt_tokens"), list):
+                tx_prompt_lens[t_arm].extend(int(x) for x in t_obj["receiver_total_prompt_tokens"])
+
+        pq = im.get("per_question")
+        if not isinstance(pq, Mapping):
+            raise ValueError(f"transmitted_messages_eval.json missing per_question for {cid!r}")
+        for feat in FEATURES:
+            fq = pq.get(feat)
+            if not isinstance(fq, Mapping):
+                raise ValueError(f"per_question missing feature {feat!r} for {cid!r}")
+            gold = e["oracles"][feat]["argmax"]
+            if fq.get("gold_quadrant") != gold:
+                raise ValueError(f"per_question gold_quadrant mismatch for {cid!r}/{feat!r}")
+            for an in fq:
+                if an == "gold_quadrant":
+                    continue
+                q_ent = fq[an]
+                if an == "layer12_probe_direct_argmax":
+                    exp_sc, exp_ws = _tie_aware_score({q: float(raw_vals[feat][q]) for q in QUADRANTS}, gold)
+                    if not math.isclose(float(q_ent["score"]), exp_sc, rel_tol=0.0, abs_tol=1e-12):
+                        raise ValueError(f"probe direct score mismatch for {cid!r}/{feat!r}")
+                    if q_ent.get("pred_quadrant") != (exp_ws[0] if len(exp_ws) == 1 else None):
+                        raise ValueError(f"probe direct pred_quadrant mismatch for {cid!r}/{feat!r}")
+                elif an == "layer12_probe_rounded_6dec_argmax":
+                    exp_sc, exp_ws = _tie_aware_score({q: float(rnd_vals[feat][q]) for q in QUADRANTS}, gold)
+                    if not math.isclose(float(q_ent["score"]), exp_sc, rel_tol=0.0, abs_tol=1e-12):
+                        raise ValueError(f"probe rounded score mismatch for {cid!r}/{feat!r}")
+                    if q_ent.get("pred_quadrant") != (exp_ws[0] if len(exp_ws) == 1 else None):
+                        raise ValueError(f"probe rounded pred_quadrant mismatch for {cid!r}/{feat!r}")
+                elif isinstance(q_ent.get("shift_scores"), list) and isinstance(q_ent.get("shift_winners"), list):
+                    sws = q_ent["shift_winners"]
+                    scs = q_ent["shift_scores"]
+                    sps = q_ent.get("shift_preds")
+                    if len(sws) != 4 or len(scs) != 4:
+                        raise ValueError(f"Invalid shift details length for {cid!r}/{feat!r}/{an!r}")
+                    for si in range(4):
+                        ws_i = sws[si]
+                        exp_si = (1.0 / len(ws_i)) if gold in ws_i else 0.0
+                        if not math.isclose(float(scs[si]), exp_si, rel_tol=0.0, abs_tol=1e-12):
+                            raise ValueError(f"shift_scores[{si}] mismatch for {cid!r}/{feat!r}/{an!r}")
+                        if isinstance(sps, list) and sps[si] != (ws_i[0] if len(ws_i) == 1 else None):
+                            raise ValueError(f"shift_preds[{si}] mismatch for {cid!r}/{feat!r}/{an!r}")
+                rec_entry = {
+                    "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
+                    "tier": e.get("tier"), "feature": feat, "gold_quadrant": gold,
+                    "score": float(q_ent["score"]), "pred_quadrant": q_ent.get("pred_quadrant"),
+                    "tied": bool(q_ent.get("tied", False)),
+                }
+                if isinstance(q_ent.get("shift_preds"), list):
+                    rec_entry["shift_preds"] = q_ent["shift_preds"]
+                if isinstance(q_ent.get("shift_scores"), list):
+                    rec_entry["shift_scores"] = q_ent["shift_scores"]
+                tx_records_by_arm[an].append(rec_entry)
 
     recomp_rnd = _compute_rounding_flip_diagnostics(raw_map, rnd_map, eval_entries)
     sdd = meta.get("stage_drop_diagnostics", {})
@@ -6624,6 +6819,58 @@ def verify_bottleneck_summary(
         raise ValueError("Recomputed rounding_argmax_changed_questions mismatch")
     if sdd.get("rounding_induced_ties") != recomp_rnd["rounding_induced_ties"]:
         raise ValueError("Recomputed rounding_induced_ties mismatch")
+
+    def _assert_nested_close(got: Any, exp: Any, label: str) -> None:
+        if isinstance(exp, bool) or exp is None or isinstance(exp, (str, int)):
+            if got != exp:
+                raise ValueError(f"{label} mismatch: got {got!r}, expected {exp!r}")
+        elif isinstance(exp, float):
+            if isinstance(got, bool) or not isinstance(got, (int, float)) or not math.isclose(float(got), exp, rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(f"{label} mismatch: got {got!r}, expected {exp!r}")
+        elif isinstance(exp, Mapping):
+            if not isinstance(got, Mapping):
+                raise ValueError(f"{label} expected mapping, got {type(got).__name__}")
+            for k, v in exp.items():
+                if k not in got:
+                    raise ValueError(f"{label} missing key {k!r}")
+                _assert_nested_close(got[k], v, f"{label}.{k}")
+
+    for t_arm in tx_text_arms:
+        exp_ms, exp_wa = _summarize_bottleneck_text_arm(
+            tx_text_buckets[t_arm], tx_prompt_lens[t_arm], tx_records_by_arm[t_arm]
+        )
+        _assert_nested_close(msg_doc.get("message_stats", {}).get(t_arm), exp_ms, f"message_stats.{t_arm}")
+        _assert_nested_close(msg_doc.get("winner_recovery_audits", {}).get(t_arm), exp_wa, f"winner_recovery_audits.{t_arm}")
+
+    ot_tx_recs = tx_records_by_arm["oracle_numeric_table_to_b"]
+    exp_ot_err_q = sum(float(r["score"]) < 1.0 for r in ot_tx_recs)
+    exp_ot_err_sh = sum(
+        sum(float(sc) < 1.0 for sc in r["shift_scores"])
+        for r in ot_tx_recs if isinstance(r.get("shift_scores"), list)
+    )
+    if sdd.get("oracle_table_b_error_questions") != exp_ot_err_q:
+        raise ValueError(f"oracle_table_b_error_questions mismatch: {sdd.get('oracle_table_b_error_questions')!r} vs {exp_ot_err_q!r}")
+    if sdd.get("oracle_table_b_error_shifts") != exp_ot_err_sh:
+        raise ValueError(f"oracle_table_b_error_shifts mismatch: {sdd.get('oracle_table_b_error_shifts')!r} vs {exp_ot_err_sh!r}")
+    _assert_nested_close(
+        sdd.get("predicted_table_b_matches_probe_winner"),
+        _compute_probe_match_stats(tx_records_by_arm["layer12_predicted_table_to_b"], raw_map),
+        "stage_drop_diagnostics.predicted_table_b_matches_probe_winner",
+    )
+    _assert_nested_close(
+        sdd.get("slot_linear_b_matches_probe_winner"),
+        _compute_probe_match_stats(tx_records_by_arm["decoder_layer12_4x4_linear"], raw_map),
+        "stage_drop_diagnostics.slot_linear_b_matches_probe_winner",
+    )
+
+    loo_saved = meta.get("loo_donor_expectation")
+    if isinstance(loo_saved, Mapping):
+        for loo_arm in ("decoder_layer12_4x4_linear", "layer12_predicted_table_to_b"):
+            exp_loo = _compute_loo_donor_expectation(tx_records_by_arm[loo_arm], eval_entries)
+            if exp_loo["latin_square_exact_32"]:
+                # On exact 32/32/32/32 Latin square, tie-aware LOO expectation equals (32 - mean_score)/127 even without saved avg_semantic_logits.
+                exp_loo["mean_loo_expectation_empirical"] = exp_loo["mean_loo_expectation_latin_formula"]
+            _assert_nested_close(loo_saved.get(loo_arm), exp_loo, f"loo_donor_expectation.{loo_arm}")
 
     strata = [r["stratum"] for r in rows]
     pids = [r["parent_id"] for r in rows]
@@ -6633,6 +6880,14 @@ def verify_bottleneck_summary(
         pid = r["parent_id"]
         for c in arm_cols:
             parent_by_arm[c][pid] = {"mean_score": float(r[c]), "stratum": r["stratum"]}
+    # Cross-check eval_parents.csv against transmitted_messages_eval.json per_question for every arm.
+    for an in arm_cols:
+        if an not in tx_records_by_arm:
+            raise ValueError(f"Arm {an!r} in eval_parents.csv missing from transmitted_messages_eval.json")
+        tx_pmap = _parent_scores_from_records(tx_records_by_arm[an])
+        for pid in pids:
+            if not math.isclose(parent_by_arm[an][pid]["mean_score"], tx_pmap[pid]["mean_score"], rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(f"eval_parents.csv vs transmitted_messages_eval.json mismatch for {an!r}/{pid!r}")
     diffs = _build_bottleneck_diffs(parent_by_arm, pids)
     recomp_boot = stratified_paired_bootstrap_bonferroni(
         diffs, strata, primary_keys=BOTTLENECK_PRIMARY_DIFF_KEYS,
@@ -6661,6 +6916,8 @@ def verify_bottleneck_summary(
         exp_mean = sum(parent_by_arm[aname][p]["mean_score"] for p in pids) / len(pids)
         if not math.isclose(float(ainfo["parent_mean_accuracy"]), exp_mean, rel_tol=0.0, abs_tol=1e-9):
             raise ValueError(f"parent_mean_accuracy mismatch for {aname!r}")
+        if not math.isclose(float(ainfo["accuracy"]), exp_mean, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError(f"accuracy mismatch for {aname!r}")
 
     return {
         "verified": True,

@@ -3226,6 +3226,32 @@ def extract_dedup_keys(
     }
 
 
+def _validate_complete_commons_metadata(
+    pageids: list[int] | set[int],
+    meta_map: dict[str, dict[str, Any]],
+) -> list[tuple[int, str]]:
+    """Return sorted (pageid, reason) errors for any missing, failed, or incomplete Commons metadata entry."""
+    bad: list[tuple[int, str]] = []
+    for pid in sorted({int(p) for p in pageids if int(p) > 0}):
+        entry = meta_map.get(str(pid))
+        if not isinstance(entry, dict):
+            bad.append((pid, "not_in_cache"))
+            continue
+        if entry.get("fetch_error"):
+            bad.append((pid, f"fetch_error:{entry['fetch_error']}"))
+            continue
+        if entry.get("missing"):
+            bad.append((pid, "missing_page"))
+            continue
+        if "wikitext" not in entry or not isinstance(entry.get("wikitext"), str):
+            bad.append((pid, "missing_wikitext_key"))
+            continue
+        if "extmetadata" not in entry or not isinstance(entry.get("extmetadata"), dict):
+            bad.append((pid, "missing_extmetadata_key"))
+            continue
+    return bad
+
+
 def fetch_commons_metadata(
     pageids: list[int] | set[int],
     cache_path: Path,
@@ -3233,8 +3259,13 @@ def fetch_commons_metadata(
     batch_size: int = 40,
     sleep_sec: float = 0.15,
     api_query_fn=None,
+    strict: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """Fetch and cache Wikimedia Commons wikitext + extmetadata for all pageids."""
+    """Fetch and cache Wikimedia Commons wikitext + extmetadata for all pageids.
+
+    When `strict=True`, raises RuntimeError if any requested pageid fails to fetch,
+    is missing/omitted, or lacks `revisions`/`imageinfo` metadata.
+    """
     query_fn = api_query_fn if api_query_fn is not None else _api_query
     cache: dict[str, Any] = {"schema_version": 1, "pages": {}, "errors": []}
     if cache_path.is_file():
@@ -3243,8 +3274,27 @@ def fetch_commons_metadata(
             cache = loaded
             cache.setdefault("errors", [])
     pages_map: dict[str, dict[str, Any]] = cache["pages"]
-    wanted = sorted({int(pid) for pid in pageids if int(pid) > 0 and str(int(pid)) not in pages_map})
+
+    def _needs_fetch(pid: int) -> bool:
+        entry = pages_map.get(str(pid))
+        if not isinstance(entry, dict):
+            return True
+        if entry.get("fetch_error"):
+            return True
+        if "wikitext" not in entry or not isinstance(entry.get("wikitext"), str):
+            return True
+        if "extmetadata" not in entry or not isinstance(entry.get("extmetadata"), dict):
+            return True
+        return False
+
+    wanted = sorted({int(pid) for pid in pageids if int(pid) > 0 and _needs_fetch(int(pid))})
     if not wanted:
+        if strict:
+            bad = _validate_complete_commons_metadata(pageids, pages_map)
+            if bad:
+                raise RuntimeError(
+                    f"Incomplete Commons metadata cache for {len(bad)} pageids: {bad[:20]}"
+                )
         return pages_map
 
     ext_fields = "AccessionNumber|ObjectName|Artist|Credit|ImageDescription|Categories|DateTimeOriginal"
@@ -3274,8 +3324,20 @@ def fetch_commons_metadata(
                     "iiextmetadatafilter": ext_fields,
                 }
             )
+            if not isinstance(data, dict) or not isinstance(data.get("query"), dict):
+                raise ValueError(f"Malformed Commons API response for batch {b_idx}")
         except Exception as exc:  # noqa: BLE001
-            errors.append({"batch": b_idx, "pageids": chunk, "error": repr(exc)})
+            err_msg = repr(exc)
+            errors.append({"batch": b_idx, "pageids": chunk, "error": err_msg})
+            for pid in chunk:
+                pages_map[str(pid)] = {
+                    "pageid": pid,
+                    "title": "",
+                    "missing": False,
+                    "fetch_error": err_msg,
+                    "wikitext": "",
+                    "extmetadata": {},
+                }
             print(f"[warn] commons metadata batch {b_idx + 1}/{total_batches} failed: {exc}", flush=True)
             continue
 
@@ -3298,19 +3360,27 @@ def fetch_commons_metadata(
                 k: _strip_html(v.get("value")) if isinstance(v, dict) else _strip_html(v)
                 for k, v in raw_em.items()
             }
-            pages_map[str(pid)] = {
+            rec_out: dict[str, Any] = {
                 "pageid": pid,
                 "title": str(page.get("title", "")),
                 "missing": missing,
                 "wikitext": wikitext,
                 "extmetadata": em_clean,
             }
+            if missing:
+                rec_out["fetch_error"] = "missing_page"
+            elif not revs:
+                rec_out["fetch_error"] = "missing_revisions"
+            elif not ii_list:
+                rec_out["fetch_error"] = "missing_imageinfo"
+            pages_map[str(pid)] = rec_out
         for pid in chunk:
             if pid not in seen_in_batch:
                 pages_map[str(pid)] = {
                     "pageid": pid,
                     "title": "",
                     "missing": True,
+                    "fetch_error": "omitted_from_response",
                     "wikitext": "",
                     "extmetadata": {},
                 }
@@ -3318,6 +3388,12 @@ def fetch_commons_metadata(
             print(f"[commons-meta] {b_idx + 1}/{total_batches} batches cached (total={len(pages_map)})", flush=True)
             _save()
     _save()
+    if strict:
+        bad = _validate_complete_commons_metadata(pageids, pages_map)
+        if bad:
+            raise RuntimeError(
+                f"Incomplete Commons metadata after fetch for {len(bad)} pageids: {bad[:20]}"
+            )
     return pages_map
 
 
@@ -3886,6 +3962,7 @@ def build_v3_dataset(
     v2_cache_root: Path = DEFAULT_V2_CACHE_ROOT,
     commons_cache_path: Path | None = None,
     dedup_commons_api: bool = True,
+    require_complete_commons_meta: bool = True,
     seed: int = DEFAULT_V3_SEED,
     cosine_threshold: float = COSINE_SIM_MAX,
     mean_abs_diff_threshold: float = MEAN_ABS_DIFF_MIN,
@@ -3911,12 +3988,22 @@ def build_v3_dataset(
 
     all_pageids = set(hist["all_pageids"]) | {int(c["pageid"]) for c in candidates}
     if dedup_commons_api:
-        meta_map = fetch_commons_metadata(sorted(all_pageids), commons_cache_path)
+        meta_map = fetch_commons_metadata(
+            sorted(all_pageids),
+            commons_cache_path,
+            strict=require_complete_commons_meta,
+        )
     elif commons_cache_path.is_file():
         loaded = json.loads(commons_cache_path.read_text(encoding="utf-8"))
         meta_map = loaded.get("pages", {})
     else:
         meta_map = {}
+    commons_meta_bad = _validate_complete_commons_metadata(all_pageids, meta_map)
+    if require_complete_commons_meta and commons_meta_bad:
+        raise RuntimeError(
+            f"Incomplete Commons metadata before deduplication for {len(commons_meta_bad)} pageids: "
+            f"{commons_meta_bad[:20]}"
+        )
 
     # Build transitive pre-split deduplication graph over ALL 800 historical parents + ALL candidates.
     graph_records: list[dict[str, Any]] = []
@@ -4658,6 +4745,63 @@ def build_v3_dataset(
         if any(v != 0 for v in ov_map.values()):
             raise RuntimeError(f"Non-zero overlap in {name}: {ov_map}")
 
+    # Dedicated adjacent-pageid same-artist audit and cross-split shared-artist diagnostics.
+    def _artist_key_for_entry(entry: dict[str, Any]) -> str:
+        em = (meta_map.get(str(entry["wikimedia_pageid"])) or {}).get("extmetadata") or {}
+        return _normalize_artist_key(str(em.get("Artist") or entry.get("artist") or ""))
+
+    adj_within_v3_pairs = 0
+    for i in range(len(parent_nat768)):
+        p1 = int(parent_nat768[i]["wikimedia_pageid"])
+        a1 = _artist_key_for_entry(parent_nat768[i])
+        if not a1:
+            continue
+        for j in range(i + 1, len(parent_nat768)):
+            p2 = int(parent_nat768[j]["wikimedia_pageid"])
+            if 0 < abs(p1 - p2) <= DEFAULT_ADJACENT_PAGEID_GAP and _artist_key_for_entry(parent_nat768[j]) == a1:
+                adj_within_v3_pairs += 1
+
+    adj_eval_vs_hist_pairs = 0
+    all_hist_records = list(hist["v5_records"]) + list(hist["v2_records"])
+    for e in eval_nat768:
+        p1 = int(e["wikimedia_pageid"])
+        a1 = _artist_key_for_entry(e)
+        if not a1:
+            continue
+        for h in all_hist_records:
+            p2 = int(h["wikimedia_pageid"])
+            if 0 < abs(p1 - p2) <= DEFAULT_ADJACENT_PAGEID_GAP and _artist_key_for_entry(h) == a1:
+                adj_eval_vs_hist_pairs += 1
+
+    adjacent_pageid_same_artist_audit = {
+        "gap": DEFAULT_ADJACENT_PAGEID_GAP,
+        "within_v3_pairs": adj_within_v3_pairs,
+        "v3_eval_vs_historical_800_pairs": adj_eval_vs_hist_pairs,
+    }
+    if adj_within_v3_pairs != 0 or adj_eval_vs_hist_pairs != 0:
+        raise RuntimeError(f"Non-zero adjacent_pageid_same_artist pairs: {adjacent_pageid_same_artist_audit}")
+
+    artists_by_split: dict[str, set[str]] = defaultdict(set)
+    eval_parents_by_artist: dict[str, list[str]] = defaultdict(list)
+    for e in parent_nat768:
+        ak = _artist_key_for_entry(e)
+        if not ak:
+            continue
+        artists_by_split[e["split"]].add(ak)
+        if e["split"] == "v5_eval":
+            eval_parents_by_artist[ak].append(e["parent_id"])
+    shared_eval_vs_td = sorted(artists_by_split["v5_eval"] & (artists_by_split["train"] | artists_by_split["dev"]))
+    shared_eval_vs_tds = sorted(
+        artists_by_split["v5_eval"] & (artists_by_split["train"] | artists_by_split["dev"] | artists_by_split["smoke"])
+    )
+    shared_artist_cross_split = {
+        "v5_eval_vs_train_dev_artists": len(shared_eval_vs_td),
+        "v5_eval_vs_train_dev_eval_parents": sum(len(eval_parents_by_artist[a]) for a in shared_eval_vs_td),
+        "v5_eval_vs_train_dev_smoke_artists": len(shared_eval_vs_tds),
+        "v5_eval_vs_train_dev_smoke_eval_parents": sum(len(eval_parents_by_artist[a]) for a in shared_eval_vs_tds),
+        "train_vs_dev_artists": len(artists_by_split["train"] & artists_by_split["dev"]),
+    }
+
     # Split, tier, Latin-square, and processor summaries.
     splits_audit: dict[str, Any] = {}
     for split_name in SPLIT_PARENT_TARGETS:
@@ -4849,6 +4993,7 @@ def build_v3_dataset(
         "extra_raw_ledger": str(extra_ledger_path) if extra_ledger_path is not None else None,
         "commons_metadata_cache": str(commons_cache_path),
         "commons_metadata_pages_cached": len(meta_map),
+        "commons_metadata_fetch_error_count": len(commons_meta_bad),
         "dedup_commons_api": dedup_commons_api,
         "total_candidates_considered": len(candidates),
         "total_parents": len(parent_nat768),
@@ -4886,6 +5031,7 @@ def build_v3_dataset(
             "v3_eval_overlaps_vs_historical_800": v3_eval_overlaps_vs_hist_800,
             "v3_non_eval_overlaps_vs_prior_eval_224": v3_noneval_overlaps_vs_prior_eval,
             "v3_non_eval_overlaps_vs_v5_initial_384": v3_noneval_overlaps_vs_v5_initial,
+            "adjacent_pageid_same_artist": adjacent_pageid_same_artist_audit,
             "perceptual_all_v3_vs_v5_initial": perc_all_vs_v5,
             "perceptual_v3_non_eval_vs_v2_eval": perc_noneval_vs_v2_eval,
             "perceptual_v3_eval_vs_all_v2": perc_eval_vs_all_v2,
@@ -4896,6 +5042,7 @@ def build_v3_dataset(
                 "min_mad_pair": min_mad_cross_pair,
             },
         },
+        "shared_artist_cross_split": shared_artist_cross_split,
         "convergence_stats": {
             "total_parents": len(parent_nat768),
             "converged_count": converged_count,

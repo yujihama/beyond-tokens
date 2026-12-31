@@ -1162,6 +1162,19 @@ class VisionV5Tests(unittest.TestCase):
             pos_o,
         )
         self.assertEqual(wr_tie_mismatch["per_feature"]["brightness"]["status"], "contradictory_winner")
+        # Round 1 JA auxiliary scoring refinements (ja_winner_recovery_v6):
+        for sent, exp_status, exp_pred in (
+            ("最も明るいのは左上というわけではありません。", "missing_winner", None),
+            ("最も明るいのは左上とは言えません。", "missing_winner", None),
+            ("最も明るいのは左上とは限りません。", "missing_winner", None),
+            ("最も明るいのは左上と右下というわけではありません。", "missing_winner", None),
+            ("左上が最も明るいことは間違いありません。", "unique_winner", "top_left"),
+            ("左上が最も明るいのではないでしょうか。", "unique_winner", "top_left"),
+            ("左上が最も明るいものの影も少ない。", "unique_winner", "top_left"),
+        ):
+            wr_r1 = v5.audit_japanese_text_winner_recovery(sent, pos_o)
+            self.assertEqual(wr_r1["per_feature"]["brightness"]["status"], exp_status, sent)
+            self.assertEqual(wr_r1["per_feature"]["brightness"]["pred_winner"], exp_pred, sent)
 
     def test_sender_vs_receiver_body_token_lengths(self):
         model_dir = v5.DEFAULT_MODEL_DIRS["4b"]

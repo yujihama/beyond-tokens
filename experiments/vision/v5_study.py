@@ -110,12 +110,21 @@ _FEATURE_PATTERNS = {
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
 _CONTRASTIVE_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)")
-_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではない|ではありません|じゃない|じゃありません)")
+_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(
+    r"^\s*(?:(?:という)?わけでは(?:ない|ありません)|(?:という)?わけじゃ(?:ない|ありません)"
+    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限(?:らない|りません)"
+    r"|では(?:ない|ありません)(?!でしょうか)|じゃ(?:ない|ありません)(?!でしょうか))"
+)
 _PREDICATE_NEG_RE = re.compile(
-    r"(?:わけでは(?:ない|ありません)|わけじゃ(?:ない|ありません)"
-    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限ら(?:ない|ません)"
-    r"|では(?:ない|ありません)|じゃ(?:ない|ありません)"
-    r"|でなく|ではなく|じゃなく|ません|ない(?![がで]))"
+    r"(?:(?:という)?わけでは(?:ない|ありません)|(?:という)?わけじゃ(?:ない|ありません)"
+    r"|とは言え(?:ない|ません)|とはいえ(?:ない|ません)|とは限(?:らない|りません)"
+    r"|では(?:ない|ありません)(?!でしょうか)|じゃ(?:ない|ありません)(?!でしょうか)"
+    r"|でなく|ではなく|じゃなく"
+    r"|(?<!間違いあり)(?<!違いあり)(?<!疑いあり)(?<!問題あり)ません"
+    r"|(?:く|では|じゃ|も|は)(?<!間違いは)(?<!疑いは)(?<!問題は)ない(?![がで]|でしょうか))"
+)
+_SECONDARY_TOPIC_MO_RE = re.compile(
+    r"(?<!こと)(?<!もの)(?<!わけ)(?<!の)[一-龥ァ-ヶー]{1,8}も(?=[一-龥ァ-ヶーぁ-ん])"
 )
 _COORD_QUAD_JOINER_RE = re.compile(
     r"^\s*(?:と|や|・|／|/|および|及び|ならびに|または|あるいは|[、，,]\s*(?:および|及び|ならびに)?)\s*$"
@@ -733,6 +742,12 @@ def _extract_superlative_claims(
         comma_m = re.search(r"[、，,]", clause[pair_end:win_end])
         if comma_m is not None:
             win_end = min(win_end, pair_end + comma_m.start())
+        pol_adv_m = _ADVERSATIVE_CONNECTOR_RE.search(clause, pair_end, win_end)
+        if pol_adv_m is not None and not pol_adv_m.group(0).startswith(("ません", "ない", "なかった")):
+            win_end = min(win_end, pol_adv_m.start())
+        mo_m = _SECONDARY_TOPIC_MO_RE.search(clause, pair_end, win_end)
+        if mo_m is not None:
+            win_end = min(win_end, mo_m.start())
         for s, _ in other_feats + other_ext + quad_ranges:
             if s >= pair_end:
                 win_end = min(win_end, s)

@@ -41,13 +41,14 @@ CPU 上の固定プロセッサ照合（`Qwen/Qwen3.8-27B`・`google/gemma-4-12B
 - `dev_rgb_merkle_sha256`: `natural_768=3a9dbdece048b212138d1a41bc4778fa1313d13ed25517003292b6ffe7bea7c8`、`controlled_768=f6f736c34f9032b837e0c07037a316d832ef56058abb780a2994471393837588`、`natural_448=a9585bc16f8f83c96e4bd37e69651b0e2356cec15b1eabaf1cb2b9c2e97112c6`、`controlled_448=4a9adbe3b403725f59a5c8f9835a441a43b5816697def4d2b14a32cd63b7422d`
 - `v5_eval_rgb_merkle_sha256`: `natural_768=5655658b1dc7b76a900aed4aea8cbe05ef5df82a7dcbaf99b78f89921a42d816`、`controlled_768=928173bbcb4f46dd1a8fc8157d87a5f0139a55a8b5992c42fe017471e3b2d7bc`
 - 評価群完全攪乱順列（`eval_parents.csv` 照合済み）: `derangement_seed=20261231`、`128` 親中 `128` 親で全単射・不動点 `0`・異場面 `128/128`、`derangement_map_sha256=dab643d8c2bd3aa39859a7a9fabf4847b716d2fcd6e0fdc3c1488eabf98757b5`
+- 事後読み取り専用監査（Commons API キャッシュ・分割間作者重複）: `commons_metadata_cache.json` の全 `1,299` `pageid` について API 取得エラー `0` 件・欠損 `0` 件を確認済み（Round 1 修正後の `colab_dataset.py` は不完全メタデータを `RuntimeError` で拒否）。同一作者の分割間共有数（`shared_artist_cross_split`）は `v5_eval` 対 `train+dev` が `24` 作者・`29` 評価親、`v5_eval` 対 `train+dev+smoke` が `25` 作者・`31` 評価親、`train` 対 `dev` が `23` 作者（ただし同作者で `pageid` 差 `<=100` の組は `adjacent_pageid_same_artist=0`）。
 
 ## 実行環境・事前登録・VRAM 管理を記録する
 
 - 実行環境: Google Colab `NVIDIA A100-SXM4-40GB`（総 VRAM `42,405,855,232` B、85%上限 `36,044,976,947` B、`bf16_native_supported=true`）、Linux `6.6.159+`、Python `3.13.18`、PyTorch `2.14.1+cu130`（CUDA `13.0`）、Transformers `5.27.1`、NumPy `2.4.6`、Pillow `13.0.0`
 - 対象モデル（本体凍結・BF16 非量子化）: `google/gemma-4-12B-it`（revision `43c9d014b231474fa7212dbb48a762566c2b255d`、`Gemma4UnifiedForConditionalGeneration`、`bf16_weight_bytes=23,919,549,408` B、配布全7ファイル SHA-256 は [models_colab.json](../experiments/vision/models_colab.json) および [summary.json](../results/vision/v5_colab/v5c_pr5/gemma4_12b/controlled_768/summary.json) と全件一致）
-- Stage C 凍結コミット: `f68fbe7362c6a0e896d3e65888c15da412b89d3d`（[preregistration_V5_bottleneck_pr5.md](preregistration_V5_bottleneck_pr5.md) SHA-256 `1aace592cbc5d7a66c33aceb9657d6eddcc3cfb5195f4b9016c2ddfb772d93dc`）
-- `zlib` 差への対応: Windows ローカル作成環境（`zlib 1.3.1`）と Colab Linux（`zlib 1.3`）の圧縮差により可逆 PNG のバイト列ハッシュが異なったため、全画像の復号 RGB `uint8` ハッシュ（`rgb_sha256`）とマークル SHA-256 で画素完全一致を確認した。Stage A/B は `colab_v5.py`（`6e0d1800...`）上でメモリ上ラッパーにより復号 RGB 照合を実施し、Stage D ではネイティブ `rgb_sha256` 検証を組み込んだ凍結版 `colab_v5.py`（`6b9e414f...`）をラッパーなしで直接実行した。
+- Stage C 凍結コミット: `f68fbe7362c6a0e896d3e65888c15da412b89d3d`（[preregistration_V5_bottleneck_pr5.md](preregistration_V5_bottleneck_pr5.md) SHA-256 `1aace592cbc5d7a66c33aceb9657d6eddcc3cfb5195f4b9016c2ddfb772d93dc` は `summary.json` の `prereg_sha256` と一致するバイト凍結版として維持）
+- `zlib` 差への対応と事前検証の範囲開示: Windows ローカル作成環境（`zlib 1.3.1`）と Colab Linux（`zlib 1.3`）の圧縮差により可逆 PNG のバイト列ハッシュが異なったため、全画像の復号 RGB `uint8` ハッシュ（`rgb_sha256`）とマークル SHA-256 で画素完全一致を確認した。Stage A/B は `colab_v5.py`（`6e0d1800...`）上でメモリ上ラッパーにより復号 RGB 照合を実施し、Stage D（コミット `19a968e`）ではネイティブ `rgb_sha256` 検証を組み込んだ凍結版 `colab_v5.py`（`6b9e414f...`）をラッパーなしで直接実行した。なお Stage D 時点で `v5_eval_rgb_merkle_sha256` は事前再構成スクリプト側で照合され、`colab_v5.py` 内にはマークル計算関数は含まれず `_load_png_verified` による画像単位の `rgb_sha256` 検証が実行された。また Round 1 外部レビュー対応で `_check_bottleneck_eval_prereqs` へ `ridge_alpha`・`gen_batch_size`・`eval_batch_size` の事前登録照合が追加された。
 - VRAM 断片化と各段階の最大予約量（上限 `36,044,976,947` B）:
   - Stage A `preflight_768`: `32,440,844,288` B
   - Stage A `dev_start_check`（`gen8192`、`776` トークン生成）: `24,660,410,368` B
@@ -68,7 +69,7 @@ CPU 上の固定プロセッサ照合（`Qwen/Qwen3.8-27B`・`google/gemma-4-12B
 | `natural_448`（診断） | `0.417969` | `0.994141` | `0.251953`（`[0.216797, 0.287109]`） | `0.394531`/`0.437500`/`0.351562`/`0.488281` | `0.389205`/`0.440341`/`0.425000` | `false` |
 | `controlled_448`（診断） | `0.744141` | `1.000000` | `0.250000`（`[0.218750, 0.281250]`） | `0.945312`/`0.500000`/`0.960938`/`0.570312` | `0.681818`/`0.767045`/`0.787500` | `false` |
 
-[dev_bottleneck_selection.json](../results/vision/v5_colab/v5c_pr5/gemma4_12b/controlled_768/dev_bottleneck_selection.json)（`controlled_768`、`dev` 128親・512問、`ridge_alpha=1.0`、`derangement_map_sha256=eaddde7eb85db3a55901878eb40f1301e187f04686f8d0d246684ce87a017cbd`）の11条件実測値を以下に示す。リッジ回帰予測器の `dev` 回帰指標は生値で `MAE=0.060125`・`R^2=0.863302`（丸め後 `MAE=0.060125`・`R^2=0.863301`）、線形変換器（各 `14,749,440` パラメータ、5エポック、`scalar_embed_scale=61.967734`）の最良 `dev_loss` は `decoder_layer12_4x4_linear=2.017093`、`vision_input_4x4_linear=1.950890` であった。
+[dev_bottleneck_selection.json](../results/vision/v5_colab/v5c_pr5/gemma4_12b/controlled_768/dev_bottleneck_selection.json)（`controlled_768`、`dev` 128親・512問、`ridge_alpha=1.0`、`derangement_map_sha256=eaddde7eb85db3a55901878eb40f1301e187f04686f8d0d246684ce87a017cbd`）の11条件実測値を以下に示す。`fit_train_ridge_predictor`（`colab_v5.py`）の双対リッジ回帰は標準化特徴グラム行列へ `ridge_alpha × D = 1.0 × 61,440 = 61,440` の対角正則化を加える仕様であり（`D = 16 × 3,840`）、`dev` 回帰指標は生値で `MAE=0.060125`・`R^2=0.863302`（丸め後 `MAE=0.060125`・`R^2=0.863301`）であった。線形変換器（各 `14,749,440` パラメータ、5エポック、`scalar_embed_scale=61.967734`）の最終エポック `train_loss` と最良 `dev_loss` は、`decoder_layer12_4x4_linear` が `2.129915` / `2.017093`、`vision_input_4x4_linear` が `2.015788` / `1.950890` であった（いずれも4択一様分布の交差エントロピー `ln 4 ≈ 1.386294` を上回った）。
 
 | 条件（`dev` `controlled_768`） | `accuracy` | `strict_valid` | `flip` | `valid_top1` | `valid_mass` | 属性別（`red`/`bri`/`con`/`det`） |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
@@ -156,13 +157,13 @@ CPU 上の固定プロセッサ照合（`Qwen/Qwen3.8-27B`・`google/gemma-4-12B
 ### 実測した結果を示す
 
 - 事前分割で重複排除された新規 `v3` `v5_eval`（`128` 親・`512` 問）において、`gemma4_12b` 第12層から抽出して線形回帰した値の直接正答率 `①` は `0.949219`、丸め後 `①'` も `0.949219`（反転 `0`・同点 `0`）、同じ予測値を固定数値表テキストとして受信側 B へ渡した `②` は `0.943359`、正解数値表 `③` は `1.000000`（誤答 `0/512`）、`structured_ja_2048` は `0.871094` であった。
-- 同じ第12層信号を1層線形変換器で受信側 B の連続スロットへ入力した `④` は `0.255859`（`strict_valid=0.111328`、`flip=0.886719`、象限 `top_left=353`/`top_right=146`/`bottom_left=0`/`bottom_right=1`）にとどまり、`① - ④ = +0.693359`（`99.5%` CI `[+0.636719, +0.747070]`）、`② - ④ = +0.687500`（`99.5%` CI `[+0.630859, +0.742188]`）の低下が確認された。
-- したがって、V5（`gemma4_12b`・`controlled_768`）で観察された `94.92%` → `25.59%` の正答率低下は、第12層における情報抽出、6桁丸め、または受信側 B による数値表読解ではなく、受信側 B への連続スロット入力変換（`④`）で生じた。
+- 同じ第12層信号を1層線形変換器で受信側 B の連続スロットへ入力した `④`（5エポック、`train_loss=2.129915`、`best_dev_loss=2.017093` > `ln 4 ≈ 1.386294`）は `0.255859`（`strict_valid=0.111328`、`flip=0.886719`、象限 `top_left=353`/`top_right=146`/`bottom_left=0`/`bottom_right=1`）にとどまり、`vision_input_4x4_linear`（`0.250000`）と同様に機会水準付近であった。なお本評価設計には機会水準を上回る連続スロットの陽性対照条件は含まれない。`① - ④ = +0.693359`（`99.5%` CI `[+0.636719, +0.747070]`）、`② - ④ = +0.687500`（`99.5%` CI `[+0.630859, +0.742188]`）の差が観測された。
 - V6 移行判定の前提は変更しておらず、`gate_verdict_allowed=false` として V6 は保留を継続する。
 
 ### 仮説を示す
 
-- 連続スロット条件 `④` が有効記号確率の崩壊（`valid_top1=0.402344`、`valid_mass=0.461168`）と選択肢位置依存（`flip=0.886719`）を伴った点は、1層線形変換器（`train` `128` 親・`5` エポック、`best_dev_loss=2.017093`）の学習不足・表現力不足、あるいは凍結受信側 B の埋め込み空間と連続スロットの非線形・ノルム・位置整合の不一致と整合的である。ただし本試験だけでは原因機構を分離できない。
+- 同一の128画像・512問で `①`（`0.949219`）・`②`（`0.943359`）・`③`（`1.000000`）が高水準を維持する一方、`④`（`0.255859`、`valid_top1=0.402344`、`valid_mass=0.461168`、`flip=0.886719`）が機会水準付近にとどまった観測は、第12層抽出・6桁丸め・数値表読解ではなく連続スロット入力変換経路に低下要因が存在する仮説と整合的である。
+- さらに `④` と `vision_input_4x4_linear` の双方が `best_dev_loss > ln 4` を示した点は、1層線形変換器（`train` `128` 親・`5` エポック）の最適化・表現力不足、凍結受信側 B の埋め込み空間と連続スロットの非線形・ノルム・位置整合の不一致、または連続スロット実装上の未知の欠陥のいずれとも整合的である。ただし本試験だけではこれらを分離できない。
 
 ### 未実施の計画を示す
 
@@ -172,7 +173,7 @@ CPU 上の固定プロセッサ照合（`Qwen/Qwen3.8-27B`・`google/gemma-4-12B
 
 ### 実験結果から判断できない範囲を示す
 
-- 連続スロット低下（`④`）の具体的な原因機構（最適化不足・容量不足・表現空間の不一致・位置整合ずれの寄与比率）は判断できない。
+- 機会水準を上回る連続スロットの陽性対照が未実施のため、連続スロット経路自体の原理的上限、1層線形変換器の学習不足・容量不足、表現空間・位置整合の不一致、および連続スロット評価ハーネスの未知の欠陥の寄与比率は判断できない。
 - 4属性の固定数値表による成功結果だけから、自然言語一般の表現限界や無加工自然写真（`natural_768`、`dev` で不採用）への一般化は判断できない。
 - `②` の実送信 `966` B と `structured_ja_2048` の平均 `2,898.63` B では情報形式と長さが同時に異なるため、同バイト数に揃えた自然言語対数値表の優劣は判断できない。
 - `Qwen/Qwen3.8-27B` を含む他モデル・別層（12層以外）・別解像度・他タスクで同様の段階差が生じるかは判断できない。
@@ -180,7 +181,7 @@ CPU 上の固定プロセッサ照合（`Qwen/Qwen3.8-27B`・`google/gemma-4-12B
 
 ## CPU 検証コマンドと成果物ハッシュを記録する
 
-以下のコマンドで凍結済み `v5c_pr5` の純粋 LF、全 SHA-256、置換写像の全単射性、丸め反転数、および `M=10` ブートストラップ CI を CPU で再計算照合できる。
+以下のコマンドで凍結済み `v5c_pr5` を CPU 照合できる。Round 1 修正後の `verify_bottleneck_summary` は、純粋 LF、全 JSON/CSV・事前登録票・マニフェストの SHA-256、git 管理外 `.pt` キャッシュ（`adapters_bottleneck_*`・`ridge_probe_*`）の記録済み SHA-256 結合、`dev_start_check_sha256`、`ridge_alpha`、`eval_batch_size` および `extract_summary_v5_eval.json` 経由の `gen_batch_size` 一致、`raw_predicted_values` からの6桁丸め予測表およびマニフェスト `oracles` からの正解表の再生成、`ja_winner_recovery_v6` と `message_stats.json` の再計算、`per_question` と全11条件の `accuracy`・`parent_mean_accuracy`、`stage_drop_diagnostics`、`loo_donor_expectation`、置換写像の全単射性、ならびに `M=10` ブートストラップ CI を検査する（凍結済み `transmitted_messages_eval.json` に `avg_semantic_logits` が保存されていないため、厳密均衡下の `loo_donor_expectation` は `(32 - s_i) / 127` の恒等式で照合される）。
 
 ```sh
 python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr5/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json
@@ -188,9 +189,9 @@ python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr5/g
 
 | ファイル | サイズ（B） | SHA-256 |
 | --- | ---: | --- |
-| [colab_v5.py](../experiments/vision/colab_v5.py) | `334,495` | `6b9e414fbd27c7da6347facbff7a14903b6139c106c9e428f660603c636cfac5` |
-| [v5_study.py](../experiments/vision/v5_study.py) | `226,450` | `9434c76f790e8e16de155dd4d5911885e0953c4fd70130edb5ce7b827f1f8c38` |
-| [colab_dataset.py](../experiments/vision/colab_dataset.py) | `240,284` | `3bf0bbe4315084e924c04336aa37e48ec347b4b8eb9c938c23c08c251c4a1547` |
+| [colab_v5.py](../experiments/vision/colab_v5.py) | `351,953` | `6dc11b6aa2a00470980b12dc87e246556c9fc009bf63d9e1fe5667be13462897` |
+| [v5_study.py](../experiments/vision/v5_study.py) | `227,502` | `39aa61e5b4d896fe6c9ca109950e3c52f195682054d478ff8fa2c4b8c16d99ee` |
+| [colab_dataset.py](../experiments/vision/colab_dataset.py) | `246,837` | `28c004951ae19d7ef03062c0899de025a55911a20c70144da20eab57536329d2` |
 | [v5_colab_v3_manifest.json](../experiments/vision/v5_colab_v3_manifest.json) | `6,766,105` | `2abc5bc25142729623e4f2247abfc969a00eea3af69a05624912e37551caed0e` |
 | [dataset_audit_v3.json](../results/vision/v5_colab/dataset_audit_v3.json) | `51,038` | `2f309735b868c51ee33d2d8dfd90f45a9f02a9fa1e7394ca3c50a6514f10c4d3` |
 | [preregistration_V5_bottleneck_pr5.md](preregistration_V5_bottleneck_pr5.md) | `17,968` | `1aace592cbc5d7a66c33aceb9657d6eddcc3cfb5195f4b9016c2ddfb772d93dc` |

@@ -165,13 +165,16 @@ python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_r2/ge
 
 ### PR #5 ボトルネック段階比較（`v3` / `bottleneck-compare`）を再現する
 
-分割前に Wikimedia Commons API の `other versions`・博物館収蔵番号・シリーズ語幹・近接 `pageid` の重複を排除した `v3` マニフェスト[v5_colab_v3_manifest.json](v5_colab_v3_manifest.json)と監査結果[dataset_audit_v3.json](../../results/vision/v5_colab/dataset_audit_v3.json)（`gate_verdict_allowed=false`）は、`colab_dataset.py` の `fetch-v3` と `build-v3 --dedup-commons-api` で構築されます。`bottleneck-compare` サブコマンドでは、チェックポイントメタデータへの `post_image_tail_sha256` 結合（H1）、読み込み済み `messages.jsonl` および `signals/*.pt` の `step_peak_reserved_bytes` 検査（H2。欠落時は `ValueError`、不正値または上限超過時は `RuntimeError`）、`--force-diagnostic` 指定時を含む `v5_eval` での `dev_start_check.json` 必須検査（H3b）、ならびに説明否定と並列象限表現へ対応した `JA_SCORER_VERSION = "ja_winner_recovery_v6"`（F1）が適用されます。
+分割前に Wikimedia Commons API の `other versions`・博物館収蔵番号・シリーズ語幹・近接 `pageid` の重複を排除した凍結済み `v3` マニフェスト[v5_colab_v3_manifest.json](v5_colab_v3_manifest.json)と監査結果[dataset_audit_v3.json](../../results/vision/v5_colab/dataset_audit_v3.json)（`gate_verdict_allowed=false`）は、PR #5（[事前登録票](../../records/preregistration_V5_bottleneck_pr5.md)、[実測報告](../../records/visual_v5_bottleneck_pr5.md)、[外部レビュー対応記録](../../records/reviews/pr5_triage.md)）の基準入力です。`bottleneck-compare` サブコマンドでは、チェックポイントメタデータへの `post_image_tail_sha256` 結合（H1）、読み込み済み `messages.jsonl` および `signals/*.pt` の `step_peak_reserved_bytes` 検査（H2。欠落時は `ValueError`、不正値または上限超過時は `RuntimeError`）、`--force-diagnostic` 指定時を含む `v5_eval` での `dev_start_check.json` 必須検査（H3b）、説明否定・並列象限表現・副次 `も` 節境界へ対応した `JA_SCORER_VERSION = "ja_winner_recovery_v6"`（F1・Round 1 補助修正）、ならびに事前登録票の `ridge_alpha`・`gen_batch_size`・`eval_batch_size` 照合（Round 1 強化）が適用されます。
 
-研究者は `v3` のデータセット構築、完全攪乱順列ハッシュの出力、`dev` 実行、事前登録票の記入、`v5_eval` 実行、および CPU 照合を次の順で行います（`bottleneck-compare` 実行前に `start-check` と該当分割の `extract-and-generate` を同一の `--exp-id`・`--out-dir`・`--cache-dir` で完了しておきます）。
+#### 凍結済み `v5_colab_v3_manifest.json` を使って GPU 評価を再現する
+
+研究者は凍結済み `experiments/vision/v5_colab_v3_manifest.json` に記載された `raw_file_sha256` と復号 RGB `uint8` ハッシュ（`rgb_sha256`）および `dev`・`v5_eval` のマークル SHA-256 を検証しながら `/content/colab_v5_images` 配下へ画像を再構成し、次の順で実行します。
 
 ```sh
-python -m experiments.vision.colab_dataset fetch-v3 --cache-root /content/colab_v5_v3
-python -m experiments.vision.colab_dataset build-v3 --dedup-commons-api --cache-root /content/colab_v5_v3 --manifest-out /content/runs/v5_colab_v3_manifest.json --audit-out /content/runs/dataset_audit_v3.json --skip-tarballs
+python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits train dev --gen-batch-size 4 --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage print-derangement-sha --manifest experiments/vision/v5_colab_v3_manifest.json --task controlled_768 --split v5_eval --derangement-seed 20261231
 python -m experiments.vision.colab_v5 --stage bottleneck-compare --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --out-dir /content/runs/v5_colab --cache-dir /content/bt_cache --task controlled_768 --split dev --eval-batch-size 4 --gen-batch-size 4 --derangement-seed 20261231 --ridge-alpha 1.0
 ```
@@ -180,6 +183,7 @@ python -m experiments.vision.colab_v5 --stage bottleneck-compare --exp-id v5c_pr
 
 - `manifest_sha256`、`dev_start_check.json` の SHA-256、`dev_bottleneck_selection.json` の SHA-256
 - 凍結した `adapters_bottleneck_<model_key>_<task>.pt` および `ridge_probe_<model_key>_<task>.pt` の SHA-256
+- `ridge_alpha=1.0`、`gen_batch_size=4`、`eval_batch_size=4`
 - `derangement_seed=20261231` と `derangement_map_sha256`
 - 丸め規則（`ja_6dec_half_even_signed`）および比較数（`bonferroni_m=10`）
 - 対象8アーム名（`layer12_probe_direct_argmax`、`layer12_predicted_table_to_b`、`oracle_numeric_table_to_b`、`decoder_layer12_4x4_linear`、`structured_ja_2048`、`none_text`、`decoder_layer12_4x4_swapped`、`layer12_predicted_table_swapped`）
@@ -192,4 +196,13 @@ python -m experiments.vision.colab_v5 --stage bottleneck-compare --exp-id v5c_pr
 python -m experiments.vision.colab_v5 --verify <summary.json> --manifest experiments/vision/v5_colab_v3_manifest.json
 ```
 
-[TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、および[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)を参照してください。
+#### `v3` 候補マニフェストを新規に再構築する
+
+新規に `v3` 候補を収集・再構築する場合、研究者は過去の履歴入力（`--base-ledger`、`--initial-manifest`、`--initial-processed-dir`、`--v2-manifest`、`--v2-cache-root`）を明示し、`fetch-v3` と `build-v3 --dedup-commons-api` で同一の `--cache-root /content/colab_v5_v3` を使用します。後続の `colab_v5.py` コマンドには `--manifest /content/runs/v5_colab_v3_manifest.json` と `--image-dir /content/colab_v5_v3` を指定します。ライブの Wikimedia Commons API 応答は取得時点により変化するため、新規再構築の結果は凍結済み `experiments/vision/v5_colab_v3_manifest.json` と一致しない場合があります。Round 1 修正後、`fetch_commons_metadata`（`strict=True`）および `build_v3_dataset`（`require_complete_commons_meta=True`）は API 取得失敗や欠損ページを検出した際に `RuntimeError` で停止します。
+
+```sh
+python -m experiments.vision.colab_dataset fetch-v3 --cache-root /content/colab_v5_v3 --base-ledger <v1_raw_candidates.json> --initial-manifest experiments/vision/v5_manifest.json --initial-processed-dir <initial_v5_processed_448_dir> --v2-manifest experiments/vision/v5_colab_v2_manifest.json
+python -m experiments.vision.colab_dataset build-v3 --dedup-commons-api --cache-root /content/colab_v5_v3 --base-ledger <v1_raw_candidates.json> --initial-manifest experiments/vision/v5_manifest.json --initial-processed-dir <initial_v5_processed_448_dir> --v2-manifest experiments/vision/v5_colab_v2_manifest.json --v2-cache-root <v2_cache_root> --manifest-out /content/runs/v5_colab_v3_manifest.json --audit-out /content/runs/dataset_audit_v3.json --skip-tarballs
+```
+
+[TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)、および[PR #5 外部レビュー対応記録](../../records/reviews/pr5_triage.md)を参照してください。
