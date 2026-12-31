@@ -1,0 +1,1617 @@
+{
+  "dataset_id": "v5_07_wikimedia_cc0_pd_colab_v2",
+  "stimulus_version": "v2",
+  "source_v1_manifest_path": "C:\\Users\\nyham\\work\\beyond-tokens\\experiments\\vision\\v5_colab_manifest.json",
+  "source_v1_manifest_sha256": "7362b23e521dd6818072a49b26ff1955f5a70b5b3f9e06d0124e9ec7bf905e91",
+  "seed": 2026123004,
+  "manifest_path": "C:\\Users\\nyham\\work\\beyond-tokens\\experiments\\vision\\v5_colab_v2_manifest.json",
+  "manifest_sha256": "351572ad846e4e5078888c8348163774971aa3f73a54679bb4925120c3b38c30",
+  "tuning_basis": "Section 16.4 stimulus revision motivated strictly by v5c_r1 dev failures (gemma4_12b detail=0.250000, brightness=0.351562; qwen38_27b detail=0.218750, brightness=0.335938); v5_eval uninspected for tuning.",
+  "v1_vs_v2_parameters": {
+    "v1": {
+      "dataset_id": "v5_07_wikimedia_cc0_pd_colab_v1",
+      "window_power": 0.35,
+      "detail_carrier": "checker_1px",
+      "detail_weights": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "blur_radii_by_tier": {
+        "tier1_subtle": [
+          1.6,
+          2.4,
+          3.5,
+          5.0
+        ],
+        "tier2_moderate": [
+          1.6,
+          2.4,
+          3.5,
+          5.0
+        ],
+        "tier3_clear": [
+          1.6,
+          2.4,
+          3.5,
+          5.0
+        ]
+      },
+      "fallback_margin_fracs": [
+        null,
+        0.5,
+        0.45,
+        0.5
+      ],
+      "max_iters": 80,
+      "det_amp_cap": 85.0,
+      "con_wave_cap": 135.0,
+      "con_damp_cap": 0.85,
+      "red_s_cap": 180.0,
+      "bri_d_cap": 150.0,
+      "margin_tiers": {
+        "tier1_subtle": {
+          "redness": [
+            0.03,
+            0.07
+          ],
+          "brightness": [
+            0.03,
+            0.07
+          ],
+          "contrast": [
+            0.03,
+            0.07
+          ],
+          "detail": [
+            0.012,
+            0.03
+          ]
+        },
+        "tier2_moderate": {
+          "redness": [
+            0.08,
+            0.15
+          ],
+          "brightness": [
+            0.08,
+            0.15
+          ],
+          "contrast": [
+            0.08,
+            0.15
+          ],
+          "detail": [
+            0.035,
+            0.07
+          ]
+        },
+        "tier3_clear": {
+          "redness": [
+            0.16,
+            0.3
+          ],
+          "brightness": [
+            0.16,
+            0.3
+          ],
+          "contrast": [
+            0.16,
+            0.3
+          ],
+          "detail": [
+            0.075,
+            0.15
+          ]
+        }
+      }
+    },
+    "v2": {
+      "dataset_id": "v5_07_wikimedia_cc0_pd_colab_v2",
+      "window_power": 0.15,
+      "detail_carrier": "multiscale_1_2_4",
+      "detail_weights": [
+        0.25,
+        0.45,
+        0.3
+      ],
+      "blur_radii_by_tier": {
+        "tier1_subtle": [
+          5.0,
+          6.0,
+          7.5,
+          9.0
+        ],
+        "tier2_moderate": [
+          6.5,
+          8.0,
+          10.0,
+          12.0
+        ],
+        "tier3_clear": [
+          6.5,
+          8.0,
+          10.0,
+          12.0
+        ]
+      },
+      "fallback_margin_fracs": [
+        null,
+        0.5,
+        0.35,
+        0.15
+      ],
+      "max_iters": 120,
+      "det_amp_cap": 150.0,
+      "con_wave_cap": 480.0,
+      "con_damp_cap": 0.99,
+      "red_s_cap": 260.0,
+      "bri_d_cap": 240.0,
+      "margin_tiers": {
+        "tier1_subtle": {
+          "redness": [
+            0.14,
+            0.2
+          ],
+          "brightness": [
+            0.14,
+            0.2
+          ],
+          "contrast": [
+            0.14,
+            0.2
+          ],
+          "detail": [
+            0.055,
+            0.085
+          ]
+        },
+        "tier2_moderate": {
+          "redness": [
+            0.21,
+            0.29
+          ],
+          "brightness": [
+            0.21,
+            0.29
+          ],
+          "contrast": [
+            0.21,
+            0.29
+          ],
+          "detail": [
+            0.09,
+            0.135
+          ]
+        },
+        "tier3_clear": {
+          "redness": [
+            0.3,
+            0.42
+          ],
+          "brightness": [
+            0.3,
+            0.42
+          ],
+          "contrast": [
+            0.3,
+            0.42
+          ],
+          "detail": [
+            0.14,
+            0.21
+          ]
+        }
+      }
+    }
+  },
+  "v1_natural_reuse_check": {
+    "natural_768_png_matches_v1": 416,
+    "natural_768_total": 416,
+    "dev_natural_448_png_matches_v1": 128,
+    "dev_natural_448_total": 128
+  },
+  "convergence_stats": {
+    "total_parents": 416,
+    "converged_count": 416,
+    "failed_count": 0,
+    "attempt_histogram": {
+      "1": 403,
+      "2": 8,
+      "3": 4,
+      "4": 1
+    },
+    "iterations_mean": 9.725961538461538,
+    "iterations_max": 79
+  },
+  "dev_rgb_merkle_sha256": {
+    "natural_768": "fd47551e9c40aed3522b3fc679c34fa82f503d435b719e9516c875e0d1934ff9",
+    "controlled_768": "c0512331cb12f8c84abc487f9913d89ad70d2bcef6cfde222b1ddf6ed9d9b826",
+    "natural_448": "722432133e672980ceff88c3f3f87fdbf4d4bcb999ee595588c710cca8340e88",
+    "controlled_448": "a2518992a202437b55cd9f493c4bbb1ac1b98e11631cf9a41f0b3a03cc096101"
+  },
+  "total_parents": 416,
+  "total_entries": 1088,
+  "unique_png_sha256": 1088,
+  "license_counts_parents": {
+    "CC0": 416
+  },
+  "disjointness_audit": {
+    "excluded_initial_parents": 384,
+    "excluded_initial_images": 576,
+    "overlap_vs_initial_v5": {
+      "wikimedia_pageid": 0,
+      "raw_file_sha256": 0,
+      "title_stem": 0,
+      "srgb_448_sha256": 0
+    },
+    "overlap_cross_split": {
+      "parent_id": 0,
+      "wikimedia_pageid": 0,
+      "raw_file_sha256": 0,
+      "title_stem": 0
+    },
+    "max_cosine_vs_initial_v5": 0.984808605125006,
+    "max_cosine_vs_initial_v5_pair": [
+      "P_c5_train_nature_062",
+      "P_train_nature_079_c1.png"
+    ],
+    "min_mad_vs_initial_v5": 19.165364583333332,
+    "min_mad_vs_initial_v5_pair": [
+      "P_c5_dev_indoor_022",
+      "P_v5_eval_nature_055_c1.png"
+    ],
+    "max_cosine_cross_new_parents": 0.984177455054249,
+    "max_cosine_cross_new_parents_pair": [
+      "P_c5_smoke_nature_014",
+      "P_c5_train_nature_050"
+    ],
+    "min_mad_cross_new_parents": 17.239583333333332,
+    "min_mad_cross_new_parents_pair": [
+      "P_c5_smoke_nature_014",
+      "P_c5_train_nature_050"
+    ]
+  },
+  "splits": {
+    "smoke": {
+      "parents": 32,
+      "strata_parents": {
+        "indoor": 11,
+        "street": 11,
+        "nature": 10
+      },
+      "mirrored_parents": 4,
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 6,
+            "top_right": 4,
+            "bottom_left": 12,
+            "bottom_right": 10
+          },
+          "brightness": {
+            "top_left": 14,
+            "top_right": 13,
+            "bottom_left": 3,
+            "bottom_right": 2
+          },
+          "contrast": {
+            "top_left": 8,
+            "top_right": 9,
+            "bottom_left": 8,
+            "bottom_right": 7
+          },
+          "detail": {
+            "top_left": 5,
+            "top_right": 5,
+            "bottom_left": 11,
+            "bottom_right": 11
+          }
+        },
+        "contrast_audit": {
+          "images": 32,
+          "total_decoupled_pairs": 152,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.421875,
+            "brightness": 0.3828125,
+            "contrast": 0.4140625,
+            "detail": 0.40625
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.2578125,
+            "top_right": 0.2421875,
+            "bottom_left": 0.265625,
+            "bottom_right": 0.234375
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.4921875
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_left",
+            "brightness": "top_left",
+            "contrast": "top_right",
+            "detail": "bottom_left"
+          },
+          "accuracy": 0.359375,
+          "correct": 46,
+          "total": 128
+        },
+        "joint_comparable_count": 32
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          },
+          "brightness": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          },
+          "contrast": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          },
+          "detail": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          }
+        },
+        "contrast_audit": {
+          "images": 32,
+          "total_decoupled_pairs": 192,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.25,
+            "brightness": 0.25,
+            "contrast": 0.25,
+            "detail": 0.25
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.25
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 32,
+          "total": 128
+        },
+        "joint_comparable_count": 32,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 12,
+            "strata": {
+              "indoor": 4,
+              "street": 4,
+              "nature": 4
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              },
+              "brightness": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              },
+              "contrast": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              },
+              "detail": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.1592288613579112,
+                "max": 0.1778042662377451
+              },
+              "brightness": {
+                "min": 0.1597399957820585,
+                "max": 0.1746351942221116
+              },
+              "contrast": {
+                "min": 0.14010449878030334,
+                "max": 0.15687810510433908
+              },
+              "detail": {
+                "min": 0.05729118465652144,
+                "max": 0.07009406385721173
+              }
+            },
+            "iterations_mean": 4.583333333333333,
+            "iterations_max": 5,
+            "clip_frac_mean": 0.04795833333333333,
+            "clip_frac_max": 0.103669,
+            "psnr_db_mean": 14.590066666666667
+          },
+          "tier2_moderate": {
+            "count": 12,
+            "strata": {
+              "indoor": 4,
+              "street": 4,
+              "nature": 4
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              },
+              "brightness": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              },
+              "contrast": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              },
+              "detail": {
+                "top_left": 3,
+                "top_right": 3,
+                "bottom_left": 3,
+                "bottom_right": 3
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.22504292407066995,
+                "max": 0.26868619898046026
+              },
+              "brightness": {
+                "min": 0.2176529706595095,
+                "max": 0.26964764705350464
+              },
+              "contrast": {
+                "min": 0.2107892060294737,
+                "max": 0.23105065169439612
+              },
+              "detail": {
+                "min": 0.10150273509093585,
+                "max": 0.11592323972038772
+              }
+            },
+            "iterations_mean": 5.166666666666667,
+            "iterations_max": 7,
+            "clip_frac_mean": 0.10438616666666667,
+            "clip_frac_max": 0.211034,
+            "psnr_db_mean": 11.663483333333334
+          },
+          "tier3_clear": {
+            "count": 8,
+            "strata": {
+              "indoor": 3,
+              "street": 3,
+              "nature": 2
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "brightness": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "contrast": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "detail": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.3368341184129902,
+                "max": 0.37954766433483117
+              },
+              "brightness": {
+                "min": 0.3372649595705252,
+                "max": 0.37807739887578296
+              },
+              "contrast": {
+                "min": 0.300049909068698,
+                "max": 0.3013584605096157
+              },
+              "detail": {
+                "min": 0.1628845511095539,
+                "max": 0.1869717681109106
+              }
+            },
+            "iterations_mean": 18.75,
+            "iterations_max": 23,
+            "clip_frac_mean": 0.21686925,
+            "clip_frac_max": 0.250692,
+            "psnr_db_mean": 8.206225
+          }
+        }
+      }
+    },
+    "train": {
+      "parents": 128,
+      "strata_parents": {
+        "indoor": 43,
+        "street": 43,
+        "nature": 42
+      },
+      "mirrored_parents": 12,
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 16,
+            "top_right": 17,
+            "bottom_left": 47,
+            "bottom_right": 48
+          },
+          "brightness": {
+            "top_left": 44,
+            "top_right": 44,
+            "bottom_left": 20,
+            "bottom_right": 20
+          },
+          "contrast": {
+            "top_left": 28,
+            "top_right": 28,
+            "bottom_left": 36,
+            "bottom_right": 36
+          },
+          "detail": {
+            "top_left": 26,
+            "top_right": 23,
+            "bottom_left": 42,
+            "bottom_right": 37
+          }
+        },
+        "contrast_audit": {
+          "images": 128,
+          "total_decoupled_pairs": 548,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.453125,
+            "brightness": 0.42578125,
+            "contrast": 0.46875,
+            "detail": 0.51171875
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.22265625,
+            "top_right": 0.21875,
+            "bottom_left": 0.283203125,
+            "bottom_right": 0.275390625
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.5625
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_right",
+            "brightness": "top_left",
+            "contrast": "bottom_left",
+            "detail": "bottom_left"
+          },
+          "accuracy": 0.33203125,
+          "correct": 170,
+          "total": 512
+        },
+        "joint_comparable_count": 128
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "contrast_audit": {
+          "images": 128,
+          "total_decoupled_pairs": 768,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.25,
+            "brightness": 0.25,
+            "contrast": 0.25,
+            "detail": 0.25
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.25
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 128,
+          "total": 512
+        },
+        "joint_comparable_count": 128,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 44,
+            "strata": {
+              "indoor": 15,
+              "street": 15,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "brightness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "contrast": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "detail": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.15900796462248093,
+                "max": 0.18343617557700162
+              },
+              "brightness": {
+                "min": 0.14642201405909586,
+                "max": 0.1845860666126259
+              },
+              "contrast": {
+                "min": 0.14031206039935298,
+                "max": 0.16887586043272876
+              },
+              "detail": {
+                "min": 0.056389306768780185,
+                "max": 0.073367516350535
+              }
+            },
+            "iterations_mean": 4.568181818181818,
+            "iterations_max": 6,
+            "clip_frac_mean": 0.05084093181818181,
+            "clip_frac_max": 0.179437,
+            "psnr_db_mean": 14.479772727272728
+          },
+          "tier2_moderate": {
+            "count": 44,
+            "strata": {
+              "indoor": 15,
+              "street": 15,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "brightness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "contrast": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "detail": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.2213389810134123,
+                "max": 0.2662773980034722
+              },
+              "brightness": {
+                "min": 0.2224058971662667,
+                "max": 0.28705393330758955
+              },
+              "contrast": {
+                "min": 0.2105215067671689,
+                "max": 0.24014630799843362
+              },
+              "detail": {
+                "min": 0.09915719851767948,
+                "max": 0.11978833081622553
+              }
+            },
+            "iterations_mean": 5.659090909090909,
+            "iterations_max": 10,
+            "clip_frac_mean": 0.09894625,
+            "clip_frac_max": 0.425987,
+            "psnr_db_mean": 11.454181818181818
+          },
+          "tier3_clear": {
+            "count": 40,
+            "strata": {
+              "indoor": 13,
+              "street": 13,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "brightness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "contrast": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "detail": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.3177481989974809,
+                "max": 0.3773181391697304
+              },
+              "brightness": {
+                "min": 0.3179998201816534,
+                "max": 0.37852724139710137
+              },
+              "contrast": {
+                "min": 0.300001308207417,
+                "max": 0.3011348227657068
+              },
+              "detail": {
+                "min": 0.150518750866589,
+                "max": 0.18660299445169715
+              }
+            },
+            "iterations_mean": 21.075,
+            "iterations_max": 79,
+            "clip_frac_mean": 0.23268317500000002,
+            "clip_frac_max": 0.323826,
+            "psnr_db_mean": 8.2151375
+          }
+        }
+      }
+    },
+    "dev": {
+      "parents": 128,
+      "strata_parents": {
+        "indoor": 43,
+        "street": 43,
+        "nature": 42
+      },
+      "mirrored_parents": 9,
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 20,
+            "top_right": 20,
+            "bottom_left": 44,
+            "bottom_right": 44
+          },
+          "brightness": {
+            "top_left": 45,
+            "top_right": 45,
+            "bottom_left": 23,
+            "bottom_right": 15
+          },
+          "contrast": {
+            "top_left": 37,
+            "top_right": 33,
+            "bottom_left": 29,
+            "bottom_right": 29
+          },
+          "detail": {
+            "top_left": 26,
+            "top_right": 26,
+            "bottom_left": 38,
+            "bottom_right": 38
+          }
+        },
+        "contrast_audit": {
+          "images": 128,
+          "total_decoupled_pairs": 569,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.455078125,
+            "brightness": 0.40234375,
+            "contrast": 0.447265625,
+            "detail": 0.47265625
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.2421875,
+            "bottom_left": 0.26171875,
+            "bottom_right": 0.24609375
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.5390625
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "bottom_left"
+          },
+          "accuracy": 0.3203125,
+          "correct": 164,
+          "total": 512
+        },
+        "joint_comparable_count": 128
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "contrast_audit": {
+          "images": 128,
+          "total_decoupled_pairs": 768,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.25,
+            "brightness": 0.25,
+            "contrast": 0.25,
+            "detail": 0.25
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.25
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 128,
+          "total": 512
+        },
+        "joint_comparable_count": 128,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 44,
+            "strata": {
+              "indoor": 15,
+              "street": 15,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "brightness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "contrast": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "detail": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.15628882846541395,
+                "max": 0.18180269395084425
+              },
+              "brightness": {
+                "min": 0.14143472474341295,
+                "max": 0.18741932967707475
+              },
+              "contrast": {
+                "min": 0.14066533706516537,
+                "max": 0.17078024943501355
+              },
+              "detail": {
+                "min": 0.05973235495699586,
+                "max": 0.07353915853939488
+              }
+            },
+            "iterations_mean": 4.613636363636363,
+            "iterations_max": 6,
+            "clip_frac_mean": 0.04946661363636364,
+            "clip_frac_max": 0.21586,
+            "psnr_db_mean": 13.905345454545454
+          },
+          "tier2_moderate": {
+            "count": 44,
+            "strata": {
+              "indoor": 15,
+              "street": 15,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "brightness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "contrast": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "detail": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.22842110694104029,
+                "max": 0.2809053308823529
+              },
+              "brightness": {
+                "min": 0.22741960591235189,
+                "max": 0.2664251755206205
+              },
+              "contrast": {
+                "min": 0.21049246555852563,
+                "max": 0.2333076705157771
+              },
+              "detail": {
+                "min": 0.09876476773547757,
+                "max": 0.1214052850997884
+              }
+            },
+            "iterations_mean": 5.5227272727272725,
+            "iterations_max": 8,
+            "clip_frac_mean": 0.08911263636363637,
+            "clip_frac_max": 0.186504,
+            "psnr_db_mean": 11.245188636363636
+          },
+          "tier3_clear": {
+            "count": 40,
+            "strata": {
+              "indoor": 13,
+              "street": 13,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "brightness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "contrast": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "detail": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.3383188285079657,
+                "max": 0.38110285075401684
+              },
+              "brightness": {
+                "min": 0.33268362115332245,
+                "max": 0.381282874896812
+              },
+              "contrast": {
+                "min": 0.30000350495006434,
+                "max": 0.30195809248991806
+              },
+              "detail": {
+                "min": 0.16303331548426594,
+                "max": 0.18731962574553318
+              }
+            },
+            "iterations_mean": 19.975,
+            "iterations_max": 33,
+            "clip_frac_mean": 0.237417975,
+            "clip_frac_max": 0.369817,
+            "psnr_db_mean": 8.12634
+          }
+        }
+      }
+    },
+    "v5_eval": {
+      "parents": 128,
+      "strata_parents": {
+        "indoor": 43,
+        "street": 43,
+        "nature": 42
+      },
+      "mirrored_parents": 12,
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 19,
+            "top_right": 21,
+            "bottom_left": 44,
+            "bottom_right": 44
+          },
+          "brightness": {
+            "top_left": 46,
+            "top_right": 47,
+            "bottom_left": 18,
+            "bottom_right": 17
+          },
+          "contrast": {
+            "top_left": 27,
+            "top_right": 27,
+            "bottom_left": 37,
+            "bottom_right": 37
+          },
+          "detail": {
+            "top_left": 23,
+            "top_right": 22,
+            "bottom_left": 41,
+            "bottom_right": 42
+          }
+        },
+        "contrast_audit": {
+          "images": 128,
+          "total_decoupled_pairs": 569,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.447265625,
+            "brightness": 0.416015625,
+            "contrast": 0.4453125,
+            "detail": 0.46875
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.224609375,
+            "top_right": 0.228515625,
+            "bottom_left": 0.2734375,
+            "bottom_right": 0.2734375
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.544921875
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_left",
+            "brightness": "top_right",
+            "contrast": "bottom_left",
+            "detail": "bottom_right"
+          },
+          "accuracy": 0.33203125,
+          "correct": 170,
+          "total": 512
+        },
+        "joint_comparable_count": 128
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "contrast_audit": {
+          "images": 128,
+          "total_decoupled_pairs": 768,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.25,
+            "brightness": 0.25,
+            "contrast": 0.25,
+            "detail": 0.25
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.25
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 128,
+          "total": 512
+        },
+        "joint_comparable_count": 128,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 44,
+            "strata": {
+              "indoor": 15,
+              "street": 15,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "brightness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "contrast": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "detail": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.15799932874625547,
+                "max": 0.1834537547657952
+              },
+              "brightness": {
+                "min": 0.15557880634914556,
+                "max": 0.19550716535713675
+              },
+              "contrast": {
+                "min": 0.14005757098050767,
+                "max": 0.16456766136619072
+              },
+              "detail": {
+                "min": 0.05916780347147563,
+                "max": 0.07280563458580779
+              }
+            },
+            "iterations_mean": 4.636363636363637,
+            "iterations_max": 7,
+            "clip_frac_mean": 0.04945406818181818,
+            "clip_frac_max": 0.174892,
+            "psnr_db_mean": 14.889454545454544
+          },
+          "tier2_moderate": {
+            "count": 44,
+            "strata": {
+              "indoor": 15,
+              "street": 15,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "brightness": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "contrast": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              },
+              "detail": {
+                "top_left": 11,
+                "top_right": 11,
+                "bottom_left": 11,
+                "bottom_right": 11
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.22880404603247548,
+                "max": 0.2640229800687636
+              },
+              "brightness": {
+                "min": 0.2245149590864992,
+                "max": 0.26454413116255626
+              },
+              "contrast": {
+                "min": 0.21004037761644936,
+                "max": 0.23706460945629967
+              },
+              "detail": {
+                "min": 0.09990430611550538,
+                "max": 0.12371042008769348
+              }
+            },
+            "iterations_mean": 5.5,
+            "iterations_max": 8,
+            "clip_frac_mean": 0.08937222727272727,
+            "clip_frac_max": 0.199479,
+            "psnr_db_mean": 11.733540909090909
+          },
+          "tier3_clear": {
+            "count": 40,
+            "strata": {
+              "indoor": 13,
+              "street": 13,
+              "nature": 14
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "brightness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "contrast": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "detail": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.3366118653407544,
+                "max": 0.37605374072372005
+              },
+              "brightness": {
+                "min": 0.33750420054849195,
+                "max": 0.3773033414288024
+              },
+              "contrast": {
+                "min": 0.3000330453663427,
+                "max": 0.30241233757496183
+              },
+              "detail": {
+                "min": 0.16287139165930734,
+                "max": 0.1855457400456919
+              }
+            },
+            "iterations_mean": 19.875,
+            "iterations_max": 36,
+            "clip_frac_mean": 0.24901405,
+            "clip_frac_max": 0.390964,
+            "psnr_db_mean": 8.2826125
+          }
+        }
+      }
+    }
+  },
+  "dev_448_vs_768_flips": {
+    "natural_448": {
+      "images": 128,
+      "any_feature_flip_count": 24,
+      "any_feature_flip_rate": 0.1875,
+      "flips_by_feature": {
+        "redness": 0,
+        "brightness": 0,
+        "contrast": 8,
+        "detail": 18
+      },
+      "flip_rates_by_feature": {
+        "redness": 0.0,
+        "brightness": 0.0,
+        "contrast": 0.0625,
+        "detail": 0.140625
+      },
+      "ties_448": 0,
+      "joint_comparable_count": 125
+    },
+    "controlled_448": {
+      "images": 128,
+      "any_feature_flip_count": 0,
+      "any_feature_flip_rate": 0.0,
+      "flips_by_feature": {
+        "redness": 0,
+        "brightness": 0,
+        "contrast": 0,
+        "detail": 0
+      },
+      "flip_rates_by_feature": {
+        "redness": 0.0,
+        "brightness": 0.0,
+        "contrast": 0.0,
+        "detail": 0.0
+      },
+      "ties_448": 0,
+      "joint_comparable_count": 128
+    }
+  },
+  "preprocessor_verification": {
+    "natural_768": {
+      "images": 416,
+      "joint_comparable_count": 416,
+      "excluded_count": 0,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 416,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          576
+        ]
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 416,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ]
+      }
+    },
+    "controlled_768": {
+      "images": 416,
+      "joint_comparable_count": 416,
+      "excluded_count": 0,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 416,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          576
+        ]
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 416,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ]
+      }
+    },
+    "natural_448": {
+      "images": 128,
+      "joint_comparable_count": 125,
+      "excluded_count": 3,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 128,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          196
+        ]
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 0,
+        "flip_count": 3,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ]
+      }
+    },
+    "controlled_448": {
+      "images": 128,
+      "joint_comparable_count": 128,
+      "excluded_count": 0,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 128,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          196
+        ]
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 0,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ]
+      }
+    }
+  },
+  "tarballs": {},
+  "gate_verdict_allowed": false
+}

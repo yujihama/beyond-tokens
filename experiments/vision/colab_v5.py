@@ -1,0 +1,5434 @@
+"""Standalone V5-06 through V5-10 Colab harness for Qwen3.8-27B and Gemma 4-12B-it.
+
+Supports Qwen3_5ForConditionalGeneration and Gemma4UnifiedForConditionalGeneration
+under Transformers 5.27.1 with:
+  - Pre-norm decoder layer capture via register_forward_hook (never hidden_states[-1]).
+  - Prompt-matched post-image tail token extraction excluding thinking/template markers.
+  - Scaled word embedding RMS initialization and softcapped logits via model(..., logits_to_keep=1).
+  - Strict cross-call sender/receiver state isolation (rope_deltas=None, mm_token_type_ids=None,
+    no StaticCache anywhere).
+  - V5-06 preflight, V5-08 start-check (legacy 448 diagnostic separate from new 768/448 tasks),
+    V5-09/V5-10 extraction, generation, adapter training, PCA+uint8 quantization, linear probe,
+    signed redness (-1 to 1) strict unique-winner recovery, matched-receiver-length JA pairs,
+    stratified paired bootstrap with M = 3 * num_adopted_pairs Bonferroni CIs, V6 eligibility flag,
+    resumable per-parent checkpointing, Colab payload emission, and strict CPU --verify.
+
+Always writes LF-terminated UTF-8 JSON/CSV with gate_verdict_allowed=false.
+Never writes .pt weights or raw images inside the repository.
+"""
+from __future__ import annotations
+
+import argparse
+from collections import Counter, defaultdict
+from contextlib import nullcontext
+import csv
+import errno
+import gc
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import random
+import re
+import shutil
+import struct
+import sys
+import tempfile
+import textwrap
+import time
+from typing import Any, Callable, Mapping, Sequence
+
+PROTOCOL_VERSION = "v5_colab_v1"
+START_CHECK_PROTOCOL = "v5_colab_start_check_v1"
+DEV_SELECTION_PROTOCOL = "v5_colab_dev_selection_v1"
+EXTRACT_PROTOCOL = "v5_colab_extract_v1"
+PREFLIGHT_PROTOCOL = "v5_colab_preflight_v1"
+MESSAGE_STATS_PROTOCOL = "v5_colab_message_stats_v1"
+DEFAULT_EXP_ID = "v5c_r1"
+DEFAULT_MODELS_JSON = Path(__file__).with_name("models_colab.json")
+DEFAULT_MANIFEST = Path("experiments/vision/v5_colab_manifest.json")
+DEFAULT_OUT_ROOT = Path("results/vision/v5_colab")
+DEFAULT_EXPECTED_TRANSFORMERS = "5.27.1"
+
+QUADRANTS_JA = (
+    ("top_left", "左上"),
+    ("top_right", "右上"),
+    ("bottom_left", "左下"),
+    ("bottom_right", "右下"),
+)
+QUADRANTS = tuple(q for q, _ in QUADRANTS_JA)
+QUADRANT_TO_JA = dict(QUADRANTS_JA)
+JA_TO_QUADRANT = {ja: q for q, ja in QUADRANTS_JA}
+FEATURES = ("redness", "brightness", "contrast", "detail")
+FEATURE_JA = {
+    "redness": "赤み（R−B平均）",
+    "brightness": "明るさ（輝度平均）",
+    "contrast": "明暗差（輝度標準偏差）",
+    "detail": "細かい濃淡（隣接画素の輝度差平均）",
+}
+SYMBOLS = ("A", "B", "C", "D")
+ANSWER_INSTRUCTION = "説明は書かず、正解の記号（A、B、C、D）1文字のみを出力してください。"
+FREE_JA_PROMPT = "この画像を見ていない相手が後で質問に答えられるように、画像の内容を日本語で説明してください。"
+STRUCTURED_JA_PROMPT_V2 = (
+    "この画像を見ていない相手が後で質問に答えられるように、"
+    "左上・右上・左下・右下の位置ごとに、色調（赤み）、明るさ、明暗差、細かい濃淡（質感）、光と構図を日本語で説明してください。"
+    "分かる場合は数値の目安も含めてください（赤みは-1〜1、明るさ・明暗差・細かい濃淡は0〜1）。"
+)
+POST_IMAGE_TAIL_PROMPT = "この画像から、左上・右上・左下・右下の各領域の赤み、明るさ、明暗差、細かい濃淡を把握してください。"
+POST_IMAGE_TAIL_SUFFIX = "を把握してください。"
+RECEIVER_PREFIX = "受信情報: "
+RECEIVER_SUFFIX = "\nこの情報をもとに次の質問に答えてください。\n"
+JA_SENDER_HEADER = "送信者からの説明:\n"
+SLOT_MARKER = "<<<BT_SIGNAL_SLOT>>>"
+
+TOKEN_LIMITS = (32, 256, 2048, 8192)
+BYTE_BUDGETS = (520, 2056)
+QUANT_DIMS = (32, 128)
+QUANT_HEADER_STRUCT = struct.Struct("<eeHH")
+QUANT_HEADER_BYTES = QUANT_HEADER_STRUCT.size  # 8 bytes
+EXPECTED_QUANT_PACKET_BYTES = {32: 520, 128: 2056}
+EXPECTED_QUANT_WIRE_BITS = {32: 4160, 128: 16448}
+TIERS = ("tier1_subtle", "tier2_moderate", "tier3_clear")
+PRIMARY_TASKS = ("natural_768", "controlled_768")
+DIAGNOSTIC_448_TASKS = ("natural_448", "controlled_448")
+SPLITS = ("smoke", "train", "dev", "v5_eval")
+BOOTSTRAP_DRAWS = 10_000
+BOOTSTRAP_SEED = 20261230
+TRAIN_SEED = 20261230
+PROBE_SEED = 20261230
+TABLE_FORMAT_VERSION = "ja_6dec_v2"
+GEN_FORMAT_VERSION = "colab_greedy_nocache_v1"
+JA_SCORER_VERSION = "ja_winner_recovery_v5"
+
+CORE_FAMILIES = (
+    "vision_input_4x4",
+    "decoder_1layer_4x4",
+    "decoder_4layer_2x2",
+    "post_image_tail_4x4",
+)
+DECODER_CANDIDATE_ARMS = (
+    "decoder_1layer_4x4_linear",
+    "decoder_4layer_2x2_linear",
+    "post_image_tail_4x4_linear",
+)
+JA_EMBED_CANDIDATES = (
+    "free_ja_256_embed_linear",
+    "structured_ja_256_embed_linear",
+)
+JA_ARM_NAMES = (
+    *[f"free_ja_{lim}" for lim in TOKEN_LIMITS],
+    "free_ja_regen_32",
+    "free_ja_regen_256",
+    *[f"free_ja_bytes_{b}" for b in BYTE_BUDGETS],
+    *[f"structured_ja_{lim}" for lim in TOKEN_LIMITS],
+    "structured_ja_regen_32",
+    "structured_ja_regen_256",
+    *[f"structured_ja_bytes_{b}" for b in BYTE_BUDGETS],
+)
+MATCHED_JA_PAIRS = (
+    ("free_ja_32", "structured_ja_32"),
+    ("free_ja_256", "structured_ja_256"),
+    ("free_ja_2048", "structured_ja_2048"),
+    ("free_ja_8192", "structured_ja_8192"),
+    ("free_ja_regen_32", "structured_ja_regen_32"),
+    ("free_ja_regen_256", "structured_ja_regen_256"),
+    ("free_ja_bytes_520", "structured_ja_bytes_520"),
+    ("free_ja_bytes_2056", "structured_ja_bytes_2056"),
+)
+PRIMARY_DIFF_KEYS = (
+    "best_decoder_minus_none",
+    "best_decoder_minus_swapped",
+    "best_decoder_minus_best_ja",
+)
+ALL_DIFF_KEYS = (
+    *PRIMARY_DIFF_KEYS,
+    "best_decoder_minus_vision_input_linear",
+    "best_decoder_minus_best_ja_embed_linear",
+    "best_decoder_minus_const_slots",
+    "best_decoder_minus_zero_slots",
+    "best_decoder_minus_question_prior",
+    "free_ja_8192_minus_32",
+    "structured_ja_8192_minus_32",
+    "quant_32_minus_free_ja_bytes_520",
+    "quant_128_minus_free_ja_bytes_2056",
+    "quant_32_minus_structured_ja_bytes_520",
+    "quant_128_minus_structured_ja_bytes_2056",
+)
+_OPTIONAL_SNAPSHOT_FILES = (".gitattributes", "README.md", "LICENSE", "crc32.txt")
+_CACHE_FORBIDDEN_SUFFIXES = {
+    ".safetensors", ".bin", ".pt", ".pth", ".gguf", ".onnx", ".jinja", ".py",
+}
+_TEMPLATE_MARKER_STRINGS = (
+    "<think>", "</think>", "<|channel>", "<channel|>",
+    "<|im_start|>", "<|im_end|>", "<|endoftext|>",
+    "<turn|>", "<|turn>", "<|vision_start|>", "<|vision_end|>",
+    "<|image_pad|>", "<|image|>", "<|image>", "<image|>",
+    "<|video_pad|>", "<|video|>", "<|audio|>", "<|audio>", "<audio|>",
+    "<eos>", "<bos>",
+)
+_FEATURE_PATTERNS = {
+    "redness": r"(?:赤み\s*[（(]R[-−－]B平均[）)]|色調\s*[（(]赤み[）)]|赤み|赤さ|赤っぽ|赤色|R[-−－]B)",
+    "brightness": r"(?:明るさ\s*[（(]輝度平均[）)]|明るさ|明るい|輝度)",
+    "contrast": r"(?:明暗差\s*[（(]輝度標準偏差[）)]|明暗差|コントラスト|標準偏差)",
+    "detail": r"(?:細かい濃淡\s*[（(]隣接画素の輝度差平均[）)]|細かい濃淡\s*[（(]質感[）)]|細かい濃淡|濃淡|質感|ディテール|テクスチャ|細かさ|精細)",
+}
+_JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
+_PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
+_CONTRASTIVE_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)")
+_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではない|ではありません|じゃない|じゃありません)")
+_ADVERSATIVE_CONNECTOR_RE = re.compile(
+    r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|ませんが|ますが|ないが|なかったが"
+    r"|(?<!度合い)(?<!割合い)(?<!色合い)(?<!風合い)(?<!近く)(?<=[いくた])が)"
+)
+_MINUS_TRANS = str.maketrans({
+    "\uff0d": "-",  # fullwidth hyphen-minus
+    "\u2212": "-",  # mathematical minus
+    "\ufe63": "-",  # small hyphen-minus
+    "\u2010": "-",  # hyphen
+    "\u2013": "-",  # en dash
+    "\uff0b": "+",  # fullwidth plus
+})
+_SIGNED_NUM_CORE = r"[+-]?(?:0\.\d+|1\.0+|[01])"
+_NUM_PREFIX_GUARD = r"(?<![0-9A-Za-z._])"
+_NUM_SUFFIX_GUARD = r"(?![0-9A-Za-z]|[.,][0-9]|\s*(?:位|番|つ|回|個|枚|件|px|画素|倍|層|問))"
+_STRICT_SIGNED_NUM_RE = re.compile(rf"{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
+_INLINE_SIGNED_NUM_RE = re.compile(rf"({_JA_QUAD_PATTERN})[^0-9]{{0,16}}?{_NUM_PREFIX_GUARD}({_SIGNED_NUM_CORE}){_NUM_SUFFIX_GUARD}")
+_POS_SUPERLATIVE_RE = r"(?:最も|一番|もっとも|最大|最高|最強)"
+_MIN_EXTREMUM_RE = r"(?:最小|最低|最弱|最少)"
+_NEG_POLARITY_RE = r"(?:暗い|暗く|暗め|暗さ|弱い|弱く|弱め|低い|低く|低め|少ない|少なく|少なめ|小さい|小さく|小さめ|乏しい|乏しく|浅い|浅く|薄い|薄く|薄め|平坦|均一|目立たない|抑えられ|欠け)"
+_SUPERLATIVE_RE = _POS_SUPERLATIVE_RE
+
+
+# ---------------------------------------------------------------------------
+# Basic I/O, hashing, and CLI helpers
+# ---------------------------------------------------------------------------
+
+def _non_empty_path(value: str) -> Path:
+    if not value or not value.strip():
+        raise argparse.ArgumentTypeError("Path argument must not be empty")
+    return Path(value)
+
+
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(4 * 2**20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _canonical_json_sha(obj: Any) -> str:
+    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return _sha256_bytes(raw)
+
+
+def _write_json_lf(path: Path, obj: Mapping[str, Any]) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(obj, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+    raw = text.encode("utf-8")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return _sha256_bytes(raw)
+
+
+def _write_csv_lf(path: Path, fieldnames: Sequence[str], rows: Sequence[Mapping[str, Any]]) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    buf = io.StringIO()
+    writer = csv.DictWriter(buf, fieldnames=list(fieldnames), lineterminator="\n")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(row)
+    raw = buf.getvalue().encode("utf-8")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return _sha256_bytes(raw)
+
+
+def _read_json_no_cr(path: Path, label: str | None = None) -> tuple[dict[str, Any], str]:
+    raw = path.read_bytes()
+    if b"\r" in raw:
+        raise ValueError(f"CR byte found in {label or path}")
+    return json.loads(raw.decode("utf-8")), _sha256_bytes(raw)
+
+
+def load_models_catalog(models_json_path: Path | None = None) -> dict[str, Any]:
+    path = models_json_path or DEFAULT_MODELS_JSON
+    data, _ = _read_json_no_cr(path, label=str(path))
+    return data
+
+
+def env_signature(
+    *,
+    transformers_version: str | None = None,
+    torch_version: str | None = None,
+    gpu_name: str | None = None,
+) -> dict[str, str]:
+    if transformers_version is None:
+        try:
+            import transformers
+            transformers_version = transformers.__version__
+        except Exception:
+            transformers_version = "unknown"
+    if torch_version is None:
+        try:
+            import torch
+            torch_version = torch.__version__
+        except Exception:
+            torch_version = "unknown"
+    if gpu_name is None:
+        try:
+            import torch
+            gpu_name = torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu"
+        except Exception:
+            gpu_name = "cpu"
+    return {
+        "python": platform.python_version(),
+        "torch": str(torch_version),
+        "transformers": str(transformers_version),
+        "gpu_name": str(gpu_name),
+    }
+
+
+def collect_environment_info() -> dict[str, Any]:
+    import numpy as np
+    import PIL
+    import torch
+    import transformers
+
+    cuda_avail = bool(torch.cuda.is_available())
+    total_vram = None
+    free_vram = None
+    gpu_name = "cpu"
+    bf16_ok = False
+    if cuda_avail:
+        props = torch.cuda.get_device_properties(0)
+        total_vram = int(props.total_memory)
+        free_b, _ = torch.cuda.mem_get_info(0)
+        free_vram = int(free_b)
+        gpu_name = str(props.name)
+        bf16_ok = bool(torch.cuda.is_bf16_supported(including_emulation=False))
+    disk_free = int(shutil.disk_usage(Path.cwd()).free)
+    cpu_ram_bytes = None
+    if os.name == "posix" and hasattr(os, "sysconf"):
+        try:
+            cpu_ram_bytes = int(os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES"))
+        except (ValueError, OSError):
+            cpu_ram_bytes = None
+    return {
+        "platform": platform.platform(),
+        "python": platform.python_version(),
+        "torch": torch.__version__,
+        "cuda": torch.version.cuda if cuda_avail else None,
+        "transformers": transformers.__version__,
+        "numpy": np.__version__,
+        "pillow": PIL.__version__,
+        "cuda_available": cuda_avail,
+        "gpu_name": gpu_name,
+        "total_vram_bytes": total_vram,
+        "free_vram_bytes": free_vram,
+        "limit_85_bytes": (total_vram * 85 // 100) if total_vram is not None else None,
+        "bf16_native_supported": bf16_ok,
+        "cpu_ram_bytes": cpu_ram_bytes,
+        "disk_free_bytes": disk_free,
+    }
+
+
+def verify_colab_snapshot(
+    root: Path,
+    model_key: str,
+    capacity_bytes: int | None,
+    *,
+    models_json_path: Path | None = None,
+    verify_shard_hashes: bool = True,
+) -> dict[str, Any]:
+    """Verify pinned BF16 weights, VRAM 85% budget, and file hashes/sizes."""
+    if not root.is_dir():
+        raise FileNotFoundError(f"Model snapshot directory not found: {root}")
+    if capacity_bytes is not None and (type(capacity_bytes) is not int or capacity_bytes <= 0):
+        raise ValueError(f"capacity_bytes must be a positive int, got {capacity_bytes!r}")
+    catalog = load_models_catalog(models_json_path)
+    if model_key not in catalog:
+        raise ValueError(f"Unknown model_key {model_key!r}; expected one of {sorted(catalog)}")
+    spec = catalog[model_key]
+    budget = (capacity_bytes * 85 // 100) if capacity_bytes is not None else None
+    weights = int(spec["bf16_weight_bytes"])
+    if budget is not None and weights > budget:
+        raise RuntimeError(
+            f"[{model_key}] BF16 weights ({weights} B) exceed 85% VRAM limit ({budget} B)"
+        )
+    allowed = set(spec["sha256"]) | set(_OPTIONAL_SNAPSHOT_FILES) | {".cache"}
+    extra = {p.name for p in root.iterdir()} - allowed
+    if extra:
+        raise ValueError(f"Unexpected entries in snapshot dir {root}: {sorted(extra)}")
+    cache_dir = root / ".cache"
+    if cache_dir.exists() or cache_dir.is_symlink():
+        if cache_dir.is_symlink() or not cache_dir.is_dir():
+            raise ValueError("Invalid .cache directory inside snapshot")
+        for entry in cache_dir.rglob("*"):
+            if entry.is_symlink():
+                raise ValueError(f"Symlink not allowed inside .cache: {entry}")
+            if entry.is_file() and entry.suffix.lower() in _CACHE_FORBIDDEN_SUFFIXES:
+                raise ValueError(f"Forbidden file inside .cache: {entry}")
+
+    checked_files: dict[str, dict[str, Any]] = {}
+    for name, expected_sha in sorted(spec["sha256"].items()):
+        target = root / name
+        if Path(name).name != name or target.is_symlink() or not target.is_file():
+            raise ValueError(f"Missing or invalid snapshot file: {name}")
+        actual_size = int(target.stat().st_size)
+        exp_size = int(spec["file_sizes"][name])
+        if actual_size != exp_size:
+            raise ValueError(f"Size mismatch for {name}: got {actual_size}, expected {exp_size}")
+        is_shard = name.endswith(".safetensors")
+        if is_shard and not verify_shard_hashes:
+            checked_files[name] = {"size": actual_size, "sha256_checked": False, "expected_sha256": expected_sha}
+        else:
+            actual_sha = _sha256_file(target)
+            if actual_sha != expected_sha:
+                raise ValueError(f"SHA-256 mismatch for {name}: got {actual_sha}, expected {expected_sha}")
+            checked_files[name] = {"size": actual_size, "sha256_checked": True, "sha256": actual_sha}
+
+    return {
+        "model_key": model_key,
+        "repo": spec["repo"],
+        "revision": spec["revision"],
+        "architecture": spec["architecture"],
+        "bf16_weight_bytes": weights,
+        "total_vram_bytes": capacity_bytes,
+        "limit_bytes": budget,
+        "sha256": dict(spec["sha256"]),
+        "shard_hashes_verified": bool(verify_shard_hashes),
+        "checked_files": checked_files,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Manifest loading and disjointness validation
+# ---------------------------------------------------------------------------
+
+def _normalize_manifest_entry(
+    raw: Mapping[str, Any],
+    *,
+    default_split: str | None = None,
+    default_task: str | None = None,
+) -> dict[str, Any]:
+    child_id = raw.get("child_id") or raw.get("id")
+    parent_id = raw.get("parent_id")
+    split = raw.get("split") or default_split
+    stratum = raw.get("stratum") or raw.get("scene")
+    task = raw.get("task") or default_task or "natural_768"
+    resolution = raw.get("resolution")
+    if resolution is None:
+        resolution = 448 if ("448" in str(task)) else 768
+    oracles = raw.get("oracles") or raw.get("features")
+    if not isinstance(child_id, str) or not child_id:
+        raise ValueError(f"Invalid child_id in manifest entry: {raw!r}")
+    if not isinstance(parent_id, str) or not parent_id:
+        raise ValueError(f"Invalid parent_id in manifest entry {child_id!r}")
+    if split not in SPLITS:
+        raise ValueError(f"Unexpected split {split!r} for {child_id!r}")
+    if not isinstance(stratum, str) or not stratum:
+        raise ValueError(f"Invalid stratum for {child_id!r}")
+    if not isinstance(oracles, dict) or not all(f in oracles for f in FEATURES):
+        raise ValueError(f"Missing feature oracles for {child_id!r}/{task!r}")
+    for feat in FEATURES:
+        fe = oracles[feat]
+        if fe.get("tie") is True or fe.get("argmax") not in QUADRANTS:
+            raise ValueError(f"Invalid or tied oracle for {child_id!r}/{task!r}/{feat!r}: {fe!r}")
+    img_sha = (
+        raw.get("image_sha256")
+        or raw.get("srgb_768_sha256")
+        or raw.get("srgb_448_sha256")
+        or raw.get("processed_sha256")
+    )
+    raw_sha = raw.get("raw_file_sha256") or raw.get("raw_sha256") or raw.get("sha256")
+    pageid = raw.get("wikimedia_pageid", raw.get("pageid"))
+    filename = raw.get("processed_filename") or raw.get("image_filename") or f"{child_id}.png"
+    tier = raw.get("tier") or raw.get("margin_tier")
+    entry_id = raw.get("entry_id") or (child_id if str(task) in child_id else f"{child_id}__{task}")
+    return {
+        "entry_id": entry_id,
+        "child_id": child_id,
+        "parent_id": parent_id,
+        "split": split,
+        "stratum": stratum,
+        "task": str(task),
+        "resolution": int(resolution),
+        "tier": str(tier) if tier is not None else None,
+        "oracles": oracles,
+        "image_filename": str(filename),
+        "image_sha256": img_sha,
+        "raw_file_sha256": raw_sha,
+        "wikimedia_pageid": pageid,
+        "joint_comparable": bool(raw.get("joint_comparable", True)),
+        "is_derived": bool(raw.get("is_derived", False)),
+    }
+
+
+def validate_parent_disjointness(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Assert zero overlap of parent_id, raw_file_sha256, image_sha256, and pageid across splits."""
+    seen_key: set[tuple[str, str]] = set()
+    by_field: dict[str, dict[str, set[Any]]] = {
+        "parent_id": defaultdict(set),
+        "raw_file_sha256": defaultdict(set),
+        "image_sha256": defaultdict(set),
+        "wikimedia_pageid": defaultdict(set),
+    }
+    split_counts: dict[str, int] = defaultdict(int)
+    split_parents: dict[str, set[str]] = defaultdict(set)
+    for e in entries:
+        key = (e["task"], e["child_id"])
+        if key in seen_key:
+            raise ValueError(f"Duplicate (task, child_id) in manifest: {key!r}")
+        seen_key.add(key)
+        sp = e["split"]
+        split_counts[sp] += 1
+        split_parents[sp].add(e["parent_id"])
+        for field in by_field:
+            val = e.get(field)
+            if val is not None and val != "":
+                by_field[field][sp].add(val)
+
+    overlaps: dict[str, int] = {}
+    split_names = sorted(split_counts)
+    for field, per_split in by_field.items():
+        count = 0
+        for i in range(len(split_names)):
+            for j in range(i + 1, len(split_names)):
+                count += len(per_split[split_names[i]] & per_split[split_names[j]])
+        overlaps[field] = count
+        if count > 0:
+            raise ValueError(f"Cross-split overlap detected for {field}: {count}")
+    return {
+        "entries_by_split": dict(sorted(split_counts.items())),
+        "parents_by_split": {k: len(v) for k, v in sorted(split_parents.items())},
+        "cross_split_overlaps": overlaps,
+    }
+
+
+def load_colab_manifest(path: Path, *, task_filter: str | None = None) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
+    raw_bytes = path.read_bytes()
+    if b"\r" in raw_bytes:
+        raise ValueError(f"CR byte found in manifest: {path}")
+    digest = _sha256_bytes(raw_bytes)
+    data = json.loads(raw_bytes.decode("utf-8"))
+    entries: list[dict[str, Any]] = []
+    if isinstance(data.get("tasks"), dict):
+        for tname, tval in data["tasks"].items():
+            if isinstance(tval, dict) and isinstance(tval.get("splits"), dict):
+                for sp, items in tval["splits"].items():
+                    for item in items:
+                        entries.append(_normalize_manifest_entry(item, default_split=sp, default_task=tname))
+            elif isinstance(tval, dict):
+                for sp, items in tval.items():
+                    if sp in SPLITS and isinstance(items, list):
+                        for item in items:
+                            entries.append(_normalize_manifest_entry(item, default_split=sp, default_task=tname))
+            elif isinstance(tval, list):
+                for item in tval:
+                    entries.append(_normalize_manifest_entry(item, default_task=tname))
+    elif isinstance(data.get("splits"), dict):
+        for sp, items in data["splits"].items():
+            for item in items:
+                if isinstance(item.get("tasks"), dict):
+                    for tname, tinfo in item["tasks"].items():
+                        merged = {
+                            "parent_id": item.get("parent_id"),
+                            "split": item.get("split", sp),
+                            "stratum": item.get("stratum") or item.get("scene"),
+                            "raw_file_sha256": item.get("raw_file_sha256") or item.get("raw_sha256"),
+                            "wikimedia_pageid": item.get("wikimedia_pageid", item.get("pageid")),
+                            "tier": item.get("tier") or item.get("margin_tier"),
+                            "joint_comparable": item.get("joint_comparable", True),
+                            **tinfo,
+                        }
+                        if "child_id" not in merged:
+                            merged["child_id"] = f"{item['parent_id']}_{tname}"
+                        entries.append(_normalize_manifest_entry(merged, default_split=sp, default_task=tname))
+                else:
+                    entries.append(_normalize_manifest_entry(item, default_split=sp))
+    elif isinstance(data.get("entries"), list):
+        entries = [_normalize_manifest_entry(item) for item in data["entries"]]
+    elif isinstance(data.get("items"), list):
+        entries = [_normalize_manifest_entry(item) for item in data["items"]]
+    else:
+        raise ValueError(f"Unrecognized manifest structure in {path}")
+    validate_parent_disjointness(entries)
+    if task_filter is not None:
+        entries = [e for e in entries if e["task"] == task_filter]
+    return data, entries, digest
+
+
+# ---------------------------------------------------------------------------
+# Pure spatial, prompt, scoring, quantization, and statistical helpers
+# ---------------------------------------------------------------------------
+
+def pool_spatial_grid(tokens, grid_hw: tuple[int, int], cuts: Sequence[int]):
+    """Average a (H*W, D) spatial token grid over rectilinear blocks in float32."""
+    import torch
+
+    h, w = int(grid_hw[0]), int(grid_hw[1])
+    if h <= 0 or w <= 0 or h != w:
+        raise ValueError(f"Expected positive square grid_hw, got {grid_hw!r}")
+    cut_tuple = tuple(int(c) for c in cuts)
+    if (len(cut_tuple) < 2
+            or cut_tuple[0] != 0 or cut_tuple[-1] != h
+            or not all(a < b for a, b in zip(cut_tuple, cut_tuple[1:]))):
+        raise ValueError(f"Invalid monotonic cuts {cut_tuple!r} for grid_hw={grid_hw!r}")
+    if tokens.ndim != 2 or int(tokens.shape[0]) != h * w or int(tokens.shape[1]) <= 0:
+        raise ValueError(f"Expected tokens shape ({h * w}, D), got {tuple(tokens.shape)}")
+    if not bool(torch.isfinite(tokens).all().item()):
+        raise ValueError("Non-finite values in spatial token grid")
+    grid = tokens.float().reshape(h, w, int(tokens.shape[1]))
+    pooled = [
+        grid[r0:r1, c0:c1].mean(dim=(0, 1))
+        for r0, r1 in zip(cut_tuple, cut_tuple[1:])
+        for c0, c1 in zip(cut_tuple, cut_tuple[1:])
+    ]
+    return torch.stack(pooled, dim=0).to(dtype=tokens.dtype)
+
+
+def inject_slots(base_emb, slot_start: int, slot_end: int, signal):
+    """Clone receiver embeddings and replace [slot_start, slot_end) with signal rows."""
+    if base_emb.ndim != 3 or int(base_emb.shape[0]) != 1:
+        raise ValueError(f"Expected base_emb shape (1, T, D), got {tuple(base_emb.shape)}")
+    if (type(slot_start) is not int or type(slot_end) is not int
+            or not (0 <= slot_start < slot_end <= int(base_emb.shape[1]))):
+        raise ValueError(f"Invalid slot range [{slot_start}, {slot_end}) for length {base_emb.shape[1]}")
+    expected_shape = (slot_end - slot_start, int(base_emb.shape[2]))
+    if signal.ndim != 2 or tuple(signal.shape) != expected_shape:
+        raise ValueError(f"Unexpected signal shape {tuple(signal.shape)} vs {expected_shape}")
+    injected = base_emb.clone()
+    injected[0, slot_start:slot_end, :] = signal.to(dtype=base_emb.dtype, device=base_emb.device)
+    return injected
+
+
+def build_feature_question(feature: str, shift: int) -> tuple[str, dict[str, str]]:
+    if feature not in FEATURE_JA:
+        raise ValueError(f"Unknown feature: {feature!r}")
+    p = shift % 4
+    sym_to_quad: dict[str, str] = {}
+    lines = [
+        f"次の4つの領域のうち、{FEATURE_JA[feature]}が最も大きい領域はどれですか。",
+        "選択肢:",
+    ]
+    for i, sym in enumerate(SYMBOLS):
+        quad, ja = QUADRANTS_JA[(i + p) % 4]
+        sym_to_quad[sym] = quad
+        lines.append(f"{sym}: {ja}")
+    lines.append(ANSWER_INSTRUCTION)
+    return "\n".join(lines), sym_to_quad
+
+
+def build_explicit_answer_question(feature: str, gold_quadrant: str, shift: int) -> tuple[str, dict[str, str]]:
+    if gold_quadrant not in QUADRANT_TO_JA:
+        raise ValueError(f"Unknown quadrant: {gold_quadrant!r}")
+    qt, sym_map = build_feature_question(feature, shift)
+    gold_sym = next(s for s, q in sym_map.items() if q == gold_quadrant)
+    clue = f"【確認】この問題で選ぶべき正解の領域は「{QUADRANT_TO_JA[gold_quadrant]}」（記号 {gold_sym}）です。\n"
+    return clue + qt, sym_map
+
+
+def build_numeric_table_text(oracle: Mapping[str, Any]) -> str:
+    lines = ["以下は画像を中央で4分割した各領域の画素特徴量（正確な測定値、値が大きいほどその特徴が強い。赤みは-1〜1、他は0〜1）です:"]
+    for quad, ja in QUADRANTS_JA:
+        vals = ", ".join(f"{FEATURE_JA[feat]}={oracle[feat]['values'][quad]:+.6f}" for feat in FEATURES)
+        lines.append(f"- {ja}: {vals}")
+    return "\n".join(lines)
+
+
+def _tie_aware_score(q_logits: Mapping[str, float], gold_quadrant: str) -> tuple[float, list[str]]:
+    if gold_quadrant not in QUADRANTS:
+        raise ValueError(f"Invalid gold_quadrant: {gold_quadrant!r}")
+    max_val = max(q_logits.values())
+    winners = [q for q in QUADRANTS if q_logits[q] == max_val]
+    score = (1.0 / len(winners)) if gold_quadrant in winners else 0.0
+    return score, winners
+
+
+def score_cyclic_shifts(
+    shift_logits: Sequence[Sequence[float]],
+    gold_quadrant: str,
+    shift_top1_valid: Sequence[bool] | None = None,
+) -> dict[str, Any]:
+    if len(shift_logits) != 4:
+        raise ValueError(f"Expected 4 cyclic shift logit vectors, got {len(shift_logits)}")
+    if shift_top1_valid is not None:
+        if len(shift_top1_valid) != 4 or not all(isinstance(v, bool) for v in shift_top1_valid):
+            raise ValueError(f"Expected 4 bool shift_top1_valid entries, got {shift_top1_valid!r}")
+    per_shift_q: list[dict[str, float]] = []
+    shift_scores: list[float] = []
+    shift_winners: list[tuple[str, ...]] = []
+    for p, vec in enumerate(shift_logits):
+        if len(vec) != 4 or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in vec):
+            raise ValueError(f"Invalid logit vector for shift {p}: {vec!r}")
+        q_map = {QUADRANTS_JA[(i + p) % 4][0]: float(vec[i]) for i in range(4)}
+        per_shift_q.append(q_map)
+        sc, winners = _tie_aware_score(q_map, gold_quadrant)
+        shift_scores.append(sc)
+        shift_winners.append(tuple(winners))
+    avg_q = {q: sum(m[q] for m in per_shift_q) / 4.0 for q in QUADRANTS}
+    score, winners = _tie_aware_score(avg_q, gold_quadrant)
+    flip_rate = sum(w != shift_winners[0] for w in shift_winners[1:]) / 3.0
+    out: dict[str, Any] = {
+        "score": score,
+        "p0_score": shift_scores[0],
+        "mean_shift_score": sum(shift_scores) / 4.0,
+        "flip_rate": flip_rate,
+        "pred_quadrant": winners[0] if len(winners) == 1 else None,
+        "tied": len(winners) > 1,
+        "avg_semantic_logits": avg_q,
+    }
+    if shift_top1_valid is not None:
+        out["strict_valid_score"] = score if all(shift_top1_valid) else 0.0
+        out["strict_mean_shift_score"] = sum(
+            (sc if ok else 0.0) for sc, ok in zip(shift_scores, shift_top1_valid)
+        ) / 4.0
+    return out
+
+
+def truncate_utf8_bytes(text: str, max_bytes: int) -> tuple[str, int]:
+    if type(max_bytes) is not int or max_bytes < 0:
+        raise ValueError(f"max_bytes must be a non-negative int, got {max_bytes!r}")
+    encoded = text.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return text, len(encoded)
+    clipped = encoded[:max_bytes].decode("utf-8", errors="ignore")
+    out_bytes = len(clipped.encode("utf-8"))
+    if out_bytes > max_bytes:
+        raise ValueError("UTF-8 truncation exceeded byte limit")
+    return clipped, out_bytes
+
+
+def quantize_uint8_packet(mat) -> bytes:
+    """Pack a (n_slots, k_dim) float matrix into 8-byte header + uint8 payload."""
+    import numpy as np
+
+    arr = np.asarray(mat, dtype=np.float32)
+    if arr.ndim != 2 or arr.shape[0] <= 0 or arr.shape[1] <= 0:
+        raise ValueError(f"Expected 2D non-empty array, got shape={arr.shape}")
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("Non-finite values in quantization input")
+    n_slots, k_dim = arr.shape
+    mn = float(arr.min())
+    mx = float(arr.max())
+    offset_h = np.float16(mn)
+    raw_scale = (mx - float(offset_h)) / 255.0 if mx > float(offset_h) else 0.0
+    scale_h = np.float16(raw_scale)
+    if mx > float(offset_h) and float(scale_h) == 0.0:
+        scale_h = np.nextafter(np.float16(0.0), np.float16(1.0))
+    if not (math.isfinite(float(offset_h)) and math.isfinite(float(scale_h))):
+        raise ValueError(f"Float16 header overflow for range [{mn}, {mx}]")
+    off_f = float(offset_h)
+    sc_f = float(scale_h)
+    if sc_f > 0.0:
+        q = np.clip(np.rint((arr - off_f) / sc_f), 0, 255).astype(np.uint8)
+    else:
+        q = np.zeros((n_slots, k_dim), dtype=np.uint8)
+    header = QUANT_HEADER_STRUCT.pack(off_f, sc_f, n_slots, k_dim)
+    return header + q.tobytes()
+
+
+def dequantize_uint8_packet(packet: bytes):
+    import numpy as np
+
+    if len(packet) < QUANT_HEADER_BYTES:
+        raise ValueError(f"Packet too short: {len(packet)} bytes")
+    off_f, sc_f, n_slots, k_dim = QUANT_HEADER_STRUCT.unpack_from(packet, 0)
+    expected_len = QUANT_HEADER_BYTES + n_slots * k_dim
+    if n_slots <= 0 or k_dim <= 0 or len(packet) != expected_len:
+        raise ValueError(
+            f"Packet length mismatch: expected {expected_len} for ({n_slots}, {k_dim}), got {len(packet)}"
+        )
+    if not (math.isfinite(off_f) and math.isfinite(sc_f) and sc_f >= 0.0):
+        raise ValueError(f"Invalid quantization header: offset={off_f}, scale={sc_f}")
+    q = np.frombuffer(packet, dtype=np.uint8, offset=QUANT_HEADER_BYTES).reshape(n_slots, k_dim)
+    return (q.astype(np.float32) * sc_f + off_f).astype(np.float32)
+
+
+def fit_train_pca_quant_codec(train_vecs, k_dim: int) -> dict[str, Any]:
+    import numpy as np
+
+    arr = np.asarray(train_vecs, dtype=np.float32)
+    if arr.ndim != 3:
+        raise ValueError(f"Expected (N, n_slots, D) train tensor, got shape={arr.shape}")
+    n_items, n_slots, d_dim = arr.shape
+    if k_dim <= 0 or k_dim > d_dim:
+        raise ValueError(f"Invalid k_dim={k_dim} for D={d_dim}")
+    flat = arr.reshape(n_items * n_slots, d_dim)
+    mu = flat.mean(axis=0, dtype=np.float64)
+    sd = flat.std(axis=0, dtype=np.float64)
+    sd = np.where(sd < 1e-6, 1.0, sd)
+    z = ((flat - mu) / sd).astype(np.float64)
+    _, _, vt = np.linalg.svd(z, full_matrices=False)
+    if vt.shape[0] < k_dim:
+        raise ValueError(
+            f"Insufficient rank ({vt.shape[0]}) in train data ({n_items * n_slots} rows) for k_dim={k_dim}"
+        )
+    return {
+        "k_dim": int(k_dim),
+        "n_slots": int(n_slots),
+        "d_dim": int(d_dim),
+        "mu": mu.astype(np.float32),
+        "sd": sd.astype(np.float32),
+        "basis": vt[:k_dim].astype(np.float32),
+    }
+
+
+def apply_pca_quant_codec(vecs, codec: Mapping[str, Any]):
+    import numpy as np
+
+    arr = np.asarray(vecs, dtype=np.float32)
+    if arr.ndim != 3 or arr.shape[1:] != (codec["n_slots"], codec["d_dim"]):
+        raise ValueError(f"Unexpected tensor shape {arr.shape}")
+    mu, sd, basis = codec["mu"], codec["sd"], codec["basis"]
+    packets: list[bytes] = []
+    q_latents = np.zeros((arr.shape[0], codec["n_slots"], codec["k_dim"]), dtype=np.float32)
+    recon = np.zeros_like(arr, dtype=np.float32)
+    for idx in range(arr.shape[0]):
+        z = (arr[idx] - mu) / sd
+        proj = z @ basis.T
+        pkt = quantize_uint8_packet(proj)
+        packets.append(pkt)
+        proj_hat = dequantize_uint8_packet(pkt)
+        q_latents[idx] = proj_hat
+        recon[idx] = (proj_hat @ basis) * sd + mu
+    mse = float(np.mean((recon - arr) ** 2))
+    a_flat = arr.reshape(-1, arr.shape[-1])
+    r_flat = recon.reshape(-1, recon.shape[-1])
+    denom = np.linalg.norm(a_flat, axis=1) * np.linalg.norm(r_flat, axis=1)
+    valid = denom > 0
+    if np.any(valid):
+        dots = (a_flat[valid] * r_flat[valid]).sum(axis=1)
+        mean_cos = float(np.mean(dots / denom[valid]))
+    else:
+        mean_cos = 0.0
+    return q_latents, recon, packets, {"recon_mse": mse, "mean_cosine": mean_cos}
+
+
+# ---------------------------------------------------------------------------
+# Signed-redness (-1..1) fact reader and strict unique-winner recovery
+# ---------------------------------------------------------------------------
+
+def _normalize_signs(text: str) -> str:
+    return text.translate(_MINUS_TRANS)
+
+
+def _in_feature_range(feat: str, val: float) -> bool:
+    if not math.isfinite(val):
+        return False
+    if feat == "redness":
+        return -1.0 <= val <= 1.0
+    return 0.0 <= val <= 1.0
+
+
+def _is_range_endpoint(text: str, start: int, end: int) -> bool:
+    """Ignore prompt scale bounds ('-1〜1', '0-1', '0から1'), level labels ('レベル1'), and truncated tails ('0.4〜0')."""
+    tok = text[start:end]
+    before = text[:start]
+    after = text[end:]
+    if re.search(r"(?:レベル|ランク|段階|ステップ|Lv\.?|level)\s*$", before, flags=re.IGNORECASE):
+        return True
+    if tok in ("-1", "-1.0", "0", "0.0") and re.match(r"^\s*(?:[〜~～]|から|-)\s*\+?1(?:\.0+)?(?![0-9A-Za-z]|[.,][0-9])", after):
+        return True
+    if tok in ("1", "1.0", "+1", "+1.0") and re.search(r"(?<![0-9A-Za-z._])(?:-1(?:\.0+)?|0(?:\.0+)?)\s*(?:[〜~～]|から|-)\s*$", before):
+        return True
+    if tok == "0" and re.search(r"\d\.\d+\s*[〜~～]\s*$", before):
+        return True
+    return False
+
+
+def _find_feature_spans(clause: str) -> list[tuple[int, int, str]]:
+    hits: list[tuple[int, int, str]] = []
+    for feat, fre in _FEATURE_PATTERNS.items():
+        for m in re.finditer(fre, clause):
+            hits.append((m.start(), m.end(), feat))
+    # Keep longest non-overlapping match first (e.g., canonical gloss beats inner "輝度").
+    hits.sort(key=lambda x: (-(x[1] - x[0]), x[0]))
+    kept: list[tuple[int, int, str]] = []
+    for st, en, feat in hits:
+        if any(not (en <= ks or st >= ke) for ks, ke, _ in kept):
+            continue
+        kept.append((st, en, feat))
+    kept.sort(key=lambda x: x[0])
+    # Suppress other feature matches inside an immediately following non-quadrant parenthetical gloss
+    # without advancing f_end past numeric estimates like "赤み（0.4）".
+    suppressed_ranges: list[tuple[int, int]] = []
+    final_kept: list[tuple[int, int, str]] = []
+    for st, en, feat in kept:
+        if any(gs <= st < ge for gs, ge in suppressed_ranges):
+            continue
+        final_kept.append((st, en, feat))
+        gm = _PARENTHETICAL_GLOSS_RE.match(clause, en)
+        if gm is not None and re.search(_JA_QUAD_PATTERN, gm.group(0)) is None:
+            suppressed_ranges.append((en, gm.end()))
+    return final_kept
+
+
+def _gap_is_clean(
+    clause: str,
+    start: int,
+    end: int,
+    *,
+    other_spans: Sequence[tuple[int, int]],
+    allow_topic_comma: bool = False,
+) -> bool:
+    if start > end:
+        return False
+    for s, e in other_spans:
+        if s < end and e > start:
+            return False
+    for m in _ADVERSATIVE_CONNECTOR_RE.finditer(clause):
+        if m.start() < end and m.end() > start:
+            return False
+    seg = clause[start:end]
+    if allow_topic_comma:
+        # Allow commas immediately after contrastive negators or topic particles (excluding predicate "いが、").
+        seg = re.sub(r"(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)[、，,]", "", seg)
+        seg = re.sub(r"(?<![いくただ])(?:では|には|は|が)[、，,]", "", seg)
+    return re.search(r"[、，,]", seg) is None
+
+
+def _extract_superlative_claims(
+    clause: str,
+    feat_spans: Sequence[tuple[int, int, str]],
+    quad_spans: Sequence[tuple[int, int, str]],
+) -> list[tuple[str, str]]:
+    pos_sups = [(m.start(), m.end()) for m in re.finditer(_POS_SUPERLATIVE_RE, clause)]
+    min_exts = [(m.start(), m.end()) for m in re.finditer(_MIN_EXTREMUM_RE, clause)]
+    all_exts = sorted(pos_sups + min_exts)
+    if not pos_sups or not feat_spans or not quad_spans:
+        return []
+    contrastive_neg_indices = {
+        i for i, (_, qe, _) in enumerate(quad_spans)
+        if _CONTRASTIVE_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+    }
+    terminal_neg_indices = {
+        i for i, (_, qe, _) in enumerate(quad_spans)
+        if _TERMINAL_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+    }
+    neg_quad_indices = contrastive_neg_indices | terminal_neg_indices
+    out: list[tuple[str, str]] = []
+    for f_idx, (f_start, f_end, feat) in enumerate(feat_spans):
+        other_feats = [(s, e) for i, (s, e, _) in enumerate(feat_spans) if i != f_idx]
+        quad_ranges = [(s, e) for s, e, _ in quad_spans]
+        # Attach closest positive superlative to this feature span within the same clause segment.
+        cand_sups: list[tuple[int, int, int]] = []
+        for ps_idx, (ps_st, ps_en) in enumerate(pos_sups):
+            if ps_en <= f_start and f_start - ps_en <= 10:
+                other_ext = [(s, e) for s, e in all_exts if not (s == ps_st and e == ps_en)]
+                if _gap_is_clean(clause, ps_en, f_start, other_spans=other_feats + other_ext + quad_ranges):
+                    cand_sups.append((f_start - ps_en, ps_st, ps_en))
+            elif ps_st >= f_end and ps_st - f_end <= 10:
+                other_ext = [(s, e) for s, e in all_exts if not (s == ps_st and e == ps_en)]
+                if _gap_is_clean(clause, f_end, ps_st, other_spans=other_feats + other_ext + quad_ranges):
+                    cand_sups.append((ps_st - f_end, ps_st, ps_en))
+        if not cand_sups:
+            continue
+        cand_sups.sort(key=lambda x: (x[0], x[1]))
+        _, ps_st, ps_en = cand_sups[0]
+        pair_start = min(ps_st, f_start)
+        pair_end = max(ps_en, f_end)
+        other_ext = [(s, e) for s, e in all_exts if not (s == ps_st and e == ps_en)]
+
+        # Reject minimum/negative polarity in the local predicate window bounded before comma or next token.
+        win_end = min(len(clause), pair_end + 10)
+        comma_m = re.search(r"[、，,]", clause[pair_end:win_end])
+        if comma_m is not None:
+            win_end = min(win_end, pair_end + comma_m.start())
+        for s, _ in other_feats + other_ext + quad_ranges:
+            if s >= pair_end:
+                win_end = min(win_end, s)
+        local_win = clause[pair_start:win_end]
+        if re.search(_MIN_EXTREMUM_RE, local_win) or re.search(_NEG_POLARITY_RE, local_win):
+            continue
+
+        # Match forward (最も赤みが強いのは左上) or backward (左上が最も赤みが強い) within clean boundaries.
+        cand_quads: list[tuple[int, int, str]] = []
+        for q_idx, (qs, qe, qk) in enumerate(quad_spans):
+            if q_idx in neg_quad_indices:
+                continue
+            # Contrastive negators (ではなく etc.) are transparent; terminal negators (ではありません etc.) remain blockers.
+            other_q = [
+                (s, e) for i, (s, e, _) in enumerate(quad_spans)
+                if i != q_idx and i not in contrastive_neg_indices
+            ]
+            blockers = other_feats + other_ext + other_q
+            if qs >= pair_end and qs - pair_end <= 24:
+                if re.match(r"^\s*が(?!\s*(?:該当|当た|あた|相当))", clause[qe:]) is not None:
+                    continue
+                if _gap_is_clean(clause, pair_end, qs, other_spans=blockers, allow_topic_comma=True):
+                    cand_quads.append((qs - pair_end, 0, qk))
+            elif qe <= pair_start and pair_start - qe <= 18:
+                if _gap_is_clean(clause, qe, pair_start, other_spans=blockers, allow_topic_comma=True):
+                    cand_quads.append((pair_start - qe, 1, qk))
+        if not cand_quads:
+            continue
+        cand_quads.sort(key=lambda x: (x[0], x[1]))
+        out.append((feat, cand_quads[0][2]))
+    return out
+
+
+def _extract_feature_claims_from_text(text: str) -> tuple[dict[str, list[str]], dict[str, dict[str, list[float]]]]:
+    """Extract reference-free superlative claims and per-quadrant signed numeric values."""
+    norm = _normalize_signs(text)
+    superlatives: dict[str, list[str]] = {f: [] for f in FEATURES}
+    quad_nums: dict[str, dict[str, list[float]]] = {f: {q: [] for q in QUADRANTS} for f in FEATURES}
+    active_quad: str | None = None
+
+    for raw_ln in norm.splitlines():
+        ln = raw_ln.strip()
+        if not ln:
+            continue
+        line_quads = {JA_TO_QUADRANT[q] for q in re.findall(_JA_QUAD_PATTERN, ln)}
+        line_feats = list(dict.fromkeys(feat for _, _, feat in _find_feature_spans(ln)))
+        if len(line_quads) >= 2:
+            active_quad = None
+        elif ln.startswith("#"):
+            if len(line_quads) != 1:
+                active_quad = None
+                continue
+            active_quad = next(iter(line_quads))
+            if not line_feats:
+                continue
+
+        clauses = [c.strip() for c in re.split(r"[。；;]+", ln) if c.strip()]
+        for clause in clauses:
+            quad_spans = [(m.start(), m.end(), JA_TO_QUADRANT[m.group(0)]) for m in re.finditer(_JA_QUAD_PATTERN, clause)]
+            clause_quads = {q for _, _, q in quad_spans}
+            no_conflict = (active_quad is not None) and not (clause_quads - {active_quad})
+            clause_matched_num = False
+
+            feat_spans = _find_feature_spans(clause)
+            for feat, qk in _extract_superlative_claims(clause, feat_spans, quad_spans):
+                superlatives[feat].append(qk)
+
+            for idx, (f_start, f_end, feat) in enumerate(feat_spans):
+                scope_end = feat_spans[idx + 1][0] if (idx + 1) < len(feat_spans) else len(clause)
+                scope_quads = [(qs, qe, qk) for qs, qe, qk in quad_spans if f_end <= qs < scope_end]
+
+                # Leading segment between feature name and first subsequent quadrant is scoped independently of scope_quads.
+                prev_quads = [qk for _, qe, qk in quad_spans if qe <= f_start]
+                target_quad = prev_quads[-1] if prev_quads else (active_quad if no_conflict else None)
+                if target_quad is not None:
+                    val_end = scope_quads[0][0] if scope_quads else scope_end
+                    lead_seg = clause[f_end:val_end]
+                    for m in _STRICT_SIGNED_NUM_RE.finditer(lead_seg):
+                        if _is_range_endpoint(lead_seg, m.start(), m.end()):
+                            continue
+                        val = float(m.group(1))
+                        if _in_feature_range(feat, val):
+                            quad_nums[feat][target_quad].append(val)
+                            clause_matched_num = True
+
+                for q_idx, (qs, qe, qk) in enumerate(scope_quads):
+                    seg_end = scope_quads[q_idx + 1][0] if (q_idx + 1) < len(scope_quads) else scope_end
+                    seg = clause[qe:seg_end]
+                    for m in _STRICT_SIGNED_NUM_RE.finditer(seg):
+                        if m.start() > 16:
+                            break
+                        if _is_range_endpoint(seg, m.start(), m.end()):
+                            continue
+                        val = float(m.group(1))
+                        if _in_feature_range(feat, val):
+                            quad_nums[feat][qk].append(val)
+                            clause_matched_num = True
+                            break
+
+            if not clause_matched_num and len(line_feats) == 1 and no_conflict:
+                feat = line_feats[0]
+                for m in _STRICT_SIGNED_NUM_RE.finditer(clause):
+                    if _is_range_endpoint(clause, m.start(), m.end()):
+                        continue
+                    val = float(m.group(1))
+                    if _in_feature_range(feat, val):
+                        quad_nums[feat][active_quad].append(val)
+    return superlatives, quad_nums
+
+
+def audit_japanese_text_facts(text: str, oracle: Mapping[str, Any]) -> dict[str, Any]:
+    """Rule-based Japanese fact reader supporting signed redness (-1..1). NOT a human evaluation."""
+    superlatives, quad_nums = _extract_feature_claims_from_text(text)
+    comp_claims = 0
+    comp_correct = 0
+    num_claims = 0
+    num_correct = 0
+    num_abs_errs: list[float] = []
+    recovered_features: set[str] = set()
+    for feat in FEATURES:
+        gold = oracle[feat]["argmax"]
+        for pred_q in superlatives[feat]:
+            comp_claims += 1
+            if pred_q == gold:
+                comp_correct += 1
+                recovered_features.add(feat)
+        for q_key in QUADRANTS:
+            for val in quad_nums[feat][q_key]:
+                err = abs(val - float(oracle[feat]["values"][q_key]))
+                num_claims += 1
+                num_abs_errs.append(err)
+                if err <= 0.15:
+                    num_correct += 1
+                    recovered_features.add(feat)
+    total_claims = comp_claims + num_claims
+    return {
+        "reader": "automated_rule_reader_not_human",
+        "redness_range": "[-1.0, 1.0]",
+        "extracted_claims": total_claims,
+        "claim_correct": comp_correct + num_correct,
+        "comparative_claims": comp_claims,
+        "comparative_correct": comp_correct,
+        "numeric_claims": num_claims,
+        "numeric_correct": num_correct,
+        "numeric_mean_abs_error": (sum(num_abs_errs) / len(num_abs_errs)) if num_abs_errs else None,
+        "fact_recovery_rate": len(recovered_features) / len(FEATURES),
+        "unparseable": total_claims == 0,
+    }
+
+
+def audit_japanese_text_winner_recovery(text: str, oracle: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """Reference-free unique-winner extraction classifying each feature into 1 of 4 statuses.
+
+    Statuses: unique_winner | tied_winner | contradictory_winner | missing_winner.
+    A constant value template across all 4 quadrants yields tied_winner (0% identifiable, 0% accurate).
+    """
+    superlatives, quad_nums = _extract_feature_claims_from_text(text)
+    per_feature: dict[str, dict[str, Any]] = {}
+    status_counts: Counter[str] = Counter()
+    correct_count = 0
+    unique_count = 0
+
+    for feat in FEATURES:
+        sup_set = set(superlatives[feat])
+        num_winner: str | None = None
+        num_status: str | None = None
+        q_means: dict[str, float] = {}
+        if all(len(quad_nums[feat][q]) >= 1 for q in QUADRANTS):
+            for q in QUADRANTS:
+                vals = quad_nums[feat][q]
+                q_means[q] = sum(vals) / len(vals)
+            max_v = max(q_means.values())
+            winners = [q for q in QUADRANTS if math.isclose(q_means[q], max_v, rel_tol=0.0, abs_tol=1e-12)]
+            if len(winners) == 1:
+                num_winner = winners[0]
+                num_status = "unique_winner"
+            else:
+                num_status = "tied_winner"
+
+        if len(sup_set) > 1:
+            status = "contradictory_winner"
+            pred_q = None
+        elif len(sup_set) == 1:
+            sup_q = next(iter(sup_set))
+            if num_status == "unique_winner" and num_winner != sup_q:
+                status = "contradictory_winner"
+                pred_q = None
+            elif num_status == "tied_winner":
+                status = "contradictory_winner"
+                pred_q = None
+            else:
+                status = "unique_winner"
+                pred_q = sup_q
+        elif num_status == "unique_winner":
+            status = "unique_winner"
+            pred_q = num_winner
+        elif num_status == "tied_winner":
+            status = "tied_winner"
+            pred_q = None
+        else:
+            status = "missing_winner"
+            pred_q = None
+
+        status_counts[status] += 1
+        is_correct: bool | None = None
+        if status == "unique_winner":
+            unique_count += 1
+        if oracle is not None:
+            is_correct = (status == "unique_winner" and pred_q == oracle[feat]["argmax"])
+            if is_correct:
+                correct_count += 1
+        per_feature[feat] = {
+            "status": status,
+            "pred_winner": pred_q,
+            "is_correct": is_correct,
+            "numeric_quadrant_count": sum(1 for q in QUADRANTS if quad_nums[feat][q]),
+        }
+
+    n_f = len(FEATURES)
+    return {
+        "reader": "automated_rule_reader_not_human",
+        "per_feature": per_feature,
+        "unique_winner_identifiable_rate": unique_count / n_f,
+        "unique_winner_accuracy": (correct_count / n_f) if oracle is not None else None,
+        "conditional_winner_accuracy": (correct_count / unique_count) if (oracle is not None and unique_count > 0) else None,
+        "tied_winner_rate": status_counts["tied_winner"] / n_f,
+        "missing_winner_rate": status_counts["missing_winner"] / n_f,
+        "contradictory_winner_rate": status_counts["contradictory_winner"] / n_f,
+    }
+
+
+def summarize_winner_recovery_with_receiver(
+    entries: Sequence[Mapping[str, Any]],
+    msg_map: Mapping[str, Mapping[str, Any]],
+    records: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    rec_by_key = {(r["child_id"], r["feature"]): r for r in records}
+    ident_sum = 0.0
+    acc_sum = 0.0
+    tied_sum = 0.0
+    miss_sum = 0.0
+    contra_sum = 0.0
+    n_total = 0
+    n_unique = 0
+    n_winner_correct = 0
+    recv_when_correct: list[float] = []
+    recv_when_not_correct: list[float] = []
+    for e in entries:
+        cid = e["child_id"]
+        txt = msg_map[cid]["text"]
+        wr = audit_japanese_text_winner_recovery(txt, e["oracles"])
+        ident_sum += wr["unique_winner_identifiable_rate"]
+        acc_sum += wr["unique_winner_accuracy"]
+        tied_sum += wr["tied_winner_rate"]
+        miss_sum += wr["missing_winner_rate"]
+        contra_sum += wr["contradictory_winner_rate"]
+        for feat in FEATURES:
+            n_total += 1
+            pf = wr["per_feature"][feat]
+            if pf["status"] == "unique_winner":
+                n_unique += 1
+            sc = float(rec_by_key[cid, feat]["score"])
+            if pf["is_correct"]:
+                n_winner_correct += 1
+                recv_when_correct.append(sc)
+            else:
+                recv_when_not_correct.append(sc)
+    n_img = max(1, len(entries))
+    return {
+        "reader": "automated_rule_reader_not_human",
+        "images": len(entries),
+        "questions": n_total,
+        "unique_winner_identifiable_rate": ident_sum / n_img,
+        "unique_winner_accuracy": acc_sum / n_img,
+        "conditional_winner_accuracy": (n_winner_correct / n_unique) if n_unique > 0 else None,
+        "tied_winner_rate": tied_sum / n_img,
+        "missing_winner_rate": miss_sum / n_img,
+        "contradictory_winner_rate": contra_sum / n_img,
+        "winner_correct_count": n_winner_correct,
+        "winner_not_correct_count": len(recv_when_not_correct),
+        "receiver_accuracy_when_winner_correct": (
+            sum(recv_when_correct) / len(recv_when_correct) if recv_when_correct else None
+        ),
+        "receiver_accuracy_when_winner_not_correct": (
+            sum(recv_when_not_correct) / len(recv_when_not_correct) if recv_when_not_correct else None
+        ),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Baselines, macro metrics, matched-length JA pairs, linear probe, bootstrap
+# ---------------------------------------------------------------------------
+
+def evaluate_question_prior_baseline(
+    dev_entries: Sequence[Mapping[str, Any]],
+    eval_entries: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, str], list[dict[str, Any]]]:
+    """Compute per-feature majority quadrant strictly on dev (ties broken by QUADRANTS order)."""
+    if not dev_entries or not eval_entries:
+        raise ValueError("dev_entries and eval_entries must be non-empty")
+    prior_map: dict[str, str] = {}
+    for feat in FEATURES:
+        counts = Counter(e["oracles"][feat]["argmax"] for e in dev_entries)
+        prior_map[feat] = max(QUADRANTS, key=lambda q: (counts[q], -QUADRANTS.index(q)))
+    records: list[dict[str, Any]] = []
+    for e in eval_entries:
+        for feat in FEATURES:
+            gold = e["oracles"][feat]["argmax"]
+            pred = prior_map[feat]
+            sc = 1.0 if pred == gold else 0.0
+            records.append({
+                "child_id": e["child_id"],
+                "parent_id": e["parent_id"],
+                "stratum": e["stratum"],
+                "tier": e.get("tier"),
+                "feature": feat,
+                "gold_quadrant": gold,
+                "pred_quadrant": pred,
+                "score": sc,
+                "strict_valid_score": sc,
+                "p0_score": sc,
+                "mean_shift_score": sc,
+                "flip_rate": 0.0,
+                "tied": False,
+                "full_vocab_top1_is_valid": True,
+                "full_vocab_valid_mass": 1.0,
+            })
+    return prior_map, records
+
+
+def compute_feature_quadrant_balanced_accuracy(records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    buckets: dict[tuple[str, str], list[float]] = defaultdict(list)
+    for r in records:
+        buckets[(r["feature"], r["gold_quadrant"])].append(float(r["score"]))
+    cell_accs: dict[str, dict[str, float | None]] = {f: {} for f in FEATURES}
+    cell_counts: dict[str, dict[str, int]] = {f: {} for f in FEATURES}
+    populated: list[float] = []
+    for f in FEATURES:
+        for q in QUADRANTS:
+            vals = buckets.get((f, q), [])
+            cell_counts[f][q] = len(vals)
+            if vals:
+                acc = sum(vals) / len(vals)
+                cell_accs[f][q] = acc
+                populated.append(acc)
+            else:
+                cell_accs[f][q] = None
+    return {
+        "balanced_macro_accuracy": (sum(populated) / len(populated)) if populated else None,
+        "populated_cells": len(populated),
+        "total_cells": len(FEATURES) * len(QUADRANTS),
+        "cell_counts": cell_counts,
+        "cell_accuracies": cell_accs,
+    }
+
+
+def evaluate_same_image_feature_contrasts(
+    oracles: Sequence[Mapping[str, Any]],
+    predictions: Sequence[Mapping[str, str | None]] | None = None,
+) -> dict[str, Any]:
+    oracle_list = list(oracles)
+    if not oracle_list:
+        raise ValueError("oracles must be non-empty")
+    pred_list = list(predictions) if predictions is not None else None
+    if pred_list is not None and len(pred_list) != len(oracle_list):
+        raise ValueError("predictions length must match oracles length")
+    total_decoupled_pairs = 0
+    pair_both_correct = 0
+    for idx, oracle in enumerate(oracle_list):
+        for feat in FEATURES:
+            entry = oracle[feat]
+            if entry.get("tie") is True or entry.get("argmax") not in QUADRANTS:
+                raise ValueError(f"Invalid oracle at [{idx}][{feat!r}]: {entry!r}")
+        for i in range(len(FEATURES)):
+            f1 = FEATURES[i]
+            for j in range(i + 1, len(FEATURES)):
+                f2 = FEATURES[j]
+                if oracle[f1]["argmax"] != oracle[f2]["argmax"]:
+                    total_decoupled_pairs += 1
+                    if pred_list is not None:
+                        pair_both_correct += int(
+                            pred_list[idx][f1] == oracle[f1]["argmax"]
+                            and pred_list[idx][f2] == oracle[f2]["argmax"]
+                        )
+    n_q = len(oracle_list) * len(FEATURES)
+    has_dec = total_decoupled_pairs > 0
+    out = {
+        "images": len(oracle_list),
+        "total_decoupled_pairs": total_decoupled_pairs,
+        "has_decoupled_pairs": has_dec,
+        "single_feature_shortcut_accuracy": {
+            fixed: sum(o[feat]["argmax"] == o[fixed]["argmax"] for o in oracle_list for feat in FEATURES) / n_q
+            for fixed in FEATURES
+        },
+        "constant_quadrant_accuracy": {
+            quad: sum(o[feat]["argmax"] == quad for o in oracle_list for feat in FEATURES) / n_q
+            for quad in QUADRANTS
+        },
+        "single_feature_shortcut_pair_accuracy": 0.0 if has_dec else None,
+        "best_question_blind_accuracy": (
+            sum(max(Counter(o[feat]["argmax"] for feat in FEATURES).values()) for o in oracle_list) / n_q
+        ),
+    }
+    if pred_list is not None:
+        out["overall_accuracy"] = (
+            sum(pred_list[i][f] == oracle_list[i][f]["argmax"] for i in range(len(oracle_list)) for f in FEATURES) / n_q
+        )
+        out["decoupled_pair_both_correct_rate"] = (
+            (pair_both_correct / total_decoupled_pairs) if has_dec else None
+        )
+    return out
+
+
+def compute_matched_receiver_length_pairs(
+    entries: Sequence[Mapping[str, Any]],
+    ja_maps: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    arm_records: Mapping[str, Sequence[Mapping[str, Any]]],
+    *,
+    rel_tol: float = 0.05,
+    abs_tol: int = 2,
+) -> dict[str, Any]:
+    """Compare free_ja vs structured_ja on images with matched receiver body token lengths."""
+    results: dict[str, Any] = {}
+    rec_idx = {
+        name: {(r["child_id"], r["feature"]): float(r["score"]) for r in recs}
+        for name, recs in arm_records.items()
+    }
+    for free_name, struct_name in MATCHED_JA_PAIRS:
+        if free_name not in ja_maps or struct_name not in ja_maps:
+            continue
+        exact_ids: list[str] = []
+        matched_ids: list[str] = []
+        unmatched_ids: list[str] = []
+        for e in entries:
+            cid = e["child_id"]
+            lf = int(ja_maps[free_name][cid]["receiver_body_tokens"])
+            ls = int(ja_maps[struct_name][cid]["receiver_body_tokens"])
+            if lf == ls:
+                exact_ids.append(cid)
+            tol = max(abs_tol, int(round(rel_tol * max(lf, ls))))
+            if abs(lf - ls) <= tol:
+                matched_ids.append(cid)
+            else:
+                unmatched_ids.append(cid)
+
+        def _mean_for_ids(arm_name: str, cids: Sequence[str]) -> float | None:
+            if not cids or arm_name not in rec_idx:
+                return None
+            vals = [rec_idx[arm_name][c, f] for c in cids for f in FEATURES]
+            return sum(vals) / len(vals)
+
+        mf = _mean_for_ids(free_name, matched_ids)
+        ms = _mean_for_ids(struct_name, matched_ids)
+        results[f"{struct_name}_vs_{free_name}"] = {
+            "total_images": len(entries),
+            "exact_equal_count": len(exact_ids),
+            "matched_count": len(matched_ids),
+            "unmatched_count": len(unmatched_ids),
+            "tolerance_rule": f"abs_diff <= max({abs_tol}, round({rel_tol} * max(len_free, len_struct)))",
+            "matched_free_accuracy": mf,
+            "matched_structured_accuracy": ms,
+            "matched_structured_minus_free": (ms - mf) if (ms is not None and mf is not None) else None,
+            "exact_equal_free_accuracy": _mean_for_ids(free_name, exact_ids),
+            "exact_equal_structured_accuracy": _mean_for_ids(struct_name, exact_ids),
+        }
+    return results
+
+
+def fit_and_eval_linear_probe(
+    train_vecs,
+    train_entries: Sequence[Mapping[str, Any]],
+    eval_vecs,
+    eval_entries: Sequence[Mapping[str, Any]],
+    *,
+    ridge_alpha: float = 1.0,
+) -> dict[str, Any]:
+    """Dual ridge regression probe fit strictly on train internal states predicting 4x4 values."""
+    import numpy as np
+
+    x_tr = np.asarray(train_vecs, dtype=np.float64).reshape(len(train_entries), -1)
+    x_ev = np.asarray(eval_vecs, dtype=np.float64).reshape(len(eval_entries), -1)
+    if x_tr.shape[0] < 2 or x_ev.shape[0] < 1 or x_tr.shape[1] != x_ev.shape[1]:
+        raise ValueError(f"Invalid probe shapes: train={x_tr.shape}, eval={x_ev.shape}")
+    if not (np.all(np.isfinite(x_tr)) and np.all(np.isfinite(x_ev))):
+        raise ValueError("Non-finite values in linear probe inputs")
+    mu = x_tr.mean(axis=0)
+    sd = x_tr.std(axis=0)
+    sd = np.where(sd < 1e-6, 1.0, sd)
+    z_tr = (x_tr - mu) / sd
+    z_ev = (x_ev - mu) / sd
+
+    def _build_y(entries):
+        y = np.zeros((len(entries), len(FEATURES) * len(QUADRANTS)), dtype=np.float64)
+        for i, e in enumerate(entries):
+            col = 0
+            for feat in FEATURES:
+                for q in QUADRANTS:
+                    y[i, col] = float(e["oracles"][feat]["values"][q])
+                    col += 1
+        return y
+
+    y_tr = _build_y(train_entries)
+    y_ev = _build_y(eval_entries)
+    y_mu = y_tr.mean(axis=0)
+    yc_tr = y_tr - y_mu
+
+    # Dual ridge (exact for high-D, fast for N <= 1024).
+    gram = z_tr @ z_tr.T
+    n_tr = z_tr.shape[0]
+    gram[np.arange(n_tr), np.arange(n_tr)] += ridge_alpha * max(1.0, float(z_tr.shape[1]))
+    dual_w = np.linalg.solve(gram, yc_tr)
+    pred_ev = (z_ev @ z_tr.T) @ dual_w + y_mu
+
+    per_feat_acc: dict[str, float] = {}
+    per_feat_mae: dict[str, float] = {}
+    total_correct = 0
+    total_q = len(eval_entries) * len(FEATURES)
+    for fi, feat in enumerate(FEATURES):
+        sl = slice(fi * 4, (fi + 1) * 4)
+        p_block = pred_ev[:, sl]
+        g_block = y_ev[:, sl]
+        per_feat_mae[feat] = float(np.mean(np.abs(p_block - g_block)))
+        corr = 0
+        for i, e in enumerate(eval_entries):
+            gold_q = e["oracles"][feat]["argmax"]
+            max_v = float(np.max(p_block[i]))
+            winners = [QUADRANTS[j] for j in range(4) if float(p_block[i, j]) == max_v]
+            if gold_q in winners:
+                corr += 1.0 / len(winners)
+        per_feat_acc[feat] = corr / len(eval_entries)
+        total_correct += corr
+    return {
+        "method": "dual_ridge_standardized_train_only",
+        "ridge_alpha_scaled": float(ridge_alpha),
+        "input_dim": int(x_tr.shape[1]),
+        "train_n": int(x_tr.shape[0]),
+        "eval_n": int(x_ev.shape[0]),
+        "overall_argmax_accuracy": total_correct / total_q,
+        "per_feature_argmax_accuracy": per_feat_acc,
+        "per_feature_mae": per_feat_mae,
+    }
+
+
+def _group_by_stratum(diffs: Mapping[str, Sequence[float]], strata: Sequence[str]):
+    import numpy as np
+
+    keys = list(diffs.keys())
+    if not keys:
+        raise ValueError("diffs must be non-empty")
+    n = len(strata)
+    if n == 0:
+        raise ValueError("strata must be non-empty")
+    for k in keys:
+        if len(diffs[k]) != n:
+            raise ValueError(f"diff length mismatch for {k!r}: {len(diffs[k])} vs {n}")
+    order_by_s: dict[str, list[int]] = defaultdict(list)
+    for i, s in enumerate(strata):
+        order_by_s[str(s)].append(i)
+    ordered_idx: list[int] = []
+    slices: list[tuple[int, int]] = []
+    sizes: dict[str, int] = {}
+    for s in sorted(order_by_s):
+        start = len(ordered_idx)
+        idxs = order_by_s[s]
+        ordered_idx.extend(idxs)
+        slices.append((start, len(ordered_idx)))
+        sizes[s] = len(idxs)
+    mat = np.zeros((n, len(keys)), dtype=np.float64)
+    for ci, k in enumerate(keys):
+        vals = diffs[k]
+        for ri, orig_i in enumerate(ordered_idx):
+            mat[ri, ci] = float(vals[orig_i])
+    return mat, keys, sizes, slices
+
+
+def _bonf_key_names(m_bonferroni: int) -> tuple[str, str]:
+    if m_bonferroni == 3:
+        return "lower98_33", "upper98_33"
+    alpha_bonf = 0.05 / m_bonferroni
+    pct = f"{round(100.0 * (1.0 - alpha_bonf), 2):.2f}".rstrip("0").rstrip(".").replace(".", "_")
+    return f"lower{pct}", f"upper{pct}"
+
+
+def stratified_paired_bootstrap_bonferroni(
+    diffs: Mapping[str, Sequence[float]],
+    strata: Sequence[str],
+    *,
+    primary_keys: Sequence[str] = (),
+    draws: int = BOOTSTRAP_DRAWS,
+    seed: int = BOOTSTRAP_SEED,
+    m_bonferroni: int = 3,
+) -> dict[str, Any]:
+    import numpy as np
+
+    if type(m_bonferroni) is not int or m_bonferroni <= 0:
+        raise ValueError(f"m_bonferroni must be a positive int, got {m_bonferroni!r}")
+    mat, keys, sizes, slices = _group_by_stratum(diffs, strata)
+    rng = np.random.default_rng(seed)
+    n_rows, n_cols = mat.shape
+    totals = np.zeros((draws, n_cols), dtype=np.float64)
+    for start, end in slices:
+        cnt = end - start
+        for first in range(0, draws, 128):
+            batch = totals[first:first + 128]
+            ids = rng.integers(start, end, size=(len(batch), cnt))
+            batch += mat[ids].sum(axis=1)
+    samples = totals / n_rows
+    lo95, hi95 = np.percentile(samples, [2.5, 97.5], axis=0, method="linear")
+    lo_b = hi_b = None
+    bonf_lo_key = bonf_hi_key = None
+    if m_bonferroni > 1:
+        alpha_bonf = 0.05 / m_bonferroni
+        lo_b, hi_b = np.percentile(
+            samples, [100.0 * alpha_bonf / 2.0, 100.0 * (1.0 - alpha_bonf / 2.0)],
+            axis=0, method="linear",
+        )
+        bonf_lo_key, bonf_hi_key = _bonf_key_names(m_bonferroni)
+    means = mat.mean(axis=0)
+    primary_set = set(primary_keys)
+    out = {}
+    for idx, key in enumerate(keys):
+        item = {
+            "mean": round(float(means[idx]), 12),
+            "lower95": round(float(lo95[idx]), 12),
+            "upper95": round(float(hi95[idx]), 12),
+        }
+        if m_bonferroni > 1 and (not primary_set or key in primary_set):
+            item[bonf_lo_key] = round(float(lo_b[idx]), 12)
+            item[bonf_hi_key] = round(float(hi_b[idx]), 12)
+        out[key] = item
+    return {
+        "parents": n_rows,
+        "strata": sizes,
+        "seed": seed,
+        "draws": draws,
+        "m_bonferroni": m_bonferroni,
+        "bonf_lower_key": bonf_lo_key,
+        "bonf_upper_key": bonf_hi_key,
+        "differences": out,
+    }
+
+
+def compute_v6_eligibility(
+    bootstrap_doc: Mapping[str, Any],
+    *,
+    start_conditions_met: bool,
+) -> dict[str, Any]:
+    """Compute V6 transition eligibility (separate from beating best_ja)."""
+    diffs = bootstrap_doc["differences"]
+    m_b = int(bootstrap_doc["m_bonferroni"])
+    lo_key = bootstrap_doc.get("bonf_lower_key") or (_bonf_key_names(m_b)[0] if m_b > 1 else "lower95")
+    d_none = diffs["best_decoder_minus_none"]
+    d_swap = diffs["best_decoder_minus_swapped"]
+    d_ja = diffs["best_decoder_minus_best_ja"]
+    none_ok = (float(d_none["mean"]) >= 0.10) and (float(d_none[lo_key]) > 0.0)
+    swap_ok = (float(d_swap["mean"]) >= 0.10) and (float(d_swap[lo_key]) > 0.0)
+    ja_ok = (float(d_ja["mean"]) >= 0.05) and (float(d_ja[lo_key]) > 0.0)
+    eligible = bool(start_conditions_met and none_ok and swap_ok)
+    beats_ja = bool(eligible and ja_ok)
+    return {
+        "start_conditions_met": bool(start_conditions_met),
+        "m_bonferroni": m_b,
+        "ci_lower_key_used": lo_key,
+        "beats_none_by_10pt_bonf_gt_0": bool(none_ok),
+        "beats_swapped_by_10pt_bonf_gt_0": bool(swap_ok),
+        "eligible_for_v6": eligible,
+        "beats_best_ja_by_5pt_bonf_gt_0": bool(ja_ok),
+        "beats_best_ja_separate_criterion": beats_ja,
+    }
+
+
+def build_cross_parent_donor_map(entries: Sequence[Mapping[str, Any]], seed: int = TRAIN_SEED) -> dict[str, str]:
+    rng = random.Random(seed)
+    by_split: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for e in entries:
+        by_split[e["split"]].append(e)
+    donors: dict[str, str] = {}
+    for split, items in sorted(by_split.items()):
+        ordered = sorted(items, key=lambda x: x["child_id"])
+        ids = [x["child_id"] for x in ordered]
+        parent_of = {x["child_id"]: x["parent_id"] for x in ordered}
+        if len(set(parent_of.values())) < 2:
+            raise ValueError(f"Split {split!r} requires at least 2 distinct parents for swapped donors")
+        for cid in ids:
+            candidates = [d for d in ids if parent_of[d] != parent_of[cid]]
+            donor = candidates[rng.randrange(len(candidates))]
+            if donor == cid or parent_of[donor] == parent_of[cid]:
+                raise ValueError("Invalid cross-parent donor selection")
+            donors[cid] = donor
+    return donors
+
+
+def _record_strict_valid_score(r: Mapping[str, Any]) -> float:
+    if "strict_valid_score" in r:
+        return float(r["strict_valid_score"])
+    return float(r["score"]) if r.get("full_vocab_top1_is_valid") else 0.0
+
+
+def _parent_scores_from_records(
+    records: Sequence[Mapping[str, Any]], *, strict_valid: bool = False
+) -> dict[str, dict[str, Any]]:
+    score_fn = _record_strict_valid_score if strict_valid else (lambda x: float(x["score"]))
+    by_parent: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for r in records:
+        by_parent[r["parent_id"]].append(r)
+    out = {}
+    for pid, items in sorted(by_parent.items()):
+        out[pid] = {
+            "stratum": items[0]["stratum"],
+            "tier": items[0].get("tier"),
+            "mean_score": sum(score_fn(x) for x in items) / len(items),
+            "by_feature": {
+                f: sum(score_fn(x) for x in items if x["feature"] == f) / max(1, sum(x["feature"] == f for x in items))
+                for f in FEATURES
+            },
+        }
+    return out
+
+
+def _summarize_arm_records(
+    records: Sequence[Mapping[str, Any]],
+    entries_by_id: Mapping[str, Mapping[str, Any]],
+) -> dict[str, Any]:
+    overall = sum(float(r["score"]) for r in records) / len(records)
+    per_feat = {}
+    for feat in FEATURES:
+        sub = [r for r in records if r["feature"] == feat]
+        per_feat[feat] = sum(float(r["score"]) for r in sub) / len(sub)
+    by_tier: dict[str, float] = {}
+    for t in TIERS:
+        sub = [r for r in records if (r.get("tier") or entries_by_id[r["child_id"]].get("tier")) == t]
+        if sub:
+            by_tier[t] = sum(float(r["score"]) for r in sub) / len(sub)
+    preds_by_img: dict[str, dict[str, str | None]] = defaultdict(dict)
+    for r in records:
+        preds_by_img[r["child_id"]][r["feature"]] = r["pred_quadrant"]
+    ordered_ids = sorted(preds_by_img)
+    contrast = evaluate_same_image_feature_contrasts(
+        [entries_by_id[cid]["oracles"] for cid in ordered_ids],
+        [preds_by_img[cid] for cid in ordered_ids],
+    )
+    pmap = _parent_scores_from_records(records)
+    pmap_strict = _parent_scores_from_records(records, strict_valid=True)
+    return {
+        "questions": len(records),
+        "images": len(ordered_ids),
+        "parents": len(pmap),
+        "accuracy": overall,
+        "parent_mean_accuracy": sum(v["mean_score"] for v in pmap.values()) / len(pmap),
+        "strict_valid_accuracy": sum(_record_strict_valid_score(r) for r in records) / len(records),
+        "strict_valid_parent_mean_accuracy": sum(v["mean_score"] for v in pmap_strict.values()) / len(pmap_strict),
+        "p0_accuracy": sum(float(r["p0_score"]) for r in records) / len(records),
+        "mean_shift_accuracy": sum(float(r["mean_shift_score"]) for r in records) / len(records),
+        "cross_shift_flip_rate": sum(float(r["flip_rate"]) for r in records) / len(records),
+        "full_vocab_top1_is_valid_rate": sum(bool(r["full_vocab_top1_is_valid"]) for r in records) / len(records),
+        "mean_full_vocab_valid_mass": sum(float(r["full_vocab_valid_mass"]) for r in records) / len(records),
+        "per_feature_accuracy": per_feat,
+        "per_tier_accuracy": by_tier,
+        "balanced_4x4_macro": compute_feature_quadrant_balanced_accuracy(records),
+        "same_image_feature_contrasts": contrast,
+    }
+
+
+def _message_variant(
+    tok,
+    gen_rec: Mapping[str, Any] | None,
+    *,
+    token_limit: int | None = None,
+    byte_limit: int | None = None,
+    eos_token_ids: Sequence[int] = (),
+) -> dict[str, Any] | None:
+    """Build delivery variant separating sender generated tokens from receiver body tokens."""
+    if gen_rec is None:
+        return None
+    raw_ids = [int(x) for x in gen_rec["token_ids"]]
+    eos_set = set(int(x) for x in eos_token_ids)
+    sender_ended_with_eos = (gen_rec.get("stop_reason") == "eos") or bool(raw_ids and raw_ids[-1] in eos_set)
+    sender_gen_len = int(gen_rec.get("generated_tokens", len(raw_ids)))
+    # Strip trailing EOS when computing body text / token length for receiver delivery.
+    body_raw_ids = raw_ids[:-1] if (raw_ids and raw_ids[-1] in eos_set) else raw_ids
+
+    sender_stop = str(gen_rec.get("stop_reason", "unknown"))
+    hit_generation_limit = (sender_stop == "max_new_tokens")
+    if token_limit is not None:
+        ids = body_raw_ids[:token_limit]
+        text = tok.decode(ids, skip_special_tokens=True)
+        sender_body_stripped = len(body_raw_ids) > token_limit
+        wire_bytes_truncated = False
+        body_truncated = sender_body_stripped or (
+            len(raw_ids) >= token_limit and sender_stop != "eos"
+        )
+        reached = len(body_raw_ids) >= token_limit
+        stop = "max_new_tokens" if body_truncated else sender_stop
+    elif byte_limit is not None:
+        full_text = gen_rec["text"]
+        text, _ = truncate_utf8_bytes(full_text, byte_limit)
+        ids = tok.encode(text, add_special_tokens=False)
+        raw_b = len(full_text.encode("utf-8"))
+        sender_body_stripped = raw_b > byte_limit
+        wire_bytes_truncated = sender_body_stripped
+        body_truncated = sender_body_stripped
+        reached = raw_b >= byte_limit
+        stop = "byte_limit" if body_truncated else sender_stop
+    else:
+        ids = body_raw_ids
+        text = gen_rec["text"]
+        sender_body_stripped = False
+        wire_bytes_truncated = False
+        body_truncated = hit_generation_limit
+        reached = body_truncated
+        stop = sender_stop
+
+    receiver_body_ids = tok.encode(text, add_special_tokens=False) if text else []
+    utf8_b = len(text.encode("utf-8"))
+    return {
+        "text": text,
+        "token_limit": token_limit,
+        "byte_limit": byte_limit,
+        "sender_generated_token_ids_len": sender_gen_len,
+        "sender_ended_with_eos": bool(sender_ended_with_eos),
+        "sender_stop_reason": sender_stop,
+        "generated_tokens": sender_gen_len,
+        "sent_tokens": len(ids),
+        "receiver_body_tokens": len(receiver_body_ids),
+        "receiver_read_tokens": len(receiver_body_ids),
+        "hit_generation_limit": bool(hit_generation_limit),
+        "sender_body_stripped": bool(sender_body_stripped),
+        "wire_bytes_truncated": bool(wire_bytes_truncated),
+        "body_truncated_for_delivery": bool(body_truncated),
+        "receiver_clipped": bool(sender_body_stripped),
+        "receiver_truncated": bool(body_truncated),
+        "reached_limit": bool(reached),
+        "stop_reason": stop,
+        "sent_utf8_bytes": utf8_b,
+        "utf8_bytes": utf8_b,
+        "token_id_bytes": len(receiver_body_ids) * 4,
+        "wire_bits": utf8_b * 8,
+        "sender_forward_calls": int(gen_rec.get("sender_forward_calls", 1)),
+    }
+
+
+def _summarize_message_map(m_map: Mapping[str, Mapping[str, Any]], receiver_total_lens: Sequence[int] | None = None) -> dict[str, Any]:
+    n = max(1, len(m_map))
+    vals = list(m_map.values())
+    return {
+        "count": len(vals),
+        "mean_sender_generated_token_ids_len": sum(v["sender_generated_token_ids_len"] for v in vals) / n,
+        "sender_eos_rate": sum(bool(v["sender_ended_with_eos"]) for v in vals) / n,
+        "mean_sent_tokens": sum(v["sent_tokens"] for v in vals) / n,
+        "mean_receiver_body_tokens": sum(v["receiver_body_tokens"] for v in vals) / n,
+        "receiver_total_input_tokens_mean": (
+            (sum(receiver_total_lens) / len(receiver_total_lens)) if receiver_total_lens else None
+        ),
+        "mean_utf8_bytes": sum(v["sent_utf8_bytes"] for v in vals) / n,
+        "mean_wire_bits": sum(v["wire_bits"] for v in vals) / n,
+        "max_utf8_bytes": max((v["sent_utf8_bytes"] for v in vals), default=0),
+        "hit_generation_limit_rate": sum(
+            bool(v.get("hit_generation_limit", v.get("sender_stop_reason") == "max_new_tokens")) for v in vals
+        ) / n,
+        "sender_body_stripped_rate": sum(bool(v.get("sender_body_stripped", False)) for v in vals) / n,
+        "wire_bytes_truncated_rate": sum(bool(v.get("wire_bytes_truncated", False)) for v in vals) / n,
+        "body_truncated_rate": sum(bool(v["body_truncated_for_delivery"]) for v in vals) / n,
+        "truncated_rate": sum(bool(v["body_truncated_for_delivery"]) for v in vals) / n,
+        "eos_stop_rate": sum(v["stop_reason"] == "eos" for v in vals) / n,
+        "limit_stop_rate": sum(v["stop_reason"] in ("max_new_tokens", "byte_limit") for v in vals) / n,
+        "mean_sender_forward_calls": sum(v["sender_forward_calls"] for v in vals) / n,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Model-agnostic Qwen3.5 & Gemma4Unified runtime layer
+# ---------------------------------------------------------------------------
+
+def is_qwen35_model(model) -> bool:
+    mtype = str(getattr(model.config, "model_type", "")).lower()
+    cname = model.__class__.__name__.lower()
+    return ("qwen3_5" in mtype) or ("qwen3_5" in cname)
+
+
+def is_gemma4_model(model) -> bool:
+    mtype = str(getattr(model.config, "model_type", "")).lower()
+    cname = model.__class__.__name__.lower()
+    return ("gemma4" in mtype) or ("gemma4" in cname)
+
+
+def reset_model_state(model) -> None:
+    """Clear mutable model-level cross-call state (Qwen3.5 rope_deltas)."""
+    inner = getattr(model, "model", model)
+    if hasattr(inner, "rope_deltas"):
+        inner.rope_deltas = None
+
+
+def get_embed_scale(model) -> float:
+    emb_layer = model.get_input_embeddings()
+    return float(getattr(emb_layer, "scalar_embed_scale", 1.0))
+
+
+def get_scaled_emb_rms(model) -> float:
+    import torch
+
+    emb_layer = model.get_input_embeddings()
+    scale = get_embed_scale(model)
+    with torch.inference_mode():
+        w = emb_layer.weight.float() * scale
+        return float(w.pow(2).mean().sqrt().item())
+
+
+def make_text_position_ids(model, batch_size: int, seq_len: int, device):
+    """Build explicit text-only position_ids matching the model's forward contract."""
+    import torch
+
+    base = torch.arange(seq_len, dtype=torch.long, device=device)
+    if is_qwen35_model(model):
+        # Qwen3_5TextModel accepts 4 rows: [text, temporal, height, width].
+        return base.view(1, 1, -1).expand(4, batch_size, -1)
+    return base.unsqueeze(0).expand(batch_size, -1)
+
+
+def forward_last_logits(
+    model,
+    *,
+    input_ids=None,
+    inputs_embeds=None,
+    attention_mask=None,
+    position_ids=None,
+    pixel_values=None,
+    image_grid_thw=None,
+    image_position_ids=None,
+    mm_token_type_ids=None,
+    use_grad: bool = False,
+):
+    """Run model(..., logits_to_keep=1, use_cache=False) so softcapping always applies."""
+    import torch
+
+    reset_model_state(model)
+    ctx = nullcontext() if use_grad else torch.inference_mode()
+    kwargs: dict[str, Any] = {
+        "input_ids": input_ids,
+        "inputs_embeds": inputs_embeds,
+        "attention_mask": attention_mask,
+        "position_ids": position_ids,
+        "pixel_values": pixel_values,
+        "mm_token_type_ids": mm_token_type_ids,
+        "cache": None,
+        "use_cache": False,
+        "logits_to_keep": 1,
+        "return_dict": True,
+    }
+    if is_gemma4_model(model):
+        kwargs["image_position_ids"] = image_position_ids
+    else:
+        kwargs["image_grid_thw"] = image_grid_thw
+    with ctx:
+        out = model(**kwargs)
+        logits = out.logits[:, -1, :].float()
+    return logits
+
+
+def render_chat(processor, messages: list[dict[str, Any]], *, add_generation_prompt: bool = True) -> str:
+    return processor.apply_chat_template(
+        messages,
+        tokenize=False,
+        add_generation_prompt=add_generation_prompt,
+        enable_thinking=False,
+    )
+
+
+def get_forbidden_template_token_ids(model, processor=None) -> set[int]:
+    cfg = model.config
+    tcfg = getattr(cfg, "text_config", cfg)
+    ids: set[int] = set()
+    for obj in (cfg, tcfg):
+        for attr in (
+            "image_token_id", "video_token_id", "audio_token_id",
+            "vision_start_token_id", "vision_end_token_id",
+            "boi_token_id", "eoi_token_id", "boa_token_id", "eoa_token_index",
+            "pad_token_id", "bos_token_id", "eos_token_id",
+        ):
+            val = getattr(obj, attr, None)
+            if type(val) is int:
+                ids.add(val)
+            elif isinstance(val, (list, tuple)):
+                ids.update(int(v) for v in val if type(v) is int)
+    if processor is not None:
+        tok = getattr(processor, "tokenizer", processor)
+        ids.update(int(x) for x in getattr(tok, "all_special_ids", ()) if type(x) is int)
+        for attr in ("eos_token_id", "pad_token_id", "bos_token_id"):
+            val = getattr(tok, attr, None)
+            if type(val) is int:
+                ids.add(val)
+        unk = getattr(tok, "unk_token_id", None)
+        for marker in _TEMPLATE_MARKER_STRINGS:
+            if hasattr(tok, "convert_tokens_to_ids"):
+                tid = tok.convert_tokens_to_ids(marker)
+                if type(tid) is int and tid >= 0 and tid != unk:
+                    ids.add(tid)
+    return ids
+
+
+def resolve_post_image_tail_indices(
+    input_ids_1d: Sequence[int],
+    tok,
+    *,
+    prompt_text: str = POST_IMAGE_TAIL_PROMPT,
+    tail_text: str = POST_IMAGE_TAIL_SUFFIX,
+    n_tail: int = 4,
+    image_token_id: int,
+    forbidden_ids: set[int],
+    vision_boundary_ids: set[int] = frozenset(),
+) -> list[int]:
+    """Locate exact contiguous prompt-matched tail token indices after last image token.
+
+    Strictly excludes thinking markers, turn-end markers, assistant headers, and special tokens.
+    """
+    seq = [int(x) for x in input_ids_1d]
+    img_positions = [i for i, tid in enumerate(seq) if tid == int(image_token_id)]
+    if not img_positions:
+        raise ValueError("No image_token_id found in input_ids")
+    search_start = img_positions[-1] + 1
+    while search_start < len(seq) and seq[search_start] in vision_boundary_ids:
+        search_start += 1
+    stop_idx = len(seq)
+    for i in range(search_start, len(seq)):
+        if seq[i] in forbidden_ids:
+            stop_idx = i
+            break
+    span = seq[search_start:stop_idx]
+    if len(span) < n_tail:
+        raise ValueError(
+            f"Post-image user prompt span too short ({len(span)} < {n_tail}) before forbidden/template token"
+        )
+
+    candidates: list[list[int]] = []
+    tail_ids = [int(x) for x in tok.encode(tail_text, add_special_tokens=False)]
+    if len(tail_ids) == n_tail:
+        candidates.append(tail_ids)
+    full_prompt_ids = [int(x) for x in tok.encode(prompt_text, add_special_tokens=False)]
+    if len(full_prompt_ids) >= n_tail:
+        cand = full_prompt_ids[-n_tail:]
+        if cand not in candidates:
+            candidates.append(cand)
+
+    matched: list[int] | None = None
+    for pat in candidates:
+        hits = [
+            search_start + j
+            for j in range(0, len(span) - n_tail + 1)
+            if span[j:j + n_tail] == pat
+        ]
+        if len(hits) == 1:
+            start = hits[0]
+            matched = list(range(start, start + n_tail))
+            break
+        if len(hits) > 1:
+            raise ValueError(f"Ambiguous post-image tail match ({len(hits)} occurrences)")
+
+    if matched is None:
+        raise ValueError(
+            f"Failed to locate contiguous prompt-matched tail ({n_tail} tokens) strictly after image "
+            f"and before template/thinking markers; span_len={len(span)}"
+        )
+    if len(matched) != n_tail:
+        raise ValueError(f"Tail index count mismatch: {len(matched)} vs {n_tail}")
+    for idx in matched:
+        if seq[idx] in forbidden_ids:
+            raise ValueError(f"Matched tail index {idx} contains forbidden token {seq[idx]}")
+    return matched
+
+
+def _get_vision_boundary_ids(model) -> set[int]:
+    cfg = model.config
+    out: set[int] = set()
+    for attr in ("vision_end_token_id", "eoi_token_id", "vision_start_token_id", "boi_token_id"):
+        val = getattr(cfg, attr, None)
+        if type(val) is int:
+            out.add(val)
+    return out
+
+
+def extract_sender_signals(
+    model,
+    processor,
+    batch: Mapping[str, Any],
+    layer_indices_1based: Sequence[int],
+    grid_spec: Mapping[str, Any],
+    *,
+    tail_indices: Sequence[int] | None = None,
+    n_tail: int = 4,
+    prompt_text: str = POST_IMAGE_TAIL_PROMPT,
+    tail_text: str = POST_IMAGE_TAIL_SUFFIX,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Capture pre-norm decoder layer outputs via register_forward_hook and remove hooks in finally."""
+    import torch
+
+    cfg = model.config
+    ids = batch["input_ids"]
+    if ids.ndim != 2 or int(ids.shape[0]) != 1:
+        raise ValueError(f"Expected single-item batch (1, T), got {tuple(ids.shape)}")
+    grid_hw = (int(grid_spec["grid_hw"][0]), int(grid_spec["grid_hw"][1]))
+    valid_expected = int(grid_spec["valid_image_tokens"])
+    pad_expected = int(grid_spec.get("padding_image_tokens", 0))
+    cuts_4x4 = tuple(int(c) for c in grid_spec["cuts_4x4"])
+    cuts_2x2 = tuple(int(c) for c in grid_spec["cuts_2x2"])
+
+    img_mask = ids == int(cfg.image_token_id)
+    valid_actual = int(img_mask.sum().item())
+    if valid_actual != valid_expected:
+        raise ValueError(f"valid_image_tokens mismatch: got {valid_actual}, expected {valid_expected}")
+    pad_actual = 0
+    if is_gemma4_model(model):
+        pos_ids_img = batch["image_position_ids"]
+        valid_pos = int((pos_ids_img[0] != -1).all(dim=-1).sum().item())
+        pad_actual = int(pos_ids_img.shape[1]) - valid_pos
+        if valid_pos != valid_expected or pad_actual != pad_expected:
+            raise ValueError(
+                f"Gemma4 image_position_ids count mismatch: valid={valid_pos}/{valid_expected}, "
+                f"pad={pad_actual}/{pad_expected}"
+            )
+    else:
+        grid_thw = batch["image_grid_thw"]
+        merge = int(cfg.vision_config.spatial_merge_size)
+        if int(grid_thw.prod().item()) // (merge ** 2) != valid_expected:
+            raise ValueError(
+                f"Qwen3.5 image_grid_thw {grid_thw.tolist()} disagrees with expected valid tokens {valid_expected}"
+            )
+
+    if tail_indices is None:
+        forbidden = get_forbidden_template_token_ids(model, processor)
+        tok = processor.tokenizer if processor is not None else None
+        if tok is None:
+            raise ValueError("tail_indices must be provided when processor is None")
+        tail_idx_list = resolve_post_image_tail_indices(
+            ids[0].tolist(),
+            tok,
+            prompt_text=prompt_text,
+            tail_text=tail_text,
+            n_tail=n_tail,
+            image_token_id=int(cfg.image_token_id),
+            forbidden_ids=forbidden,
+            vision_boundary_ids=_get_vision_boundary_ids(model),
+        )
+    else:
+        tail_idx_list = [int(i) for i in tail_indices]
+        if len(tail_idx_list) != n_tail:
+            raise ValueError(f"Expected {n_tail} tail indices, got {len(tail_idx_list)}")
+
+    lm_layers = model.model.language_model.layers
+    for l1 in layer_indices_1based:
+        if not (1 <= int(l1) <= len(lm_layers)):
+            raise ValueError(f"Capture layer {l1} out of range [1, {len(lm_layers)}]")
+
+    img_pos_1d = img_mask[0].nonzero(as_tuple=False).squeeze(-1)
+    tail_pos_t = torch.tensor(tail_idx_list, dtype=torch.long, device=ids.device)
+    captured_img: dict[int, Any] = {}
+    captured_tail: dict[int, Any] = {}
+    handles = []
+
+    def _make_hook(l1: int):
+        def _hook(_module, _inp, output):
+            h = output[0] if isinstance(output, tuple) else output
+            captured_img[l1] = h[0, img_pos_1d, :].detach().cpu()
+            captured_tail[l1] = h[0, tail_pos_t, :].detach().cpu()
+        return _hook
+
+    try:
+        for l1 in layer_indices_1based:
+            handles.append(lm_layers[int(l1) - 1].register_forward_hook(_make_hook(int(l1))))
+        reset_model_state(model)
+        with torch.inference_mode():
+            out = model.model(
+                **batch,
+                output_hidden_states=False,
+                use_cache=False,
+                return_dict=True,
+            )
+            pooler = out.image_outputs.pooler_output[0].detach().cpu()
+            last_h = out.last_hidden_state[0].detach().cpu()
+    finally:
+        for h in handles:
+            h.remove()
+
+    if tuple(pooler.shape) != (valid_expected, int(cfg.text_config.hidden_size)):
+        raise ValueError(f"Unexpected pooler_output shape: {tuple(pooler.shape)}")
+    if not bool(torch.isfinite(pooler).all().item()):
+        raise ValueError("Non-finite values in vision pooler_output")
+
+    d_dim = int(cfg.text_config.hidden_size)
+    signals: dict[str, Any] = {
+        "vision_input_4x4": pool_spatial_grid(pooler, grid_hw, cuts_4x4),
+    }
+    for l1 in layer_indices_1based:
+        l1 = int(l1)
+        if l1 not in captured_img or l1 not in captured_tail:
+            raise RuntimeError(f"Hook failed to capture layer {l1}")
+        signals[f"decoder_layer{l1}_4x4"] = pool_spatial_grid(captured_img[l1], grid_hw, cuts_4x4)
+    signals["decoder_4layer_2x2"] = torch.cat(
+        [pool_spatial_grid(captured_img[int(l1)], grid_hw, cuts_2x2) for l1 in layer_indices_1based],
+        dim=0,
+    )
+    signals["post_image_tail_4x4"] = torch.cat(
+        [captured_tail[int(l1)] for l1 in layer_indices_1based],
+        dim=0,
+    )
+    n_4x4 = (len(cuts_4x4) - 1) ** 2
+    n_4x2 = len(layer_indices_1based) * ((len(cuts_2x2) - 1) ** 2)
+    n_tail_tot = len(layer_indices_1based) * n_tail
+    expected_rows = {
+        "vision_input_4x4": n_4x4,
+        **{f"decoder_layer{int(l1)}_4x4": n_4x4 for l1 in layer_indices_1based},
+        "decoder_4layer_2x2": n_4x2,
+        "post_image_tail_4x4": n_tail_tot,
+    }
+    for k, t in signals.items():
+        if tuple(t.shape) != (expected_rows[k], d_dim) or not bool(torch.isfinite(t).all().item()):
+            raise ValueError(f"Invalid extracted signal {k!r}: shape={tuple(t.shape)}, expected=({expected_rows[k]}, {d_dim})")
+
+    last_l1 = int(layer_indices_1based[-1])
+    pre_vs_post_norm_diff = None
+    if last_l1 == len(lm_layers):
+        post_tail = last_h[tail_pos_t.cpu(), :].float()
+        pre_tail = captured_tail[last_l1].float()
+        pre_vs_post_norm_diff = float((pre_tail - post_tail).abs().max().item())
+
+    meta = {
+        "grid_hw": list(grid_hw),
+        "valid_image_tokens": valid_actual,
+        "padding_image_tokens": pad_actual,
+        "layer_indices_1based": [int(x) for x in layer_indices_1based],
+        "tail_extraction_mode": "prompt_matched_v2",
+        "tail_indices": tail_idx_list,
+        "tail_token_ids": [int(ids[0, i].item()) for i in tail_idx_list],
+        "pre_norm_hook": True,
+        "last_layer_pre_vs_post_norm_max_abs_diff": pre_vs_post_norm_diff,
+    }
+    return signals, meta
+
+
+def _build_slot_receiver_ids(
+    tok,
+    cfg,
+    slot_token_id: int,
+    n_slots: int,
+    question_text: str,
+    *,
+    prefix_text: str = RECEIVER_PREFIX,
+    suffix_text: str = RECEIVER_SUFFIX,
+) -> tuple[list[int], int, int]:
+    if SLOT_MARKER in prefix_text or SLOT_MARKER in suffix_text or SLOT_MARKER in question_text:
+        raise ValueError("SLOT_MARKER collided with prompt content")
+    chat = [{"role": "user", "content": prefix_text + SLOT_MARKER + suffix_text + question_text}]
+    rendered = tok.apply_chat_template(
+        chat, tokenize=False, add_generation_prompt=True, enable_thinking=False
+    )
+    parts = rendered.split(SLOT_MARKER)
+    if len(parts) != 2:
+        raise ValueError(f"Expected 1 SLOT_MARKER after chat template, got {len(parts) - 1}")
+    left_ids = tok.encode(parts[0], add_special_tokens=False)
+    right_ids = tok.encode(parts[1], add_special_tokens=False)
+    ids = [*left_ids, *([int(slot_token_id)] * n_slots), *right_ids]
+    s0, s1 = len(left_ids), len(left_ids) + n_slots
+    if ids[s0:s1] != [int(slot_token_id)] * n_slots or ids.count(int(slot_token_id)) != n_slots:
+        raise ValueError("Slot span or count mismatch")
+    if int(cfg.image_token_id) in ids or int(cfg.video_token_id) in ids:
+        raise ValueError("Forbidden image/video token inside receiver prompt")
+    return ids, s0, s1
+
+
+def _select_slot_token_id(model, processor=None) -> int:
+    forbidden = get_forbidden_template_token_ids(model, processor)
+    if processor is None:
+        for cand in (10, 11, 12, 13, 14, 15, 20, 21):
+            if cand not in forbidden:
+                return cand
+        raise ValueError("No non-special slot token available for tiny model")
+    tok = processor.tokenizer
+    used_text = (
+        RECEIVER_PREFIX + RECEIVER_SUFFIX + ANSWER_INSTRUCTION
+        + "".join(SYMBOLS) + "".join(ja for _, ja in QUADRANTS_JA) + "".join(FEATURE_JA.values())
+    )
+    for cand in ("□", "◆", "※", "◇", "Z", "X", "あ"):
+        if cand in used_text:
+            continue
+        enc = tok.encode(cand, add_special_tokens=False)
+        if len(enc) == 1 and type(enc[0]) is int and enc[0] not in forbidden:
+            return enc[0]
+    raise ValueError("Failed to find regular single-token slot placeholder")
+
+
+def _encode_image_batch(processor, rgb, prompt_text: str, device: str):
+    chat = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt_text}]}]
+    rendered = render_chat(processor, chat, add_generation_prompt=True)
+    batch = processor(text=[rendered], images=[rgb], return_tensors="pt")
+    return {k: v.to(device) if hasattr(v, "to") else v for k, v in batch.items()}
+
+
+def _load_png_verified(image_dir: Path, entry: Mapping[str, Any]):
+    from PIL import Image
+
+    path = image_dir / entry["image_filename"]
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    exp_sha = entry.get("image_sha256")
+    if exp_sha and _sha256_file(path) != exp_sha:
+        raise ValueError(f"Image SHA-256 mismatch for {entry['child_id']!r}/{entry['task']!r}: {path}")
+    side = int(entry["resolution"])
+    with Image.open(path) as im:
+        rgb = im.convert("RGB")
+        if rgb.size != (side, side):
+            raise ValueError(f"Expected {side}x{side} PNG for {entry['child_id']!r}, got {rgb.size}")
+        return rgb.copy()
+
+
+def _synthetic_textured_canvas(side: int):
+    import numpy as np
+
+    yy, xx = np.indices((side, side))
+    checker = np.where((((yy // 8) + (xx // 8)) % 2) == 0, 72, 184)
+    ramp = (yy * 32) // side + (xx * 32) // side
+    gray = np.clip(checker + ramp - 16, 0, 255).astype(np.uint8)
+    return np.repeat(gray[..., None], 3, axis=-1)
+
+
+def _corner_boxes(side: int) -> dict[str, tuple[slice, slice]]:
+    box = 160 if side >= 768 else 96
+    return {
+        "top_left": (slice(0, box), slice(0, box)),
+        "top_right": (slice(0, box), slice(side - box, side)),
+        "bottom_left": (slice(side - box, side), slice(0, box)),
+        "bottom_right": (slice(side - box, side), slice(side - box, side)),
+    }
+
+
+def _argmax_and_margin(norms, *, strict: bool = True) -> tuple[int, float]:
+    ranked = sorted(enumerate(norms.tolist()), key=lambda kv: kv[1], reverse=True)
+    idx0, val0 = ranked[0]
+    _, val1 = ranked[1]
+    if strict and val0 <= val1:
+        raise ValueError(f"Non-strict L2-diff argmax tie: top1={val0}, top2={val1}")
+    return idx0, float(val0 - val1)
+
+
+# ---------------------------------------------------------------------------
+# V5-06 Preflight (real & tiny CPU verification)
+# ---------------------------------------------------------------------------
+
+def _verify_cross_call_b_invariance(
+    model,
+    batch_a1: Mapping[str, Any],
+    batch_a2: Mapping[str, Any],
+    recv_base_emb,
+    slot_start: int,
+    slot_end: int,
+    fixed_signal,
+    recv_mask,
+    recv_pos,
+    eos_ids: Sequence[int],
+) -> dict[str, Any]:
+    """Verify A image changes (forward AND generate with cache=None) leave B logits bit-identical."""
+    import torch
+
+    inj_emb = inject_slots(recv_base_emb, slot_start, slot_end, fixed_signal)
+
+    def _run_a_forward(b):
+        reset_model_state(model)
+        with torch.inference_mode():
+            _ = model.model(**b, output_hidden_states=False, use_cache=False, return_dict=True)
+
+    def _run_a_generate(b):
+        reset_model_state(model)
+        gen_kwargs = {
+            **b,
+            "do_sample": False,
+            "max_new_tokens": 4,
+            "cache": None,
+            "use_cache": True,
+        }
+        if eos_ids:
+            gen_kwargs["eos_token_id"] = list(eos_ids)
+        with torch.inference_mode():
+            _ = model.generate(**gen_kwargs)
+
+    def _run_b():
+        return forward_last_logits(
+            model,
+            inputs_embeds=inj_emb,
+            attention_mask=recv_mask,
+            position_ids=recv_pos,
+            mm_token_type_ids=None,
+            use_grad=False,
+        )
+
+    _run_a_forward(batch_a1)
+    lg_f1 = _run_b()
+    _run_a_forward(batch_a2)
+    lg_f2 = _run_b()
+    fwd_diff = float((lg_f1 - lg_f2).abs().max().item())
+
+    _run_a_generate(batch_a1)
+    lg_g1 = _run_b()
+    _run_a_generate(batch_a2)
+    lg_g2 = _run_b()
+    gen_diff = float((lg_g1 - lg_g2).abs().max().item())
+    fwd_vs_gen_diff = float((lg_f1 - lg_g1).abs().max().item())
+
+    if fwd_diff != 0.0 or gen_diff != 0.0 or fwd_vs_gen_diff != 0.0:
+        raise ValueError(
+            f"Cross-call A->B isolation failed: fwd_diff={fwd_diff}, "
+            f"gen_diff={gen_diff}, fwd_vs_gen_diff={fwd_vs_gen_diff}"
+        )
+    return {
+        "after_a_forward_max_abs_logit_diff": fwd_diff,
+        "after_a_generate_max_abs_logit_diff": gen_diff,
+        "forward_vs_generate_max_abs_logit_diff": fwd_vs_gen_diff,
+        "passed": True,
+    }
+
+
+def _verify_injection_and_isolation_core(
+    model,
+    batch_a1: Mapping[str, Any],
+    batch_a2: Mapping[str, Any],
+    layer_indices_1based: Sequence[int],
+    grid_spec: Mapping[str, Any],
+    *,
+    processor=None,
+    device: str = "cpu",
+    n_slots: int = 16,
+    tail_indices: Sequence[int] | None = None,
+    eos_ids: Sequence[int] = (),
+) -> dict[str, Any]:
+    import torch
+
+    cfg = model.config
+    slot_id = _select_slot_token_id(model, processor)
+    sig1, meta1 = extract_sender_signals(
+        model, processor, batch_a1, layer_indices_1based, grid_spec,
+        tail_indices=tail_indices, n_tail=4,
+    )
+    sig2, _ = extract_sender_signals(
+        model, processor, batch_a2, layer_indices_1based, grid_spec,
+        tail_indices=tail_indices, n_tail=4,
+    )
+    if processor is None:
+        prefix_ids = [7, 8]
+        suffix_ids = [9]
+        recv_list = [*prefix_ids, *([slot_id] * n_slots), *suffix_ids]
+        slot_start, slot_end = len(prefix_ids), len(prefix_ids) + n_slots
+    else:
+        qt, _ = build_feature_question("redness", 0)
+        recv_list, slot_start, slot_end = _build_slot_receiver_ids(
+            processor.tokenizer, cfg, slot_id, n_slots, qt
+        )
+    recv_ids = torch.tensor([recv_list], dtype=torch.long, device=device)
+    recv_mask = torch.ones_like(recv_ids)
+    recv_pos = make_text_position_ids(model, 1, len(recv_list), device)
+    emb_layer = model.get_input_embeddings()
+    with torch.inference_mode():
+        base_emb = emb_layer(recv_ids)
+        orig_slots = base_emb[0, slot_start:slot_end, :]
+        reinjected = inject_slots(base_emb, slot_start, slot_end, orig_slots)
+        if not torch.equal(reinjected, base_emb):
+            raise ValueError("inject_slots exact identity failed")
+        row_offsets = (torch.arange(n_slots, device=device, dtype=torch.float32) + 101.0).unsqueeze(1)
+        probe_vals = row_offsets.expand(n_slots, int(cfg.text_config.hidden_size)).to(dtype=base_emb.dtype)
+        probed = inject_slots(base_emb, slot_start, slot_end, probe_vals)
+        if (not torch.equal(probed[:, :slot_start, :], base_emb[:, :slot_start, :])
+                or not torch.equal(probed[:, slot_end:, :], base_emb[:, slot_end:, :])
+                or not torch.equal(probed[0, slot_start:slot_end, :], probe_vals)):
+            raise ValueError("inject_slots placement or boundary preservation failed")
+
+        lg_ids = forward_last_logits(
+            model, input_ids=recv_ids, attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None
+        )
+        lg_emb_id = forward_last_logits(
+            model, inputs_embeds=base_emb, attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None
+        )
+        id_diff = float((lg_ids - lg_emb_id).abs().max().item())
+
+        # Check BF16 round-trip cast safety at boundary values.
+        s_dec1 = sig1["post_image_tail_4x4"]
+        s_dec2 = sig2["post_image_tail_4x4"]
+        s_vm1 = sig1["vision_input_4x4"]
+        s_vm2 = sig2["vision_input_4x4"]
+        if n_slots != 16:
+            s_dec1, s_dec2 = s_dec1[:n_slots], s_dec2[:n_slots]
+            s_vm1, s_vm2 = s_vm1[:n_slots], s_vm2[:n_slots]
+        s_zero = torch.zeros_like(s_dec1)
+        s_shift1 = torch.roll(s_dec1, shifts=1, dims=0)
+
+        lg_zero = forward_last_logits(
+            model, inputs_embeds=inject_slots(base_emb, slot_start, slot_end, s_zero),
+            attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None,
+        )
+        lg_dec1 = forward_last_logits(
+            model, inputs_embeds=inject_slots(base_emb, slot_start, slot_end, s_dec1),
+            attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None,
+        )
+        lg_dec2 = forward_last_logits(
+            model, inputs_embeds=inject_slots(base_emb, slot_start, slot_end, s_dec2),
+            attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None,
+        )
+        lg_dec_shift1 = forward_last_logits(
+            model, inputs_embeds=inject_slots(base_emb, slot_start, slot_end, s_shift1),
+            attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None,
+        )
+        lg_span_shift1 = forward_last_logits(
+            model, inputs_embeds=inject_slots(base_emb, slot_start + 1, slot_end + 1 if slot_end + 1 <= len(recv_list) else slot_end,
+                                              s_dec1 if slot_end + 1 <= len(recv_list) else s_dec1),
+            attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None,
+        ) if slot_end + 1 <= len(recv_list) else lg_dec_shift1
+        lg_vm1 = forward_last_logits(
+            model, inputs_embeds=inject_slots(base_emb, slot_start, slot_end, s_vm1),
+            attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None,
+        )
+        lg_vm2 = forward_last_logits(
+            model, inputs_embeds=inject_slots(base_emb, slot_start, slot_end, s_vm2),
+            attention_mask=recv_mask, position_ids=recv_pos, mm_token_type_ids=None,
+        )
+
+    dec_vs_zero = float((lg_dec1 - lg_zero).abs().max().item())
+    dec_vs_swap = float((lg_dec1 - lg_dec2).abs().max().item())
+    vm_vs_swap = float((lg_vm1 - lg_vm2).abs().max().item())
+    slot_row_shift1_diff = float((lg_dec1 - lg_dec_shift1).abs().max().item())
+    span_shift1_diff = float((lg_dec1 - lg_span_shift1).abs().max().item())
+
+    if id_diff != 0.0:
+        raise ValueError(f"inputs_embeds identity mismatch: max_abs_logit_diff={id_diff}")
+    if dec_vs_zero <= 0.0 or dec_vs_swap <= 0.0 or vm_vs_swap <= 0.0:
+        raise ValueError(
+            f"Receiver signal sensitivity failed: dec_vs_zero={dec_vs_zero}, "
+            f"dec_vs_swap={dec_vs_swap}, vm_vs_swap={vm_vs_swap}"
+        )
+    if slot_row_shift1_diff <= 0.0 or span_shift1_diff <= 0.0:
+        raise ValueError(
+            f"1-shift negative control failed to change logits: "
+            f"row_shift={slot_row_shift1_diff}, span_shift={span_shift1_diff}"
+        )
+
+    cross_call = _verify_cross_call_b_invariance(
+        model, batch_a1, batch_a2, base_emb, slot_start, slot_end, s_dec1,
+        recv_mask, recv_pos, eos_ids,
+    )
+
+    return {
+        "slot_token_id": slot_id,
+        "n_slots": n_slots,
+        "identity_max_abs_logit_diff": id_diff,
+        "dec_vs_zero_max_abs_logit_diff": dec_vs_zero,
+        "dec_vs_swap_max_abs_logit_diff": dec_vs_swap,
+        "vm_vs_swap_max_abs_logit_diff": vm_vs_swap,
+        "slot_row_1shift_negative_control_diff": slot_row_shift1_diff,
+        "slot_span_1shift_negative_control_diff": span_shift1_diff,
+        "scalar_embed_scale": get_embed_scale(model),
+        "scaled_emb_rms": get_scaled_emb_rms(model),
+        "final_logit_softcapping": getattr(cfg.text_config, "final_logit_softcapping", None),
+        "extraction_meta": meta1,
+        "cross_call_b_invariance": cross_call,
+        "passed": True,
+    }
+
+
+def _check_vram(limit_bytes: int | None, label: str) -> int | None:
+    import torch
+
+    if limit_bytes is None or not torch.cuda.is_available():
+        return None
+    torch.cuda.synchronize()
+    peak = int(torch.cuda.max_memory_reserved())
+    if peak > limit_bytes:
+        raise RuntimeError(f"[{label}] Peak reserved VRAM ({peak} B) exceeded 85% limit ({limit_bytes} B)")
+    return peak
+
+
+def _eos_token_ids(model, processor, spec: Mapping[str, Any] | None = None) -> list[int]:
+    ids: set[int] = set()
+    if spec:
+        ids.update(int(x) for x in spec.get("eos_token_ids_generation_config", ()))
+    tok = processor.tokenizer
+    if type(tok.eos_token_id) is int:
+        ids.add(tok.eos_token_id)
+    cfg_eos = getattr(model.config.text_config, "eos_token_id", None)
+    if type(cfg_eos) is int:
+        ids.add(cfg_eos)
+    elif isinstance(cfg_eos, (list, tuple)):
+        ids.update(int(x) for x in cfg_eos if type(x) is int)
+    unk = getattr(tok, "unk_token_id", None)
+    for special in ("<|im_end|>", "<|endoftext|>", "<turn|>", "<eos>"):
+        tid = tok.convert_tokens_to_ids(special)
+        if type(tid) is int and tid >= 0 and tid != unk:
+            ids.add(tid)
+    return sorted(ids)
+
+
+def _check_answer_tokens(processor, spec: Mapping[str, Any]) -> list[int]:
+    tok = processor.tokenizer
+    ids = []
+    for sym in SYMBOLS:
+        enc = tok.encode(sym, add_special_tokens=False)
+        if len(enc) != 1 or type(enc[0]) is not int:
+            raise ValueError(f"Symbol {sym!r} did not encode to 1 token: {enc!r}")
+        ids.append(enc[0])
+    expected = [int(x) for x in spec["answer_token_ids"]]
+    if len(set(ids)) != 4 or ids != expected:
+        raise ValueError(f"Answer token IDs mismatch: got {ids}, expected {expected}")
+    return ids
+
+
+def _load_colab_model(model_key: str, model_dir: Path, *, models_json_path: Path | None = None, verify_shard_hashes: bool = True):
+    import torch
+    import transformers
+    from transformers import AutoProcessor, Gemma4UnifiedForConditionalGeneration, Qwen3_5ForConditionalGeneration
+
+    if transformers.__version__ != DEFAULT_EXPECTED_TRANSFORMERS:
+        raise RuntimeError(
+            f"Expected Transformers {DEFAULT_EXPECTED_TRANSFORMERS}, got {transformers.__version__}"
+        )
+    if not torch.cuda.is_available() or not torch.cuda.is_bf16_supported(including_emulation=False):
+        raise RuntimeError("A CUDA device with native BF16 support is required")
+    capacity = int(torch.cuda.get_device_properties(0).total_memory)
+    torch.cuda.reset_peak_memory_stats()
+    snap = verify_colab_snapshot(
+        model_dir, model_key, capacity,
+        models_json_path=models_json_path, verify_shard_hashes=verify_shard_hashes,
+    )
+    catalog = load_models_catalog(models_json_path)
+    spec = catalog[model_key]
+    cls_map = {
+        "Qwen3_5ForConditionalGeneration": Qwen3_5ForConditionalGeneration,
+        "Gemma4UnifiedForConditionalGeneration": Gemma4UnifiedForConditionalGeneration,
+    }
+    model_cls = cls_map[spec["architecture"]]
+    processor = AutoProcessor.from_pretrained(model_dir, local_files_only=True, trust_remote_code=False)
+    model, loading = model_cls.from_pretrained(
+        model_dir,
+        local_files_only=True,
+        use_safetensors=True,
+        trust_remote_code=False,
+        dtype=torch.bfloat16,
+        output_loading_info=True,
+    )
+    if any(loading.get(k) for k in ("missing_keys", "unexpected_keys", "mismatched_keys", "error_msgs")):
+        raise ValueError(f"Model {model_key!r} did not cleanly load: {loading!r}")
+    model.eval().to("cuda")
+    if any(p.dtype != torch.bfloat16 for p in model.parameters()):
+        raise ValueError(f"Expected all BF16 parameters for {model_key!r}")
+    for p in model.parameters():
+        p.requires_grad_(False)
+    return model, processor, snap, spec
+
+
+def _run_preflight(args) -> dict[str, Any]:
+    import numpy as np
+    from PIL import Image
+    import torch
+
+    env = collect_environment_info()
+    if env["transformers"] != DEFAULT_EXPECTED_TRANSFORMERS:
+        raise RuntimeError(f"Expected Transformers {DEFAULT_EXPECTED_TRANSFORMERS}, got {env['transformers']}")
+    mk = args.model_key
+    res_key = str(args.resolution)
+    model, processor, snap, spec = _load_colab_model(
+        mk, Path(args.model_dir), models_json_path=args.models_json,
+        verify_shard_hashes=not args.skip_shard_hash,
+    )
+    try:
+        sym_ids = _check_answer_tokens(processor, spec)
+        eos_ids = _eos_token_ids(model, processor, spec)
+        grid_spec = spec["grid_specs"][res_key]
+        layer_indices = [int(x) for x in spec["capture_layers_1based"]]
+        side = int(args.resolution)
+        expected_bins = list(grid_spec["expected_corner_bins"])
+        cuts_4x4 = tuple(int(c) for c in grid_spec["cuts_4x4"])
+        grid_hw = (int(grid_spec["grid_hw"][0]), int(grid_spec["grid_hw"][1]))
+
+        # 1) Answer start & explicit-answer 4/4 check
+        chat_probe = [{"role": "user", "content": build_feature_question("redness", 0)[0]}]
+        rendered_probe = render_chat(processor, chat_probe, add_generation_prompt=True)
+        think_prefix = spec["think_prefix_rendered"]
+        if think_prefix and not rendered_probe.endswith(think_prefix):
+            raise ValueError(
+                f"Rendered prompt does not end with expected think prefix {think_prefix!r}: tail={rendered_probe[-80:]!r}"
+            )
+        explicit_hits = 0
+        for shift in range(4):
+            qt, sym_map = build_explicit_answer_question("redness", "bottom_left", shift)
+            rendered_q = render_chat(processor, [{"role": "user", "content": qt}], add_generation_prompt=True)
+            ids_q = processor.tokenizer.encode(rendered_q, add_special_tokens=False)
+            inp_q = torch.tensor([ids_q], dtype=torch.long, device="cuda")
+            pos_q = make_text_position_ids(model, 1, len(ids_q), "cuda")
+            lg = forward_last_logits(model, input_ids=inp_q, attention_mask=torch.ones_like(inp_q), position_ids=pos_q)
+            pred_i = int(lg[0, sym_ids].argmax().item())
+            if sym_map[SYMBOLS[pred_i]] == "bottom_left":
+                explicit_hits += 1
+        if explicit_hits != 4:
+            raise ValueError(f"Explicit-answer 4-shift check failed: {explicit_hits}/4")
+
+        # 2) 4-corner spatial alignment check on 768x768 (or 448x448)
+        bg = _synthetic_textured_canvas(side)
+        base_batch = _encode_image_batch(processor, Image.fromarray(bg), POST_IMAGE_TAIL_PROMPT, "cuda")
+        reset_model_state(model)
+        with torch.inference_mode():
+            base_out = model.model(**base_batch, output_hidden_states=False, use_cache=False, return_dict=True)
+            base_pool = pool_spatial_grid(base_out.image_outputs.pooler_output[0].cpu(), grid_hw, cuts_4x4)
+        boxes = _corner_boxes(side)
+        corner_batches = {}
+        bins = []
+        margins = []
+        for corner in QUADRANTS:
+            arr = bg.copy()
+            rs, cs = boxes[corner]
+            arr[rs, cs] = (255, 0, 0)
+            cb = _encode_image_batch(processor, Image.fromarray(arr), POST_IMAGE_TAIL_PROMPT, "cuda")
+            corner_batches[corner] = cb
+            reset_model_state(model)
+            with torch.inference_mode():
+                co = model.model(**cb, output_hidden_states=False, use_cache=False, return_dict=True)
+                cp = pool_spatial_grid(co.image_outputs.pooler_output[0].cpu(), grid_hw, cuts_4x4)
+            idx0, mar0 = _argmax_and_margin(torch.linalg.vector_norm((cp - base_pool).float(), dim=-1), strict=True)
+            bins.append(idx0)
+            margins.append(mar0)
+        if bins != expected_bins:
+            raise ValueError(f"Spatial alignment mismatch on {side}x{side}: got {bins}, expected {expected_bins}")
+
+        # 3) Tail extraction, pre-norm hook != post-norm, inject_slots, 1-shift negative, cross-call A->B invariance
+        inj_report = _verify_injection_and_isolation_core(
+            model,
+            corner_batches["top_left"],
+            corner_batches["bottom_right"],
+            layer_indices,
+            grid_spec,
+            processor=processor,
+            device="cuda",
+            n_slots=16,
+            eos_ids=eos_ids,
+        )
+        tail_tok_ids = inj_report["extraction_meta"]["tail_token_ids"]
+        if tail_tok_ids != [int(x) for x in spec["post_image_tail_token_ids"]]:
+            raise ValueError(
+                f"tail_token_ids mismatch: got {tail_tok_ids}, expected {spec['post_image_tail_token_ids']}"
+            )
+        norm_diff = inj_report["extraction_meta"]["last_layer_pre_vs_post_norm_max_abs_diff"]
+        if norm_diff is None or norm_diff <= 0.0:
+            raise ValueError(f"Pre-norm hook output did not differ from post-norm last_hidden_state: {norm_diff}")
+        peak_vram = _check_vram(snap["limit_bytes"], f"{mk}_preflight")
+
+        report = {
+            "protocol": PREFLIGHT_PROTOCOL,
+            "gate_verdict_allowed": False,
+            "model_key": mk,
+            "resolution": side,
+            "environment": env,
+            "snapshot": snap,
+            "tokenizer_and_chat": {
+                "think_prefix_rendered": think_prefix,
+                "answer_token_ids": sym_ids,
+                "eos_token_ids": eos_ids,
+                "explicit_answer_4shift_hits": explicit_hits,
+                "tail_token_ids": tail_tok_ids,
+                "tail_text_decoded": processor.tokenizer.decode(tail_tok_ids, skip_special_tokens=False),
+            },
+            "spatial_alignment": {
+                "resolution": side,
+                "grid_hw": list(grid_hw),
+                "expected_bins": expected_bins,
+                "argmax_bins": bins,
+                "margins": margins,
+                "valid_image_tokens": inj_report["extraction_meta"]["valid_image_tokens"],
+                "padding_image_tokens": inj_report["extraction_meta"]["padding_image_tokens"],
+                "passed": True,
+            },
+            "receiver_injection_and_isolation": inj_report,
+            "peak_reserved_bytes": peak_vram,
+            "limit_bytes": snap["limit_bytes"],
+        }
+    finally:
+        del model, processor
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    out_dir = Path(args.out_dir) / args.exp_id / mk
+    _write_json_lf(out_dir / f"preflight_{side}.json", report)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# Receiver evaluation and linear adapter training (shared across stages)
+# ---------------------------------------------------------------------------
+
+def _logits_stats(full_logits, sym_ids: Sequence[int]) -> tuple[list[float], bool, float]:
+    import torch
+
+    if not bool(torch.isfinite(full_logits).all().item()):
+        raise ValueError("Non-finite full-vocabulary logits")
+    sym_t = torch.tensor(list(sym_ids), dtype=torch.long, device=full_logits.device)
+    probs = torch.softmax(full_logits, dim=-1)
+    valid_mass = float(probs[sym_t].sum().item())
+    top1_id = int(torch.argmax(full_logits).item())
+    return full_logits[sym_t].tolist(), (top1_id in set(sym_ids)), valid_mass
+
+
+def _eval_direct_image_records(model, processor, sym_ids, entries, image_dir: Path, device: str = "cuda"):
+    records = []
+    for e in entries:
+        rgb = _load_png_verified(image_dir, e)
+        cid = e["child_id"]
+        for feat in FEATURES:
+            gold = e["oracles"][feat]["argmax"]
+            shifts = []
+            for p in range(4):
+                qt, _ = build_feature_question(feat, p)
+                batch = _encode_image_batch(processor, rgb, qt, device)
+                lg = forward_last_logits(model, **batch)
+                shifts.append(_logits_stats(lg[0], sym_ids))
+            deb = score_cyclic_shifts([s[0] for s in shifts], gold, shift_top1_valid=[s[1] for s in shifts])
+            records.append({
+                "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
+                "tier": e.get("tier"), "feature": feat, "gold_quadrant": gold,
+                "full_vocab_top1_is_valid": all(s[1] for s in shifts),
+                "full_vocab_valid_mass": sum(s[2] for s in shifts) / 4.0,
+                **deb,
+            })
+    return records
+
+
+def _left_pad_batch(id_lists: Sequence[Sequence[int]], pad_id: int, device: str):
+    import torch
+
+    width = max(len(ids) for ids in id_lists)
+    inp = torch.full((len(id_lists), width), pad_id, dtype=torch.long, device=device)
+    mask = torch.zeros_like(inp)
+    for b, ids in enumerate(id_lists):
+        ln = len(ids)
+        inp[b, width - ln:] = torch.tensor(ids, dtype=torch.long, device=device)
+        mask[b, width - ln:] = 1
+    return inp, mask, width
+
+
+def _make_masked_text_position_ids(model, attention_mask):
+    import torch
+
+    pos = (attention_mask.long().cumsum(dim=-1) - 1).clamp_min(0)
+    if is_qwen35_model(model):
+        return pos.unsqueeze(0).expand(4, -1, -1)
+    return pos
+
+
+def _eval_text_prompts_records(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    entries: Sequence[Mapping[str, Any]],
+    prefix_by_id: Mapping[str, str],
+    *,
+    batch_size: int = 1,
+    device: str = "cuda",
+) -> tuple[list[dict[str, Any]], list[int]]:
+    tok = processor.tokenizer
+    cfg = model.config
+    pad_id = tok.pad_token_id if type(tok.pad_token_id) is int else (tok.eos_token_id or 0)
+    jobs = []
+    total_input_lens: list[int] = []
+    for e in entries:
+        cid = e["child_id"]
+        prefix = prefix_by_id[cid]
+        for feat in FEATURES:
+            for p in range(4):
+                qt, _ = build_feature_question(feat, p)
+                rendered = render_chat(processor, [{"role": "user", "content": prefix + qt}], add_generation_prompt=True)
+                ids = tok.encode(rendered, add_special_tokens=False)
+                if int(cfg.image_token_id) in ids or int(cfg.video_token_id) in ids:
+                    raise ValueError("Forbidden image/video token inside text receiver prompt")
+                total_input_lens.append(len(ids))
+                jobs.append((cid, feat, p, ids))
+    per_q: dict[tuple[str, str], dict[int, tuple[list[float], bool, float]]] = defaultdict(dict)
+    for first in range(0, len(jobs), batch_size):
+        chunk = jobs[first:first + batch_size]
+        inp, mask, _ = _left_pad_batch([item[3] for item in chunk], pad_id, device)
+        pos = _make_masked_text_position_ids(model, mask)
+        # Left-padded so [:, -1, :] is always the final valid position with logits_to_keep=1.
+        lg_b = forward_last_logits(model, input_ids=inp, attention_mask=mask, position_ids=pos, mm_token_type_ids=None)
+        for b, (cid, feat, p, _) in enumerate(chunk):
+            per_q[cid, feat][p] = _logits_stats(lg_b[b], sym_ids)
+    records = []
+    for e in entries:
+        cid = e["child_id"]
+        for feat in FEATURES:
+            gold = e["oracles"][feat]["argmax"]
+            shifts = [per_q[cid, feat][p] for p in range(4)]
+            deb = score_cyclic_shifts([s[0] for s in shifts], gold, shift_top1_valid=[s[1] for s in shifts])
+            records.append({
+                "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
+                "tier": e.get("tier"), "feature": feat, "gold_quadrant": gold,
+                "full_vocab_top1_is_valid": all(s[1] for s in shifts),
+                "full_vocab_valid_mass": sum(s[2] for s in shifts) / 4.0,
+                **deb,
+            })
+    return records, total_input_lens
+
+
+def _eval_receiver_embeds(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    slot_token_id: int,
+    n_slots: int,
+    entries: Sequence[Mapping[str, Any]],
+    signal_map: Mapping[str, Any],
+    *,
+    batch_size: int = 4,
+    device: str = "cuda",
+) -> list[dict[str, Any]]:
+    import torch
+
+    tok = processor.tokenizer
+    cfg = model.config
+    emb_layer = model.get_input_embeddings()
+    pad_id = tok.pad_token_id if type(tok.pad_token_id) is int else (tok.eos_token_id or 0)
+    queries = []
+    slot_start = slot_end = None
+    for e in entries:
+        cid = e["child_id"]
+        sig = signal_map[cid]
+        for feat in FEATURES:
+            for p in range(4):
+                qt, _ = build_feature_question(feat, p)
+                ids, s0, s1 = _build_slot_receiver_ids(tok, cfg, slot_token_id, n_slots, qt)
+                if slot_start is None:
+                    slot_start, slot_end = s0, s1
+                elif (s0, s1) != (slot_start, slot_end):
+                    raise ValueError("Inconsistent slot span across receiver prompts")
+                queries.append((cid, feat, p, sig, ids))
+    per_q: dict[tuple[str, str], dict[int, tuple[list[float], bool, float]]] = defaultdict(dict)
+    for first in range(0, len(queries), batch_size):
+        chunk = queries[first:first + batch_size]
+        inp, mask, width = _left_pad_batch([item[4] for item in chunk], pad_id, device)
+        with torch.inference_mode():
+            base_emb = emb_layer(inp)
+            for b, item in enumerate(chunk):
+                offset = width - len(item[4])
+                base_emb[b] = inject_slots(
+                    base_emb[b:b + 1], offset + slot_start, offset + slot_end, item[3]
+                )[0]
+            pos = _make_masked_text_position_ids(model, mask)
+            lg_b = forward_last_logits(
+                model, inputs_embeds=base_emb, attention_mask=mask, position_ids=pos, mm_token_type_ids=None
+            )
+        for b, (cid, feat, p, _, _) in enumerate(chunk):
+            per_q[cid, feat][p] = _logits_stats(lg_b[b], sym_ids)
+    records = []
+    for e in entries:
+        cid = e["child_id"]
+        for feat in FEATURES:
+            gold = e["oracles"][feat]["argmax"]
+            shifts = [per_q[cid, feat][p] for p in range(4)]
+            deb = score_cyclic_shifts([s[0] for s in shifts], gold, shift_top1_valid=[s[1] for s in shifts])
+            records.append({
+                "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
+                "tier": e.get("tier"), "feature": feat, "gold_quadrant": gold,
+                "full_vocab_top1_is_valid": all(s[1] for s in shifts),
+                "full_vocab_valid_mass": sum(s[2] for s in shifts) / 4.0,
+                **deb,
+            })
+    return records
+
+
+def train_linear_adapter(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    slot_token_id: int,
+    n_slots: int,
+    in_dim: int,
+    train_entries: Sequence[Mapping[str, Any]],
+    dev_entries: Sequence[Mapping[str, Any]],
+    train_sigs: Mapping[str, Any],
+    dev_sigs: Mapping[str, Any],
+    *,
+    lr: float = 1e-3,
+    weight_decay: float = 1e-2,
+    micro_batch: int = 2,
+    eff_batch: int = 32,
+    max_epochs: int = 5,
+    patience: int = 2,
+    seed: int = TRAIN_SEED,
+    device: str = "cuda",
+) -> tuple[Any, dict[str, Any]]:
+    """Train train-standardized nn.Linear(in_dim, D) adapter using scaled emb RMS & softcapped logits."""
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    torch.manual_seed(seed)
+    cfg = model.config
+    out_dim = int(cfg.text_config.hidden_size)
+    emb_layer = model.get_input_embeddings()
+    model_dtype = next(model.parameters()).dtype
+    emb_rms = get_scaled_emb_rms(model)
+    emb_scale = get_embed_scale(model)
+    sym_t = torch.tensor(list(sym_ids), dtype=torch.long, device=device)
+
+    with torch.inference_mode():
+        all_tr = torch.stack([train_sigs[e["child_id"]].float() for e in train_entries], dim=0)
+        mu = all_tr.mean(dim=(0, 1))
+        sd = all_tr.std(dim=(0, 1))
+        sd = torch.where(sd < 1e-6, torch.ones_like(sd), sd)
+
+    adapter = nn.Linear(in_dim, out_dim, bias=True, device=device, dtype=torch.float32)
+    nn.init.normal_(adapter.weight, mean=0.0, std=emb_rms / math.sqrt(in_dim))
+    nn.init.zeros_(adapter.bias)
+    opt = torch.optim.AdamW(adapter.parameters(), lr=lr, weight_decay=weight_decay)
+
+    mu_d = mu.to(device=device, dtype=torch.float32)
+    sd_d = sd.to(device=device, dtype=torch.float32)
+
+    q_cache = {}
+    slot_start = slot_end = None
+    if processor is not None:
+        tok = processor.tokenizer
+        pad_id = tok.pad_token_id if type(tok.pad_token_id) is int else (tok.eos_token_id or 0)
+        for feat in FEATURES:
+            for shift in range(4):
+                qt, _ = build_feature_question(feat, shift)
+                ids, s0, s1 = _build_slot_receiver_ids(tok, cfg, slot_token_id, n_slots, qt)
+                if slot_start is None:
+                    slot_start, slot_end = s0, s1
+                elif (s0, s1) != (slot_start, slot_end):
+                    raise ValueError("Inconsistent slot span across adapter training prompts")
+                q_cache[feat, shift] = ids
+    else:
+        pad_id = 0
+        slot_start, slot_end = 2, 2 + n_slots
+        for feat in FEATURES:
+            for shift in range(4):
+                q_cache[feat, shift] = [7, 8, *([slot_token_id] * n_slots), 9]
+
+    def _loss_on_items(items, *, use_grad: bool):
+        id_lists = [q_cache[f, p] for _, f, p in items]
+        inp, mask, width = _left_pad_batch(id_lists, pad_id, device)
+        labels = []
+        raw_batch = []
+        for e, feat, shift in items:
+            gold = e["oracles"][feat]["argmax"]
+            _, sym_map = build_feature_question(feat, shift)
+            labels.append(next(i for i, sym in enumerate(SYMBOLS) if sym_map[sym] == gold))
+            raw_batch.append((train_sigs if use_grad else dev_sigs)[e["child_id"]])
+        raw_t = torch.stack(raw_batch, dim=0).to(device=device, dtype=torch.float32)
+        z = (raw_t - mu_d) / sd_d
+        mapped = adapter(z).to(dtype=model_dtype)
+        with torch.no_grad():
+            base_emb = emb_layer(inp)
+        # Out-of-place per-row slice injection on left-padded batch preserves gradients & logits_to_keep=1.
+        rows = []
+        for b, ids in enumerate(id_lists):
+            offset = width - len(ids)
+            s0 = offset + slot_start
+            s1 = offset + slot_end
+            rows.append(torch.cat([base_emb[b:b + 1, :s0, :], mapped[b:b + 1], base_emb[b:b + 1, s1:, :]], dim=1))
+        full_emb = torch.cat(rows, dim=0)
+        pos = _make_masked_text_position_ids(model, mask)
+        logits_full = forward_last_logits(
+            model, inputs_embeds=full_emb, attention_mask=mask, position_ids=pos,
+            mm_token_type_ids=None, use_grad=use_grad,
+        )
+        logits = logits_full[:, sym_t]
+        y = torch.tensor(labels, dtype=torch.long, device=device)
+        return F.cross_entropy(logits, y)
+
+    dev_items = [(e, feat, i % 4) for i, e in enumerate(dev_entries) for feat in FEATURES]
+    best_dev_loss = float("inf")
+    best_state = {k: v.detach().cpu().clone() for k, v in adapter.state_dict().items()}
+    bad_epochs = 0
+    history = []
+    accum_steps = max(1, eff_batch // micro_batch)
+    gen = torch.Generator().manual_seed(seed)
+
+    for epoch in range(1, max_epochs + 1):
+        tr_items = [
+            (e, feat, (epoch + i + fi) % 4)
+            for i, e in enumerate(train_entries)
+            for fi, feat in enumerate(FEATURES)
+        ]
+        perm = torch.randperm(len(tr_items), generator=gen).tolist()
+        tr_items = [tr_items[i] for i in perm]
+        adapter.train()
+        opt.zero_grad(set_to_none=True)
+        epoch_loss = 0.0
+        n_batches = 0
+        for step_idx, start in enumerate(range(0, len(tr_items), micro_batch)):
+            chunk = tr_items[start:start + micro_batch]
+            loss = _loss_on_items(chunk, use_grad=True) / accum_steps
+            loss.backward()
+            epoch_loss += float(loss.item()) * accum_steps
+            n_batches += 1
+            if (step_idx + 1) % accum_steps == 0 or (start + micro_batch) >= len(tr_items):
+                torch.nn.utils.clip_grad_norm_(adapter.parameters(), 1.0)
+                opt.step()
+                opt.zero_grad(set_to_none=True)
+        adapter.eval()
+        dev_loss_sum = 0.0
+        dev_n = 0
+        with torch.inference_mode():
+            for start in range(0, len(dev_items), micro_batch):
+                chunk = dev_items[start:start + micro_batch]
+                lval = float(_loss_on_items(chunk, use_grad=False).item())
+                dev_loss_sum += lval * len(chunk)
+                dev_n += len(chunk)
+        dev_loss = dev_loss_sum / max(1, dev_n)
+        tr_loss = epoch_loss / max(1, n_batches)
+        history.append({"epoch": epoch, "train_loss": round(tr_loss, 6), "dev_loss": round(dev_loss, 6)})
+        if dev_loss < best_dev_loss:
+            best_dev_loss = dev_loss
+            best_state = {k: v.detach().cpu().clone() for k, v in adapter.state_dict().items()}
+            bad_epochs = 0
+        else:
+            bad_epochs += 1
+            if bad_epochs >= patience:
+                break
+
+    adapter.load_state_dict({k: v.to(device) for k, v in best_state.items()})
+    adapter.eval()
+    return (adapter, mu_d, sd_d), {
+        "in_dim": int(in_dim),
+        "out_dim": int(out_dim),
+        "params": int(sum(p.numel() for p in adapter.parameters())),
+        "epochs_run": len(history),
+        "best_dev_loss": round(best_dev_loss, 6),
+        "history": history,
+        "scalar_embed_scale": round(emb_scale, 6),
+        "target_emb_rms_scaled": round(emb_rms, 6),
+        "logits_via_model_softcapping": True,
+    }
+
+
+def _apply_adapter_map(adapter_bundle, sig_map: Mapping[str, Any], *, device: str = "cuda", out_dtype=None) -> dict[str, Any]:
+    import torch
+
+    adapter, mu_d, sd_d = adapter_bundle
+    if out_dtype is None:
+        out_dtype = torch.bfloat16
+    out = {}
+    with torch.inference_mode():
+        for cid, sig in sig_map.items():
+            z = (sig.to(device=device, dtype=torch.float32) - mu_d) / sd_d
+            out[cid] = adapter(z).to(dtype=out_dtype).detach().cpu()
+    return out
+
+
+def _serialize_bundle(bundle) -> dict[str, Any]:
+    adapter, mu_d, sd_d = bundle
+    return {
+        "in_dim": int(adapter.in_features),
+        "out_dim": int(adapter.out_features),
+        "state_dict": {k: v.detach().cpu().clone() for k, v in adapter.state_dict().items()},
+        "mu": mu_d.detach().cpu().clone(),
+        "sd": sd_d.detach().cpu().clone(),
+    }
+
+
+def _deserialize_bundle(saved: Mapping[str, Any], device: str = "cuda"):
+    import torch
+    import torch.nn as nn
+
+    adapter = nn.Linear(int(saved["in_dim"]), int(saved["out_dim"]), bias=True, device=device, dtype=torch.float32)
+    adapter.load_state_dict({k: v.to(device=device, dtype=torch.float32) for k, v in saved["state_dict"].items()})
+    adapter.eval()
+    return (
+        adapter,
+        saved["mu"].to(device=device, dtype=torch.float32),
+        saved["sd"].to(device=device, dtype=torch.float32),
+    )
+
+
+def _compute_text_mean_embed(model, processor, text: str, device: str = "cuda"):
+    import torch
+
+    tok = processor.tokenizer
+    ids = tok.encode(text, add_special_tokens=False)
+    if not ids:
+        ids = [tok.eos_token_id or 0]
+    inp = torch.tensor([ids], dtype=torch.long, device=device)
+    with torch.inference_mode():
+        emb = model.get_input_embeddings()(inp)[0].float()
+    chunks = torch.tensor_split(emb, 16, dim=0)
+    pooled = [c.mean(dim=0) if c.shape[0] > 0 else emb.mean(dim=0) for c in chunks]
+    return torch.stack(pooled, dim=0).to(dtype=torch.bfloat16).detach().cpu()
+
+
+# ---------------------------------------------------------------------------
+# V5-08 Start-check (legacy 448 diagnostic separate from new 768/448 tasks)
+# ---------------------------------------------------------------------------
+
+def _none_text_start_ok(none_acc: float, none_parent_mean: float, none_ci_lo: float) -> tuple[bool, bool, bool]:
+    band_ok = (abs(none_acc - 0.25) <= 0.10) and (abs(none_parent_mean - 0.25) <= 0.10)
+    ci_ok = none_ci_lo <= 0.25
+    return (band_ok and ci_ok), band_ok, ci_ok
+
+
+def _prompt_hashes() -> dict[str, str]:
+    return {
+        "free_ja": _sha256_bytes(FREE_JA_PROMPT.encode("utf-8")),
+        "free_ja_regen_32": _sha256_bytes(_regen_prompt(32, FREE_JA_PROMPT).encode("utf-8")),
+        "free_ja_regen_256": _sha256_bytes(_regen_prompt(256, FREE_JA_PROMPT).encode("utf-8")),
+        "structured_ja": _sha256_bytes(STRUCTURED_JA_PROMPT_V2.encode("utf-8")),
+        "structured_ja_regen_32": _sha256_bytes(_regen_prompt(32, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
+        "structured_ja_regen_256": _sha256_bytes(_regen_prompt(256, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
+        "post_image_tail": _sha256_bytes(POST_IMAGE_TAIL_PROMPT.encode("utf-8")),
+    }
+
+
+def _gen_row_matches_context(
+    row: Mapping[str, Any],
+    *,
+    manifest_sha: str,
+    model_key: str,
+    revision: str,
+    task: str,
+    prompt_hashes: Mapping[str, str],
+    esig: Mapping[str, str],
+    expected_entry: Mapping[str, Any] | None = None,
+    gen_batch_size: int | None = None,
+) -> bool:
+    if (row.get("gen_format_version") != GEN_FORMAT_VERSION
+            or row.get("manifest_sha256") != manifest_sha
+            or row.get("model_key") != model_key
+            or row.get("revision") != revision
+            or row.get("task") != task
+            or row.get("prompt_hashes") != dict(prompt_hashes)):
+        return False
+    if "env_sig" in row and row.get("env_sig") != dict(esig):
+        return False
+    if "env_sig" not in row:
+        return False
+    if gen_batch_size is not None and row.get("gen_batch_size") != gen_batch_size:
+        return False
+    if expected_entry is not None:
+        if row.get("child_id") != expected_entry["child_id"]:
+            return False
+        if row.get("image_sha256") != expected_entry["image_sha256"]:
+            return False
+    return True
+
+
+def _validate_start_check_doc(
+    sc_doc: Mapping[str, Any],
+    *,
+    sc_sha: str,
+    exp_id: str | None,
+    model_key: str,
+    manifest_sha: str,
+    task: str,
+    prereg_text: str | None,
+    require_adopted_true: bool = True,
+) -> bool:
+    if not isinstance(sc_doc, Mapping):
+        raise ValueError("dev_start_check.json must be a JSON object")
+    if sc_doc.get("protocol") != START_CHECK_PROTOCOL:
+        raise ValueError(
+            f"dev_start_check.json protocol mismatch: {sc_doc.get('protocol')!r} vs {START_CHECK_PROTOCOL!r}"
+        )
+    if sc_doc.get("gate_verdict_allowed") is not False:
+        raise ValueError(
+            f"dev_start_check.json must have gate_verdict_allowed=false, got {sc_doc.get('gate_verdict_allowed')!r}"
+        )
+    sc_exp_id = sc_doc.get("exp_id")
+    if not isinstance(sc_exp_id, str) or not sc_exp_id:
+        raise ValueError(f"dev_start_check.json missing non-empty exp_id: {sc_exp_id!r}")
+    if exp_id is not None and sc_exp_id != exp_id:
+        raise ValueError(f"dev_start_check.json exp_id mismatch: {sc_exp_id!r} vs {exp_id!r}")
+    if sc_doc.get("model_key") != model_key:
+        raise ValueError(f"dev_start_check.json model_key mismatch: {sc_doc.get('model_key')!r} vs {model_key!r}")
+    if sc_doc.get("manifest_sha256") != manifest_sha:
+        raise ValueError(
+            f"dev_start_check.json manifest_sha256 mismatch: {sc_doc.get('manifest_sha256')!r} vs {manifest_sha!r}"
+        )
+    tasks = sc_doc.get("tasks")
+    if not isinstance(tasks, Mapping):
+        raise ValueError("dev_start_check.json missing tasks mapping")
+    task_sc = tasks.get(task)
+    if not isinstance(task_sc, Mapping):
+        raise ValueError(f"dev_start_check.json missing entry for task {task!r}")
+    if task_sc.get("gate_verdict_allowed") is not False:
+        raise ValueError(
+            f"dev_start_check.json task {task!r} must have gate_verdict_allowed=false, "
+            f"got {task_sc.get('gate_verdict_allowed')!r}"
+        )
+    if task_sc.get("task") != task:
+        raise ValueError(f"dev_start_check.json task mismatch: {task_sc.get('task')!r} vs {task!r}")
+    adopted = task_sc.get("adopted")
+    if type(adopted) is not bool:
+        raise ValueError(
+            f"dev_start_check.json task {task!r} adopted must be a strict bool, got {adopted!r}"
+        )
+    if prereg_text is not None and sc_sha not in prereg_text:
+        raise ValueError("dev_start_check.json SHA-256 missing from preregistration markdown")
+    if require_adopted_true and adopted is not True:
+        raise RuntimeError(
+            f"Task ({model_key}, {task}) did not meet V5-08 start conditions. "
+            "Do not open v5_eval unless --force-diagnostic is explicitly set."
+        )
+    return adopted
+
+
+def _check_v5_eval_prereqs(
+    *,
+    out_dir: Path,
+    exp_out_model_dir: Path,
+    adapter_path: Path,
+    manifest_sha: str,
+    model_key: str,
+    task: str,
+    prereg_path_arg: str | Path | None,
+    exp_id: str | None = None,
+    force_diagnostic: bool = False,
+) -> dict[str, Any]:
+    """Unified pre-eval gate shared by extract-and-generate and train-and-eval for v5_eval."""
+    import torch
+
+    eff_exp_id = exp_id if exp_id is not None else exp_out_model_dir.parent.name
+    start_check_path = exp_out_model_dir / "dev_start_check.json"
+    if not start_check_path.is_file() and not force_diagnostic:
+        raise RuntimeError(
+            f"Task ({model_key}, {task}) missing dev_start_check.json at {start_check_path}. "
+            "Do not open v5_eval unless --force-diagnostic is explicitly set."
+        )
+    if not prereg_path_arg or not Path(prereg_path_arg).is_file():
+        raise ValueError("--prereg-path pointing to a frozen preregistration markdown is required for v5_eval")
+    prereg_path = Path(prereg_path_arg)
+    prereg_raw = prereg_path.read_bytes()
+    if b"\r" in prereg_raw:
+        raise ValueError(f"CR byte found in preregistration markdown: {prereg_path}")
+    prereg_text = prereg_raw.decode("utf-8")
+    prereg_posix = prereg_path.as_posix()
+    prereg_sha = _sha256_bytes(prereg_raw)
+
+    start_ok = False
+    start_check_sha = None
+    if start_check_path.is_file():
+        sc_doc, start_check_sha = _read_json_no_cr(start_check_path, label=str(start_check_path))
+        start_ok = _validate_start_check_doc(
+            sc_doc,
+            sc_sha=start_check_sha,
+            exp_id=eff_exp_id,
+            model_key=model_key,
+            manifest_sha=manifest_sha,
+            task=task,
+            prereg_text=prereg_text,
+            require_adopted_true=not force_diagnostic,
+        )
+
+    dev_sel_path = out_dir / "dev_selection.json"
+    if not dev_sel_path.is_file():
+        raise FileNotFoundError(f"Missing dev_selection.json required for v5_eval: {dev_sel_path}")
+    dev_sel, dev_sel_sha = _read_json_no_cr(dev_sel_path)
+    if (dev_sel.get("manifest_sha256") != manifest_sha
+            or dev_sel.get("model_key") != model_key
+            or dev_sel.get("task") != task):
+        raise ValueError("dev_selection.json metadata mismatch")
+    if dev_sel_sha not in prereg_text:
+        raise ValueError("dev_selection.json SHA-256 missing from preregistration markdown")
+
+    if not adapter_path.is_file():
+        raise FileNotFoundError(f"Missing frozen adapter cache: {adapter_path}")
+    adapters_sha = _sha256_file(adapter_path)
+    expected_adapters_sha = dev_sel.get("adapters_sha256")
+    if not isinstance(expected_adapters_sha, str) or not expected_adapters_sha:
+        raise ValueError("dev_selection.json missing adapters_sha256")
+    if adapters_sha != expected_adapters_sha:
+        raise ValueError(
+            f"Frozen adapter SHA-256 mismatch against dev_selection.json: "
+            f"got {adapters_sha}, expected {expected_adapters_sha}"
+        )
+    if adapters_sha not in prereg_text:
+        raise ValueError("Frozen adapter SHA-256 missing from preregistration markdown")
+
+    saved_adapters = torch.load(adapter_path, map_location="cpu", weights_only=True)
+    for field in ("manifest_sha256", "model_key", "task", "best_1layer_key", "best_decoder_arm", "best_ja_arm", "best_ja_embed_arm"):
+        exp_val = manifest_sha if field == "manifest_sha256" else (
+            model_key if field == "model_key" else (task if field == "task" else dev_sel[field])
+        )
+        if saved_adapters.get(field) != exp_val:
+            raise ValueError(f"Frozen adapter cache {field} mismatch against dev_selection.json")
+    return {
+        "start_ok": start_ok,
+        "start_check_sha": start_check_sha,
+        "prereg_posix": prereg_posix,
+        "prereg_sha": prereg_sha,
+        "prereg_text": prereg_text,
+        "dev_sel": dev_sel,
+        "dev_sel_sha": dev_sel_sha,
+        "adapters_sha": adapters_sha,
+        "saved_adapters": saved_adapters,
+    }
+
+
+def _signal_obj_matches_context(
+    obj: Mapping[str, Any],
+    *,
+    entry: Mapping[str, Any],
+    model_key: str,
+    revision: str,
+    task: str,
+    layer_indices: Sequence[int],
+    expected_tail_ids: Sequence[int],
+    post_image_tail_sha: str,
+    esig: Mapping[str, str] | None = None,
+) -> tuple[bool, str]:
+    meta_m = obj.get("_meta_match")
+    if not isinstance(meta_m, Mapping):
+        return False, "missing _meta_match"
+    checks = (
+        ("child_id", entry["child_id"]),
+        ("parent_id", entry["parent_id"]),
+        ("task", task),
+        ("image_sha256", entry["image_sha256"]),
+        ("model_key", model_key),
+        ("revision", revision),
+        ("layer_indices_1based", [int(x) for x in layer_indices]),
+        ("tail_extraction_mode", "prompt_matched_v2"),
+        ("pre_norm_hook", True),
+        ("prompt_sha256", post_image_tail_sha),
+    )
+    for k, exp in checks:
+        if meta_m.get(k) != exp:
+            return False, f"_meta_match[{k}]={meta_m.get(k)!r} != {exp!r}"
+    if esig is not None and meta_m.get("env_sig") != dict(esig):
+        return False, f"_meta_match[env_sig]={meta_m.get('env_sig')!r} != {dict(esig)!r}"
+    ext_meta = obj.get("_extract_meta")
+    if not isinstance(ext_meta, Mapping):
+        return False, "missing _extract_meta"
+    if ext_meta.get("tail_token_ids") != [int(x) for x in expected_tail_ids]:
+        return False, (
+            f"_extract_meta[tail_token_ids]={ext_meta.get('tail_token_ids')!r} "
+            f"!= {[int(x) for x in expected_tail_ids]!r}"
+        )
+    return True, "ok"
+
+
+def _eval_start_check_task(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    entries: Sequence[Mapping[str, Any]],
+    image_dir: Path,
+    *,
+    task_name: str,
+    diagnostic_only: bool = False,
+) -> dict[str, Any]:
+    entries_by_id = {e["child_id"]: e for e in entries}
+    direct_recs = _eval_direct_image_records(model, processor, sym_ids, entries, image_dir)
+    num_prefix = {e["child_id"]: build_numeric_table_text(e["oracles"]) + "\n" for e in entries}
+    none_prefix = {e["child_id"]: "" for e in entries}
+    numeric_recs, _ = _eval_text_prompts_records(model, processor, sym_ids, entries, num_prefix, batch_size=1)
+    none_recs, _ = _eval_text_prompts_records(model, processor, sym_ids, entries, none_prefix, batch_size=1)
+
+    d_sum = _summarize_arm_records(direct_recs, entries_by_id)
+    n_sum = _summarize_arm_records(numeric_recs, entries_by_id)
+    z_sum = _summarize_arm_records(none_recs, entries_by_id)
+    p_none = _parent_scores_from_records(none_recs)
+    pids = sorted(p_none)
+    none_boot = stratified_paired_bootstrap_bonferroni(
+        {"none_text_parent_mean": [p_none[p]["mean_score"] for p in pids]},
+        [p_none[p]["stratum"] for p in pids],
+        draws=BOOTSTRAP_DRAWS,
+        seed=BOOTSTRAP_SEED,
+        m_bonferroni=1,
+    )
+    none_ci_lo = float(none_boot["differences"]["none_text_parent_mean"]["lower95"])
+    none_ci_hi = float(none_boot["differences"]["none_text_parent_mean"]["upper95"])
+    direct_ok = d_sum["parent_mean_accuracy"] >= 0.75
+    numeric_ok = n_sum["parent_mean_accuracy"] >= 0.90
+    none_ok, none_band_ok, none_ci_ok = _none_text_start_ok(
+        float(z_sum["accuracy"]), float(z_sum["parent_mean_accuracy"]), none_ci_lo
+    )
+    adopted = bool((not diagnostic_only) and direct_ok and numeric_ok and none_ok)
+    return {
+        "gate_verdict_allowed": False,
+        "task": task_name,
+        "diagnostic_only": bool(diagnostic_only),
+        "images": len(entries),
+        "parents": len(pids),
+        "direct_image": d_sum,
+        "numeric_table": n_sum,
+        "none_text": z_sum,
+        "none_text_parent_ci95": {"lower95": none_ci_lo, "upper95": none_ci_hi},
+        "direct_ge_075": bool(direct_ok),
+        "numeric_ge_090": bool(numeric_ok),
+        "none_abs_diff_le_010": bool(none_band_ok),
+        "none_ci_lower_le_025": bool(none_ci_ok),
+        "bias_or_leakage_warning": bool(not none_ok),
+        "adopted": adopted,
+    }
+
+
+def _compute_resolution_flip_stats(entries_768: Sequence[Mapping[str, Any]], entries_448: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    by_p7 = {e["parent_id"]: e for e in entries_768}
+    by_p4 = {e["parent_id"]: e for e in entries_448}
+    common = sorted(set(by_p7) & set(by_p4))
+    flips = 0
+    total = 0
+    by_feat: dict[str, int] = {f: 0 for f in FEATURES}
+    for pid in common:
+        for f in FEATURES:
+            total += 1
+            if by_p7[pid]["oracles"][f]["argmax"] != by_p4[pid]["oracles"][f]["argmax"]:
+                flips += 1
+                by_feat[f] += 1
+    return {
+        "paired_parents": len(common),
+        "total_questions": total,
+        "argmax_flips": flips,
+        "argmax_flip_rate": (flips / total) if total else None,
+        "flips_by_feature": by_feat,
+    }
+
+
+def _run_start_check(args) -> dict[str, Any]:
+    import torch
+
+    mk = args.model_key
+    _, all_entries, manifest_sha = load_colab_manifest(args.manifest)
+    dev_by_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in all_entries:
+        if e["split"] == "dev":
+            dev_by_task[e["task"]].append(e)
+    for t in dev_by_task:
+        dev_by_task[t].sort(key=lambda x: x["child_id"])
+
+    model, processor, snap, spec = _load_colab_model(
+        mk, Path(args.model_dir), models_json_path=args.models_json,
+        verify_shard_hashes=not args.skip_shard_hash,
+    )
+    esig = env_signature()
+    cache_root = Path(args.cache_dir) / args.exp_id / mk
+    cache_root.mkdir(parents=True, exist_ok=True)
+    ckpt_path = cache_root / "start_check_tasks.json"
+    cached_tasks: dict[str, Any] = {}
+    if ckpt_path.is_file():
+        ck = json.loads(ckpt_path.read_text(encoding="utf-8"))
+        if (ck.get("manifest_sha256") == manifest_sha
+                and ck.get("revision") == spec["revision"]
+                and ck.get("env_sig") == esig):
+            cached_tasks = dict(ck.get("tasks", {}))
+    try:
+        sym_ids = _check_answer_tokens(processor, spec)
+        eos_ids = _eos_token_ids(model, processor, spec)
+        task_results: dict[str, Any] = {}
+        for tname in (*PRIMARY_TASKS, *DIAGNOSTIC_448_TASKS):
+            if tname not in dev_by_task:
+                continue
+            if tname in cached_tasks:
+                task_results[tname] = cached_tasks[tname]
+                continue
+            is_diag = tname in DIAGNOSTIC_448_TASKS
+            t_dir = Path(args.image_dir) / tname if (Path(args.image_dir) / tname).is_dir() else Path(args.image_dir)
+            task_results[tname] = _eval_start_check_task(
+                model, processor, sym_ids, dev_by_task[tname], t_dir,
+                task_name=tname, diagnostic_only=is_diag,
+            )
+            _check_vram(snap["limit_bytes"], f"{mk}_start_check_{tname}")
+            cached_tasks[tname] = task_results[tname]
+            _write_json_lf(ckpt_path, {
+                "manifest_sha256": manifest_sha, "revision": spec["revision"],
+                "env_sig": esig, "tasks": cached_tasks,
+            })
+
+        legacy_diag = None
+        if args.legacy_manifest and args.legacy_image_dir:
+            _, leg_entries, leg_sha = load_colab_manifest(args.legacy_manifest, task_filter=None)
+            leg_dev = sorted([e for e in leg_entries if e["split"] == "dev"], key=lambda x: x["child_id"])
+            for e in leg_dev:
+                e["resolution"] = 448
+                e["task"] = "legacy_448"
+            if "legacy_448" in cached_tasks:
+                legacy_diag = cached_tasks["legacy_448"]
+            else:
+                legacy_diag = _eval_start_check_task(
+                    model, processor, sym_ids, leg_dev, Path(args.legacy_image_dir),
+                    task_name="legacy_448", diagnostic_only=True,
+                )
+                _check_vram(snap["limit_bytes"], f"{mk}_start_check_legacy_448")
+                legacy_diag["legacy_manifest_sha256"] = leg_sha
+                cached_tasks["legacy_448"] = legacy_diag
+                _write_json_lf(ckpt_path, {
+                    "manifest_sha256": manifest_sha, "revision": spec["revision"],
+                    "env_sig": esig, "tasks": cached_tasks,
+                })
+
+        # VRAM probe: 1 x 8192-token generation (cache=None)
+        gc.collect()
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        probe_task = PRIMARY_TASKS[0] if PRIMARY_TASKS[0] in dev_by_task else next(iter(dev_by_task))
+        probe_entry = dev_by_task[probe_task][0]
+        probe_dir = Path(args.image_dir) / probe_task if (Path(args.image_dir) / probe_task).is_dir() else Path(args.image_dir)
+        probe_rgb = _load_png_verified(probe_dir, probe_entry)
+        p_batch = _encode_image_batch(processor, probe_rgb, STRUCTURED_JA_PROMPT_V2, "cuda")
+        reset_model_state(model)
+        with torch.inference_mode():
+            gen_out = model.generate(
+                **p_batch, do_sample=False, max_new_tokens=8192,
+                eos_token_id=eos_ids, cache=None, use_cache=True,
+            )
+        gen_len = int(gen_out.shape[1] - p_batch["input_ids"].shape[1])
+        del gen_out, p_batch
+        peak_gen = _check_vram(snap["limit_bytes"], f"{mk}_gen8192")
+        res_flips = {}
+        for base_t, t448 in (("natural_768", "natural_448"), ("controlled_768", "controlled_448")):
+            if base_t in dev_by_task and t448 in dev_by_task:
+                res_flips[f"{base_t}_vs_{t448}"] = _compute_resolution_flip_stats(dev_by_task[base_t], dev_by_task[t448])
+    finally:
+        del model, processor
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    adopted_tasks = [t for t in PRIMARY_TASKS if t in task_results and task_results[t]["adopted"]]
+    rejected_tasks = [t for t in PRIMARY_TASKS if t in task_results and not task_results[t]["adopted"]]
+    report = {
+        "protocol": START_CHECK_PROTOCOL,
+        "gate_verdict_allowed": False,
+        "table_format_version": TABLE_FORMAT_VERSION,
+        "exp_id": args.exp_id,
+        "model_key": mk,
+        "repo": spec["repo"],
+        "revision": spec["revision"],
+        "manifest_sha256": manifest_sha,
+        "env_sig": esig,
+        "legacy_448_diagnostic": legacy_diag,
+        "tasks": task_results,
+        "resolution_448_vs_768_dev": res_flips,
+        "adopted_tasks": adopted_tasks,
+        "rejected_tasks": rejected_tasks,
+        "vram_stress": {
+            "gen8192_generated_tokens": gen_len,
+            "gen8192_peak_reserved_bytes": peak_gen,
+            "limit_bytes": snap["limit_bytes"],
+        },
+    }
+    out_dir = Path(args.out_dir) / args.exp_id / mk
+    _write_json_lf(out_dir / "dev_start_check.json", report)
+    return report
+
+
+# ---------------------------------------------------------------------------
+# V5-09/10 Extraction & Greedy Generation (no StaticCache, resumable)
+# ---------------------------------------------------------------------------
+
+def _generate_one_greedy_nocache(model, processor, rgb, prompt_text: str, max_new_tokens: int, eos_ids: Sequence[int], *, sender_forward_calls: int = 1) -> dict[str, Any]:
+    import torch
+
+    tok = processor.tokenizer
+    batch = _encode_image_batch(processor, rgb, prompt_text, "cuda")
+    prompt_len = int(batch["input_ids"].shape[1])
+    eos_set = set(int(x) for x in eos_ids)
+    reset_model_state(model)
+    with torch.inference_mode():
+        out = model.generate(
+            **batch,
+            do_sample=False,
+            max_new_tokens=max_new_tokens,
+            eos_token_id=list(eos_ids),
+            cache=None,
+            use_cache=True,
+        )
+    gen_ids = [int(x) for x in out[0, prompt_len:].tolist()]
+    if any(t in eos_set for t in gen_ids):
+        cut = next(i for i, t in enumerate(gen_ids) if t in eos_set)
+        gen_ids = gen_ids[:cut + 1]
+        stop = "eos"
+    else:
+        stop = "max_new_tokens"
+    clean_ids = gen_ids[:-1] if (gen_ids and gen_ids[-1] in eos_set) else gen_ids
+    text = tok.decode(clean_ids, skip_special_tokens=True)
+    return {
+        "prompt_tokens": prompt_len,
+        "generated_tokens": len(gen_ids),
+        "token_ids": gen_ids,
+        "text": text,
+        "stop_reason": stop,
+        "sender_forward_calls": sender_forward_calls,
+    }
+
+
+def _positive_int(raw: str) -> int:
+    val = int(raw)
+    if val < 1:
+        raise argparse.ArgumentTypeError(f"Expected integer >= 1, got {val}")
+    return val
+
+
+def _generate_batch_greedy_nocache(
+    model,
+    processor,
+    rgbs: Sequence[Any],
+    prompt_text: str,
+    max_new_tokens: int,
+    eos_ids: Sequence[int],
+    *,
+    sender_forward_calls: int = 1,
+    device: str = "cuda",
+) -> list[dict[str, Any]]:
+    import torch
+
+    if not rgbs:
+        return []
+    tok = processor.tokenizer
+    chat = [{"role": "user", "content": [{"type": "image"}, {"type": "text", "text": prompt_text}]}]
+    rendered = render_chat(processor, chat, add_generation_prompt=True)
+    enc = processor(text=[rendered] * len(rgbs), images=[[img] for img in rgbs], return_tensors="pt")
+    batch = {k: v.to(device) if hasattr(v, "to") else v for k, v in enc.items()}
+    attn = batch.get("attention_mask")
+    if attn is not None and not bool((attn == 1).all().item()):
+        raise ValueError("Zero-padding assertion failed: attention_mask contains padding in image batch")
+    prompt_len = int(batch["input_ids"].shape[1])
+    eos_set = set(int(x) for x in eos_ids)
+    reset_model_state(model)
+    with torch.inference_mode():
+        out = model.generate(
+            **batch,
+            do_sample=False,
+            max_new_tokens=max_new_tokens,
+            eos_token_id=list(eos_ids),
+            cache=None,
+            use_cache=True,
+        )
+    if int(out.shape[0]) != len(rgbs):
+        raise ValueError(f"Expected {len(rgbs)} generated rows, got {int(out.shape[0])}")
+    results: list[dict[str, Any]] = []
+    for b in range(len(rgbs)):
+        gen_ids = [int(x) for x in out[b, prompt_len:].tolist()]
+        if any(t in eos_set for t in gen_ids):
+            cut = next(i for i, t in enumerate(gen_ids) if t in eos_set)
+            gen_ids = gen_ids[:cut + 1]
+            stop = "eos"
+        else:
+            stop = "max_new_tokens"
+        clean_ids = gen_ids[:-1] if (gen_ids and gen_ids[-1] in eos_set) else gen_ids
+        text = tok.decode(clean_ids, skip_special_tokens=True)
+        results.append({
+            "prompt_tokens": prompt_len,
+            "generated_tokens": len(gen_ids),
+            "token_ids": gen_ids,
+            "text": text,
+            "stop_reason": stop,
+            "sender_forward_calls": sender_forward_calls,
+        })
+    return results
+
+
+def _plan_generation_batches(
+    entries: Sequence[Mapping[str, Any]],
+    gen_batch_size: int,
+) -> list[tuple[str, int, list[dict[str, Any]], list[str]]]:
+    if type(gen_batch_size) is not int or gen_batch_size < 1:
+        raise ValueError(f"gen_batch_size must be a positive int, got {gen_batch_size!r}")
+    by_split: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in entries:
+        by_split[e["split"]].append(dict(e))
+    plan: list[tuple[str, int, list[dict[str, Any]], list[str]]] = []
+    for sp in SPLITS:
+        sp_entries = sorted(by_split.get(sp, ()), key=lambda x: x["child_id"])
+        for batch_idx, first in enumerate(range(0, len(sp_entries), gen_batch_size)):
+            chunk = sp_entries[first:first + gen_batch_size]
+            plan.append((sp, batch_idx, chunk, [e["child_id"] for e in chunk]))
+    return plan
+
+
+def _write_jsonl_lf_atomic(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    raw = "".join(json.dumps(r, ensure_ascii=False, allow_nan=False) + "\n" for r in rows).encode("utf-8")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+
+
+def _regen_prompt(limit: int, base_prompt: str) -> str:
+    return f"上限{int(limit)}トークン以内で、{base_prompt}"
+
+
+def _receiver_question_bank_signature() -> dict[str, list[list[Any]]]:
+    return {
+        feat: [[q_text, sym_map] for q_text, sym_map in (build_feature_question(feat, s) for s in range(4))]
+        for feat in FEATURES
+    }
+
+
+def _compute_ja_arm_input_sha256(
+    arm_name: str,
+    m_map: Mapping[str, Mapping[str, Any]],
+    prompt_hashes: Mapping[str, str],
+) -> str:
+    if arm_name.startswith("free_ja"):
+        stem_hashes = {
+            "free_ja": prompt_hashes.get("free_ja"),
+            "regen_32": prompt_hashes.get("free_ja_regen_32") or _sha256_bytes(_regen_prompt(32, FREE_JA_PROMPT).encode("utf-8")),
+            "regen_256": prompt_hashes.get("free_ja_regen_256") or _sha256_bytes(_regen_prompt(256, FREE_JA_PROMPT).encode("utf-8")),
+        }
+    elif arm_name.startswith("structured_ja"):
+        stem_hashes = {
+            "structured_ja_v2": prompt_hashes.get("structured_ja"),
+            "regen_32": prompt_hashes.get("structured_ja_regen_32") or _sha256_bytes(_regen_prompt(32, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
+            "regen_256": prompt_hashes.get("structured_ja_regen_256") or _sha256_bytes(_regen_prompt(256, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
+        }
+    else:
+        raise ValueError(f"Unknown JA arm_name: {arm_name!r}")
+    items = [
+        [
+            cid,
+            m.get("text"),
+            m.get("receiver_body_tokens"),
+            m.get("utf8_bytes"),
+            m.get("sender_generated_token_ids_len"),
+            m.get("sender_stop_reason"),
+            m.get("stop_reason"),
+            m.get("body_truncated_for_delivery"),
+        ]
+        for cid, m in sorted(m_map.items())
+    ]
+    return _canonical_json_sha({
+        "arm_name": arm_name,
+        "stem_prompt_hashes": stem_hashes,
+        "receiver_constants": {
+            "RECEIVER_PREFIX": RECEIVER_PREFIX,
+            "RECEIVER_SUFFIX": RECEIVER_SUFFIX,
+            "ANSWER_INSTRUCTION": ANSWER_INSTRUCTION,
+            "sender_header": JA_SENDER_HEADER,
+        },
+        "question_bank": _receiver_question_bank_signature(),
+        "items": items,
+    })
+
+
+def _compute_ja_embed_input_sha256(
+    stem: str,
+    split_mode: str,
+    target_256_map: Mapping[str, Mapping[str, Any]],
+    train_256_map: Mapping[str, Mapping[str, Any]] | None,
+    dev_256_map: Mapping[str, Mapping[str, Any]] | None,
+    prompt_hashes: Mapping[str, str],
+) -> str:
+    if stem not in ("free_ja", "structured_ja"):
+        raise ValueError(f"Unknown JA stem: {stem!r}")
+
+    def _pack(m_map: Mapping[str, Mapping[str, Any]] | None):
+        if m_map is None:
+            return None
+        return [[cid, m.get("text")] for cid, m in sorted(m_map.items())]
+
+    payload: dict[str, Any] = {
+        "stem": stem,
+        "split_mode": split_mode,
+        "stem_prompt_hash": prompt_hashes.get(stem),
+        "question_bank": _receiver_question_bank_signature(),
+        "target_256": _pack(target_256_map),
+    }
+    if split_mode == "dev":
+        payload["train_256"] = _pack(train_256_map)
+        payload["dev_256"] = _pack(dev_256_map)
+    return _canonical_json_sha(payload)
+
+
+def _check_step_peak_value(sp: Any, limit_bytes: int | None, label: str, *, required: bool = True) -> int | None:
+    if sp is None and not required:
+        return None
+    if type(sp) is not int or sp < 0:
+        raise RuntimeError(f"[{label}] Missing or invalid step_peak_reserved_bytes: {sp!r}")
+    if limit_bytes is not None and sp > limit_bytes:
+        raise RuntimeError(
+            f"[{label}] Recorded step_peak_reserved_bytes ({sp} B) exceeded 85% limit ({limit_bytes} B)"
+        )
+    return sp
+
+
+def _checked_live_vram(limit_bytes: int | None, label: str) -> int:
+    raw = _check_vram(limit_bytes, label)
+    val = int(raw) if raw is not None else 0
+    if limit_bytes is not None and val > limit_bytes:
+        raise RuntimeError(f"[{label}] Peak reserved VRAM ({val} B) exceeded 85% limit ({limit_bytes} B)")
+    return val
+
+
+def _run_extract_and_generate(args) -> dict[str, Any]:
+    import torch
+
+    mk = args.model_key
+    task = args.task
+    target_splits = tuple(args.splits) if args.splits else ("train", "dev")
+    _, entries, manifest_sha = load_colab_manifest(args.manifest, task_filter=task)
+    sel_entries = sorted([e for e in entries if e["split"] in target_splits], key=lambda x: (x["split"], x["child_id"]))
+    if not sel_entries:
+        raise ValueError(f"No manifest entries matched task={task!r}, splits={target_splits!r}")
+    out_dir = Path(args.out_dir) / args.exp_id / mk / task
+    cache_root = Path(args.cache_dir) / args.exp_id / mk / task
+    prereg_sha = None
+    if "v5_eval" in target_splits:
+        prereq = _check_v5_eval_prereqs(
+            out_dir=out_dir,
+            exp_out_model_dir=Path(args.out_dir) / args.exp_id / mk,
+            adapter_path=cache_root / f"adapters_{mk}_{task}.pt",
+            manifest_sha=manifest_sha,
+            model_key=mk,
+            task=task,
+            prereg_path_arg=args.prereg_path,
+            exp_id=args.exp_id,
+            force_diagnostic=bool(getattr(args, "force_diagnostic", False)),
+        )
+        prereg_sha = prereq["prereg_sha"]
+
+    model, processor, snap, spec = _load_colab_model(
+        mk, Path(args.model_dir), models_json_path=args.models_json,
+        verify_shard_hashes=not args.skip_shard_hash,
+    )
+    esig = env_signature()
+    res_key = str(sel_entries[0]["resolution"])
+    grid_spec = spec["grid_specs"][res_key]
+    layer_indices = [int(x) for x in spec["capture_layers_1based"]]
+    eos_ids = _eos_token_ids(model, processor, spec)
+    sig_dir = cache_root / "signals"
+    gen_dir = cache_root / "generations"
+    sig_dir.mkdir(parents=True, exist_ok=True)
+    gen_dir.mkdir(parents=True, exist_ok=True)
+    t_dir = Path(args.image_dir) / task if (Path(args.image_dir) / task).is_dir() else Path(args.image_dir)
+    prompt_hashes = _prompt_hashes()
+    expected_tail_ids = [int(x) for x in spec["post_image_tail_token_ids"]]
+
+    try:
+        t0 = time.perf_counter()
+        loaded_sig_peaks: list[int] = []
+        # 1) Signals (resumable per child_id)
+        for i, e in enumerate(sel_entries):
+            cid = e["child_id"]
+            pt_path = sig_dir / f"{cid}.pt"
+            exp_meta = {
+                "child_id": cid, "parent_id": e["parent_id"], "task": task,
+                "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                "layer_indices_1based": layer_indices, "tail_extraction_mode": "prompt_matched_v2",
+                "pre_norm_hook": True, "prompt_sha256": prompt_hashes["post_image_tail"],
+                "env_sig": esig,
+            }
+            need = not pt_path.is_file()
+            if not need:
+                obj = torch.load(pt_path, map_location="cpu", weights_only=True)
+                ok_sig, _ = _signal_obj_matches_context(
+                    obj, entry=e, model_key=mk, revision=spec["revision"], task=task,
+                    layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
+                    post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
+                )
+                if not ok_sig:
+                    need = True
+                else:
+                    raw_sig_sp = obj.get("_extract_meta", {}).get("step_peak_reserved_bytes")
+                    if raw_sig_sp is None:
+                        need = True
+                    else:
+                        sig_sp = _check_step_peak_value(
+                            raw_sig_sp, snap["limit_bytes"], f"{mk}_{task}_extract_{cid}", required=True,
+                        )
+                        loaded_sig_peaks.append(sig_sp)
+            if need:
+                rgb = _load_png_verified(t_dir, e)
+                batch = _encode_image_batch(processor, rgb, POST_IMAGE_TAIL_PROMPT, "cuda")
+                sigs, ext_meta = extract_sender_signals(model, processor, batch, layer_indices, grid_spec)
+                if ext_meta["tail_token_ids"] != expected_tail_ids:
+                    raise ValueError(
+                        f"Extracted tail_token_ids mismatch for {cid}: "
+                        f"{ext_meta['tail_token_ids']!r} vs {expected_tail_ids!r}"
+                    )
+                sig_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_extract_{cid}")
+                ext_meta = dict(ext_meta, step_peak_reserved_bytes=sig_step_peak)
+                torch.save({"_meta_match": exp_meta, "_extract_meta": ext_meta, **sigs}, pt_path)
+                loaded_sig_peaks.append(sig_step_peak)
+            if (i + 1) % 32 == 0 or (i + 1) == len(sel_entries):
+                print(f"[colab-extract] {mk}/{task} signals {i+1}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+        live_sig = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_extract")
+        peak_sig = max([live_sig, *loaded_sig_peaks])
+        if snap["limit_bytes"] is not None and peak_sig > snap["limit_bytes"]:
+            raise RuntimeError(f"[{mk}_{task}_extract] Aggregated peak VRAM ({peak_sig} B) exceeded limit ({snap['limit_bytes']} B)")
+
+        # 2) Generations (fixed planned batches + atomic batch resume)
+        gen_bs = int(getattr(args, "gen_batch_size", 1))
+        if gen_bs < 1:
+            raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
+        gen_path = gen_dir / "messages.jsonl"
+        entries_by_cid = {e["child_id"]: e for e in sel_entries}
+        planned_batches = _plan_generation_batches(sel_entries, gen_bs)
+        unrelated_rows: list[dict[str, Any]] = []
+        candidates_by_cid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        need_rewrite = False
+        if gen_path.is_file():
+            raw_byte_lines = [bln for bln in gen_path.read_bytes().splitlines() if bln.strip()]
+            for idx_ln, bln in enumerate(raw_byte_lines):
+                try:
+                    row = json.loads(bln.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    if idx_ln == len(raw_byte_lines) - 1:
+                        need_rewrite = True
+                        continue
+                    raise
+                cid_r = row.get("child_id")
+                exp_e = entries_by_cid.get(cid_r) if isinstance(cid_r, str) else None
+                if exp_e is None:
+                    unrelated_rows.append(row)
+                    continue
+                if _gen_row_matches_context(
+                    row, manifest_sha=manifest_sha, model_key=mk, revision=spec["revision"],
+                    task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
+                    gen_batch_size=gen_bs,
+                ):
+                    if row.get("step_peak_reserved_bytes") is not None:
+                        _check_step_peak_value(
+                            row.get("step_peak_reserved_bytes"),
+                            snap["limit_bytes"], f"{mk}_{task}_generate_{cid_r}", required=True,
+                        )
+                    candidates_by_cid[cid_r].append(row)
+                    if len(candidates_by_cid[cid_r]) > 1:
+                        need_rewrite = True
+                else:
+                    unrelated_rows.append(row)
+                    need_rewrite = True
+
+        existing: dict[str, dict[str, Any]] = {}
+        loaded_gen_peaks: list[int] = []
+        for sp_name, batch_idx, chunk, batch_cids in planned_batches:
+            batch_rows: dict[str, dict[str, Any]] = {}
+            batch_complete = True
+            for cid in batch_cids:
+                cands = candidates_by_cid.get(cid, [])
+                if not cands:
+                    batch_complete = False
+                    break
+                row = cands[-1]
+                if (row.get("actual_gen_batch_size") != len(chunk)
+                        or row.get("gen_batch_child_ids") != batch_cids):
+                    batch_complete = False
+                    need_rewrite = True
+                    break
+                batch_rows[cid] = row
+            if batch_complete:
+                if any(row.get("step_peak_reserved_bytes") is None for row in batch_rows.values()):
+                    batch_complete = False
+                    need_rewrite = True
+                else:
+                    for cid, row in batch_rows.items():
+                        gen_sp = _check_step_peak_value(
+                            row.get("step_peak_reserved_bytes"),
+                            snap["limit_bytes"], f"{mk}_{task}_generate_{cid}", required=True,
+                        )
+                        loaded_gen_peaks.append(gen_sp)
+                        existing[cid] = row
+            elif any(candidates_by_cid.get(cid) for cid in batch_cids):
+                need_rewrite = True
+
+        def _ordered_gen_rows() -> list[dict[str, Any]]:
+            kept = list(unrelated_rows)
+            for _, _, _, b_cids in planned_batches:
+                for b_cid in b_cids:
+                    if b_cid in existing:
+                        kept.append(existing[b_cid])
+            return kept
+
+        if gen_path.is_file() and need_rewrite:
+            _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
+
+        done_count = len(existing)
+        for sp_name, batch_idx, chunk, batch_cids in planned_batches:
+            if all(cid in existing for cid in batch_cids):
+                continue
+            if gen_bs == 1:
+                e = chunk[0]
+                rgb = _load_png_verified(t_dir, e)
+                if sp_name == "train":
+                    frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)]
+                    sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)]
+                    fr32s = fr256s = st32s = st256s = [None]
+                else:
+                    frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)]
+                    sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)]
+                    fr32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)]
+                    fr256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)]
+                    st32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)]
+                    st256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)]
+            else:
+                rgbs = [_load_png_verified(t_dir, e) for e in chunk]
+                if sp_name == "train":
+                    frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
+                    sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
+                    fr32s = fr256s = st32s = st256s = [None] * len(chunk)
+                else:
+                    frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
+                    sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
+                    fr32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)
+                    fr256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)
+                    st32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)
+                    st256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)
+            gen_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_generate_{sp_name}_b{batch_idx}")
+            loaded_gen_peaks.append(gen_step_peak)
+            for b, e in enumerate(chunk):
+                cid = e["child_id"]
+                existing[cid] = {
+                    "gen_format_version": GEN_FORMAT_VERSION,
+                    "gen_batch_size": gen_bs,
+                    "actual_gen_batch_size": len(chunk),
+                    "gen_batch_index": batch_idx,
+                    "gen_batch_child_ids": list(batch_cids),
+                    "step_peak_reserved_bytes": gen_step_peak,
+                    "manifest_sha256": manifest_sha,
+                    "env_sig": esig,
+                    "prompt_hashes": prompt_hashes,
+                    "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": task,
+                    "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                    "free_ja": frs[b], "structured_ja": sts[b],
+                    "free_ja_regen_32": fr32s[b], "free_ja_regen_256": fr256s[b],
+                    "structured_ja_regen_32": st32s[b], "structured_ja_regen_256": st256s[b],
+                }
+                done_count += 1
+            _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
+            if gen_bs > 1 or done_count % 16 == 0 or done_count == len(sel_entries):
+                print(f"[colab-gen] {mk}/{task} bs={gen_bs} split={sp_name} b={batch_idx} {done_count}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+        live_gen = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_generate")
+        peak_gen = max([live_gen, *loaded_gen_peaks])
+        if snap["limit_bytes"] is not None and peak_gen > snap["limit_bytes"]:
+            raise RuntimeError(f"[{mk}_{task}_generate] Aggregated peak VRAM ({peak_gen} B) exceeded limit ({snap['limit_bytes']} B)")
+    finally:
+        del model, processor
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    actual_bs_hist = dict(sorted(
+        (str(k), v) for k, v in Counter(existing[e["child_id"]]["actual_gen_batch_size"] for e in sel_entries).items()
+    ))
+    summary = {
+        "protocol": EXTRACT_PROTOCOL,
+        "gate_verdict_allowed": False,
+        "gen_format_version": GEN_FORMAT_VERSION,
+        "exp_id": args.exp_id,
+        "model_key": mk,
+        "task": task,
+        "repo": spec["repo"],
+        "revision": spec["revision"],
+        "layer_indices_1based": layer_indices,
+        "manifest_sha256": manifest_sha,
+        "prereg_sha256": prereg_sha,
+        "prompt_hashes": prompt_hashes,
+        "splits": list(target_splits),
+        "count": len(sel_entries),
+        "gen_batch_size": gen_bs,
+        "actual_gen_batch_sizes": actual_bs_hist,
+        "env_sig": esig,
+        "peak_extract_reserved_bytes": peak_sig,
+        "peak_generate_reserved_bytes": peak_gen,
+        "limit_bytes": snap["limit_bytes"],
+    }
+    name = f"extract_summary_{'_'.join(target_splits)}.json"
+    _write_json_lf(out_dir / name, summary)
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# V5-09 / V5-10 Train & Eval
+# ---------------------------------------------------------------------------
+
+def _diff_arm_pairs(*, best_dec: str, best_swap: str, best_ja: str, best_ja_emb: str) -> dict[str, tuple[str, str]]:
+    return {
+        "best_decoder_minus_none": (best_dec, "none_text"),
+        "best_decoder_minus_swapped": (best_dec, best_swap),
+        "best_decoder_minus_best_ja": (best_dec, best_ja),
+        "best_decoder_minus_vision_input_linear": (best_dec, "vision_input_4x4_linear"),
+        "best_decoder_minus_best_ja_embed_linear": (best_dec, best_ja_emb),
+        "best_decoder_minus_const_slots": (best_dec, "const_slots"),
+        "best_decoder_minus_zero_slots": (best_dec, "zero_slots"),
+        "best_decoder_minus_question_prior": (best_dec, "dev_question_prior_rule"),
+        "free_ja_8192_minus_32": ("free_ja_8192", "free_ja_32"),
+        "structured_ja_8192_minus_32": ("structured_ja_8192", "structured_ja_32"),
+        "quant_32_minus_free_ja_bytes_520": ("quant_32_linear", "free_ja_bytes_520"),
+        "quant_128_minus_free_ja_bytes_2056": ("quant_128_linear", "free_ja_bytes_2056"),
+        "quant_32_minus_structured_ja_bytes_520": ("quant_32_linear", "structured_ja_bytes_520"),
+        "quant_128_minus_structured_ja_bytes_2056": ("quant_128_linear", "structured_ja_bytes_2056"),
+    }
+
+
+def _build_diffs_from_parents(parent_by_arm: Mapping[str, Mapping[str, Mapping[str, Any]]], pids: Sequence[str], *, best_dec: str, best_swap: str, best_ja: str, best_ja_emb: str) -> dict[str, list[float]]:
+    pairs = _diff_arm_pairs(best_dec=best_dec, best_swap=best_swap, best_ja=best_ja, best_ja_emb=best_ja_emb)
+    return {
+        k: [parent_by_arm[a][p]["mean_score"] - parent_by_arm[b][p]["mean_score"] for p in pids]
+        for k, (a, b) in pairs.items()
+    }
+
+
+def _select_best_arms_on_dev(
+    arm_records: Mapping[str, Sequence[Mapping[str, Any]]],
+    layer_dev_accs: Mapping[str, float],
+) -> tuple[str, str, str, str]:
+    best_1layer = max(
+        list(layer_dev_accs),
+        key=lambda k: (layer_dev_accs[k], -int(re.search(r"layer(\d+)", k).group(1))),
+    )
+    best_dec = max(
+        DECODER_CANDIDATE_ARMS,
+        key=lambda k: (sum(r["score"] for r in arm_records[k]) / len(arm_records[k]), -DECODER_CANDIDATE_ARMS.index(k)),
+    )
+    best_ja = max(
+        JA_ARM_NAMES,
+        key=lambda k: (sum(r["score"] for r in arm_records[k]) / len(arm_records[k]), -JA_ARM_NAMES.index(k)),
+    )
+    best_ja_emb = max(
+        JA_EMBED_CANDIDATES,
+        key=lambda k: (sum(r["score"] for r in arm_records[k]) / len(arm_records[k]), -JA_EMBED_CANDIDATES.index(k)),
+    )
+    return best_1layer, best_dec, best_ja, best_ja_emb
+
+
+def _build_arm_ckpt_meta(
+    *,
+    env_sig: Mapping[str, str],
+    manifest_sha256: str,
+    model_key: str,
+    task: str,
+    revision: str,
+    split_mode: str,
+    prereg_sha256: str | None,
+    adapters_sha256: str | None,
+    eval_batch_size: int,
+    recv_bs: int,
+    gen_batch_size: int = 1,
+) -> dict[str, Any]:
+    return {
+        "env_sig": dict(env_sig), "manifest_sha256": manifest_sha256, "model_key": model_key, "task": task,
+        "revision": revision, "split_mode": split_mode,
+        "prereg_sha256": prereg_sha256, "adapters_sha256": adapters_sha256,
+        "eval_batch_size": int(eval_batch_size), "recv_bs": int(recv_bs),
+        "gen_batch_size": int(gen_batch_size),
+        "question_bank_sha256": _canonical_json_sha(_receiver_question_bank_signature()),
+    }
+
+
+def _run_train_and_eval(args) -> dict[str, Any]:
+    import numpy as np
+    import torch
+
+    mk = args.model_key
+    task = args.task
+    split_mode = args.split
+    _, entries, manifest_sha = load_colab_manifest(args.manifest, task_filter=task)
+    by_split: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in entries:
+        by_split[e["split"]].append(e)
+    train_entries = sorted(by_split["train"], key=lambda x: x["child_id"])
+    dev_entries = sorted(by_split["dev"], key=lambda x: x["child_id"])
+    eval_entries = sorted(by_split["v5_eval"], key=lambda x: x["child_id"])
+    entries_by_id = {e["child_id"]: e for e in entries}
+    target_entries = dev_entries if split_mode == "dev" else eval_entries
+    donors = build_cross_parent_donor_map(target_entries)
+
+    out_dir = Path(args.out_dir) / args.exp_id / mk / task
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cache_root = Path(args.cache_dir) / args.exp_id / mk / task
+    sig_dir = cache_root / "signals"
+    gen_path = cache_root / "generations" / "messages.jsonl"
+    adapter_path = cache_root / f"adapters_{mk}_{task}.pt"
+
+    prereg_posix = None
+    prereg_sha = None
+    dev_sel = None
+    dev_sel_sha = None
+    adapters_sha = None
+    saved_adapters = None
+    exp_out_model_dir = Path(args.out_dir) / args.exp_id / mk
+    start_check_path = exp_out_model_dir / "dev_start_check.json"
+    start_ok = False
+    if split_mode == "v5_eval":
+        prereq = _check_v5_eval_prereqs(
+            out_dir=out_dir,
+            exp_out_model_dir=exp_out_model_dir,
+            adapter_path=adapter_path,
+            manifest_sha=manifest_sha,
+            model_key=mk,
+            task=task,
+            prereg_path_arg=args.prereg_path,
+            exp_id=args.exp_id,
+            force_diagnostic=bool(args.force_diagnostic),
+        )
+        start_ok = prereq["start_ok"]
+        prereg_posix = prereq["prereg_posix"]
+        prereg_sha = prereq["prereg_sha"]
+        dev_sel = prereq["dev_sel"]
+        dev_sel_sha = prereq["dev_sel_sha"]
+        adapters_sha = prereq["adapters_sha"]
+        saved_adapters = prereq["saved_adapters"]
+    elif start_check_path.is_file():
+        sc_doc, sc_sha = _read_json_no_cr(start_check_path, label=str(start_check_path))
+        start_ok = _validate_start_check_doc(
+            sc_doc,
+            sc_sha=sc_sha,
+            exp_id=args.exp_id,
+            model_key=mk,
+            manifest_sha=manifest_sha,
+            task=task,
+            prereg_text=None,
+            require_adopted_true=False,
+        )
+
+    gen_bs = int(getattr(args, "gen_batch_size", 1))
+    if gen_bs < 1:
+        raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
+    catalog_pre = load_models_catalog(args.models_json)
+    expected_rev = catalog_pre[mk]["revision"]
+    expected_tail_ids = [int(x) for x in catalog_pre[mk]["post_image_tail_token_ids"]]
+    prompt_hashes = _prompt_hashes()
+    esig = env_signature()
+    needed = (train_entries + dev_entries) if split_mode == "dev" else (train_entries + eval_entries)
+    needed_by_cid = {e["child_id"]: e for e in needed}
+    planned_batches = _plan_generation_batches(needed, gen_bs)
+    raw_gens: dict[str, dict[str, Any]] = {}
+    for ln in gen_path.read_text(encoding="utf-8").splitlines():
+        if not ln.strip():
+            continue
+        row = json.loads(ln)
+        cid_r = row.get("child_id")
+        exp_e = needed_by_cid.get(cid_r) if isinstance(cid_r, str) else None
+        if exp_e is not None and _gen_row_matches_context(
+            row, manifest_sha=manifest_sha, model_key=mk, revision=expected_rev,
+            task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
+            gen_batch_size=gen_bs,
+        ):
+            if cid_r in raw_gens:
+                raise ValueError(f"Duplicate valid generation row for {cid_r!r} in messages.jsonl")
+            raw_gens[cid_r] = row
+    for e in needed:
+        if e["child_id"] not in raw_gens:
+            raise KeyError(f"Missing valid cached generation for {e['child_id']}")
+    for sp_name, batch_idx, chunk, batch_cids in planned_batches:
+        for cid in batch_cids:
+            row = raw_gens[cid]
+            has_batch_meta = ("actual_gen_batch_size" in row) or ("gen_batch_child_ids" in row)
+            if gen_bs > 1 or has_batch_meta:
+                if row.get("actual_gen_batch_size") != len(chunk):
+                    raise ValueError(
+                        f"Generation batch size mismatch for {cid!r} ({sp_name} b={batch_idx}): "
+                        f"actual_gen_batch_size={row.get('actual_gen_batch_size')!r} vs planned={len(chunk)}"
+                    )
+                if row.get("gen_batch_child_ids") != batch_cids:
+                    raise ValueError(
+                        f"Generation batch membership mismatch for {cid!r} ({sp_name} b={batch_idx}): "
+                        f"got {row.get('gen_batch_child_ids')!r} vs planned={batch_cids!r}"
+                    )
+
+    model, processor, snap, spec = _load_colab_model(
+        mk, Path(args.model_dir), models_json_path=args.models_json,
+        verify_shard_hashes=not args.skip_shard_hash,
+    )
+    esig = env_signature()
+    layer_indices = [int(x) for x in spec["capture_layers_1based"]]
+    d_dim = int(spec["hidden_size"])
+    sym_ids = _check_answer_tokens(processor, spec)
+    eos_ids = _eos_token_ids(model, processor, spec)
+    slot_id = _select_slot_token_id(model, processor)
+    tok = processor.tokenizer
+    eval_bs = int(getattr(args, "eval_batch_size", 1))
+    if eval_bs < 1:
+        raise ValueError(f"eval_batch_size must be >= 1, got {eval_bs}")
+    recv_bs = max(4, eval_bs)
+
+    sig_loaded: dict[str, dict[str, Any]] = {}
+    for e in needed:
+        cid = e["child_id"]
+        obj = torch.load(sig_dir / f"{cid}.pt", map_location="cpu", weights_only=True)
+        ok_sig, reason = _signal_obj_matches_context(
+            obj, entry=e, model_key=mk, revision=spec["revision"], task=task,
+            layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
+            post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
+        )
+        if not ok_sig:
+            raise ValueError(f"Signal cache metadata mismatch for {cid}: {reason}")
+        sig_loaded[cid] = {k: v for k, v in obj.items() if not k.startswith("_")}
+
+    ckpt_dir = cache_root / f"arm_ckpts_{split_mode}"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_meta = _build_arm_ckpt_meta(
+        env_sig=esig, manifest_sha256=manifest_sha, model_key=mk, task=task,
+        revision=spec["revision"], split_mode=split_mode,
+        prereg_sha256=prereg_sha, adapters_sha256=adapters_sha,
+        eval_batch_size=eval_bs, recv_bs=recv_bs, gen_batch_size=gen_bs,
+    )
+
+    loaded_step_peaks: list[int] = []
+
+    def _load_ckpt(stem: str, validator=None):
+        cp = ckpt_dir / f"{stem}.pt"
+        if cp.is_file():
+            obj = torch.load(cp, map_location="cpu", weights_only=True)
+            if obj.get("ckpt_meta") == ckpt_meta and (validator is None or validator(obj)):
+                if obj.get("step_peak_reserved_bytes") is None:
+                    return None
+                sp = _check_step_peak_value(
+                    obj.get("step_peak_reserved_bytes"), snap["limit_bytes"], f"{mk}_{task}_{split_mode}_{stem}", required=True
+                )
+                loaded_step_peaks.append(sp)
+                return obj
+        return None
+
+    def _save_ckpt(stem: str, payload: dict[str, Any]) -> None:
+        step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_{split_mode}_{stem}")
+        torch.save(
+            {"ckpt_meta": ckpt_meta, "step_peak_reserved_bytes": step_peak, **payload},
+            ckpt_dir / f"{stem}.pt",
+        )
+        loaded_step_peaks.append(step_peak)
+
+    def _get_sig_map(kname: str, subset: Sequence[Mapping[str, Any]]):
+        return {e["child_id"]: sig_loaded[e["child_id"]][kname] for e in subset}
+
+    arm_records: dict[str, list[dict[str, Any]]] = {}
+    train_metas: dict[str, dict[str, Any]] = {}
+    msg_stats: dict[str, dict[str, Any]] = {}
+    fact_audits: dict[str, dict[str, Any]] = {}
+    winner_audits: dict[str, dict[str, Any]] = {}
+    linear_probes: dict[str, dict[str, Any]] = {}
+    quant_stats: dict[str, dict[str, Any]] = {}
+    quant_bundles: dict[str, Any] = {}
+    quant_codecs: dict[str, Any] = {}
+    linear_bundles: dict[str, Any] = {}
+    embed_bundles: dict[str, Any] = {}
+    ja_maps: dict[str, dict[str, dict[str, Any]]] = {}
+
+    try:
+        # 1) Select best single decoder layer on dev (tie -> shallower)
+        layer_dev_accs: dict[str, float] = {}
+        step1_bundles: dict[str, Any] = {}
+        if split_mode == "dev":
+            for l1 in layer_indices:
+                kname = f"decoder_layer{l1}_4x4"
+                ck = _load_ckpt(f"s1_{kname}")
+                if ck is not None:
+                    ser_b, t_meta, recs_d, acc_d = ck["ser_b"], ck["t_meta"], ck["recs_d"], ck["acc_d"]
+                else:
+                    bundle, t_meta = train_linear_adapter(
+                        model, processor, sym_ids, slot_id, 16, d_dim,
+                        train_entries, dev_entries, _get_sig_map(kname, train_entries), _get_sig_map(kname, dev_entries),
+                    )
+                    dev_mapped = _apply_adapter_map(bundle, _get_sig_map(kname, dev_entries))
+                    recs_d = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, dev_entries, dev_mapped, batch_size=recv_bs)
+                    acc_d = sum(r["score"] for r in recs_d) / len(recs_d)
+                    ser_b = _serialize_bundle(bundle)
+                    del bundle, dev_mapped
+                    _save_ckpt(f"s1_{kname}", {"ser_b": ser_b, "t_meta": t_meta, "recs_d": recs_d, "acc_d": acc_d})
+                layer_dev_accs[kname] = acc_d
+                train_metas[f"{kname}_linear"] = t_meta
+                step1_bundles[kname] = (ser_b, t_meta, recs_d)
+            best_1layer_key = max(
+                list(layer_dev_accs),
+                key=lambda k: (layer_dev_accs[k], -int(re.search(r"layer(\d+)", k).group(1))),
+            )
+        else:
+            layer_dev_accs = dict(dev_sel["layer_dev_accuracies"])
+            best_1layer_key = dev_sel["best_1layer_key"]
+            best_dec_arm = dev_sel["best_decoder_arm"]
+            best_ja_arm = dev_sel["best_ja_arm"]
+            best_ja_emb_arm = dev_sel["best_ja_embed_arm"]
+            train_metas = dict(dev_sel.get("train_metas", {}))
+
+        # 2) Core signal families: raw, linear, swapped
+        family_sig_keys = [
+            ("vision_input_4x4", "vision_input_4x4"),
+            ("decoder_1layer_4x4", best_1layer_key),
+            ("decoder_4layer_2x2", "decoder_4layer_2x2"),
+            ("post_image_tail_4x4", "post_image_tail_4x4"),
+        ]
+        for label, skey in family_sig_keys:
+            ck = _load_ckpt(f"s2_{label}")
+            if ck is not None:
+                arm_records[f"{label}_raw"] = ck["raw"]
+                arm_records[f"{label}_linear"] = ck["linear"]
+                arm_records[f"{label}_swapped"] = ck["swapped"]
+                linear_bundles[label] = ck["ser_bundle"]
+                if ck.get("t_meta") is not None:
+                    train_metas[f"{label}_linear"] = ck["t_meta"]
+                continue
+            tg_s = _get_sig_map(skey, target_entries)
+            arm_records[f"{label}_raw"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_s, batch_size=recv_bs)
+            t_meta_s = None
+            if split_mode == "v5_eval":
+                ser_b = saved_adapters["linear_bundles"][label]
+                bundle = _deserialize_bundle(ser_b)
+                tg_mapped = _apply_adapter_map(bundle, tg_s)
+                del bundle
+                arm_records[f"{label}_linear"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_mapped, batch_size=recv_bs)
+            elif label == "decoder_1layer_4x4" and skey in step1_bundles:
+                ser_b, t_meta_s, recs_reuse = step1_bundles[skey]
+                train_metas[f"{label}_linear"] = t_meta_s
+                bundle = _deserialize_bundle(ser_b)
+                tg_mapped = _apply_adapter_map(bundle, tg_s)
+                del bundle
+                arm_records[f"{label}_linear"] = recs_reuse
+            else:
+                bundle, t_meta_s = train_linear_adapter(
+                    model, processor, sym_ids, slot_id, 16, d_dim,
+                    train_entries, dev_entries, _get_sig_map(skey, train_entries), _get_sig_map(skey, dev_entries),
+                )
+                ser_b = _serialize_bundle(bundle)
+                train_metas[f"{label}_linear"] = t_meta_s
+                tg_mapped = _apply_adapter_map(bundle, tg_s)
+                del bundle
+                arm_records[f"{label}_linear"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, tg_mapped, batch_size=recv_bs)
+            linear_bundles[label] = ser_b
+            arm_records[f"{label}_swapped"] = _eval_receiver_embeds(
+                model, processor, sym_ids, slot_id, 16, target_entries,
+                {cid: tg_mapped[donors[cid]] for cid in tg_mapped},
+                batch_size=recv_bs,
+            )
+            del tg_mapped
+            _save_ckpt(f"s2_{label}", {
+                "raw": arm_records[f"{label}_raw"],
+                "linear": arm_records[f"{label}_linear"],
+                "swapped": arm_records[f"{label}_swapped"],
+                "ser_bundle": ser_b, "t_meta": t_meta_s,
+            })
+
+        # zero_slots, none_text, dev_question_prior_rule
+        ck_zn = _load_ckpt("s2_zero_none")
+        if ck_zn is not None:
+            arm_records["zero_slots"] = ck_zn["zero_slots"]
+            arm_records["none_text"] = ck_zn["none_text"]
+        else:
+            zero_map = {e["child_id"]: torch.zeros(16, d_dim, dtype=torch.bfloat16) for e in target_entries}
+            arm_records["zero_slots"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, zero_map, batch_size=recv_bs)
+            arm_records["none_text"], _ = _eval_text_prompts_records(
+                model, processor, sym_ids, target_entries, {e["child_id"]: "" for e in target_entries}, batch_size=eval_bs,
+            )
+            _save_ckpt("s2_zero_none", {"zero_slots": arm_records["zero_slots"], "none_text": arm_records["none_text"]})
+        prior_map, prior_recs = evaluate_question_prior_baseline(dev_entries, target_entries)
+        arm_records["dev_question_prior_rule"] = prior_recs
+
+        # 3) All 16 JA arms + strict unique-winner recovery + token length accounting
+        for stem in ("free_ja", "structured_ja"):
+            for lim in TOKEN_LIMITS:
+                ja_maps[f"{stem}_{lim}"] = {
+                    e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][stem], token_limit=lim, eos_token_ids=eos_ids)
+                    for e in target_entries
+                }
+            for b_lim in BYTE_BUDGETS:
+                ja_maps[f"{stem}_bytes_{b_lim}"] = {
+                    e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][stem], byte_limit=b_lim, eos_token_ids=eos_ids)
+                    for e in target_entries
+                }
+            for r_lim in (32, 256):
+                r_name = f"{stem}_regen_{r_lim}"
+                ja_maps[r_name] = {
+                    e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][r_name], token_limit=r_lim, eos_token_ids=eos_ids)
+                    for e in target_entries
+                }
+
+        for name in JA_ARM_NAMES:
+            m_map = ja_maps[name]
+            ja_input_sha = _compute_ja_arm_input_sha256(name, m_map, prompt_hashes)
+            ck_j = ckpt_dir / f"s3_{name}.json"
+            loaded_j = None
+            if ck_j.is_file():
+                cand = json.loads(ck_j.read_text(encoding="utf-8"))
+                if (cand.get("ckpt_meta") == ckpt_meta
+                        and cand.get("ja_arm_input_sha256") == ja_input_sha
+                        and cand.get("ja_scorer_version") == JA_SCORER_VERSION):
+                    if cand.get("step_peak_reserved_bytes") is not None:
+                        sp_j = _check_step_peak_value(
+                            cand.get("step_peak_reserved_bytes"), snap["limit_bytes"], f"{mk}_{task}_{split_mode}_s3_{name}", required=True
+                        )
+                        loaded_step_peaks.append(sp_j)
+                        loaded_j = cand
+            if loaded_j is not None:
+                arm_records[name] = loaded_j["records"]
+                msg_stats[name] = loaded_j["msg_stats"]
+                fact_audits[name] = loaded_j["fact_audits"]
+                winner_audits[name] = loaded_j["winner_audits"]
+            else:
+                prefixes = {cid: (f"{JA_SENDER_HEADER}{m['text']}\n" if m["text"] else "") for cid, m in m_map.items()}
+                recs_j, total_lens = _eval_text_prompts_records(model, processor, sym_ids, target_entries, prefixes, batch_size=eval_bs)
+                arm_records[name] = recs_j
+                msg_stats[name] = _summarize_message_map(m_map, total_lens)
+                auds = [audit_japanese_text_facts(m_map[e["child_id"]]["text"], e["oracles"]) for e in target_entries]
+                fact_audits[name] = {
+                    "reader": "automated_rule_reader_not_human",
+                    "redness_range": "[-1.0, 1.0]",
+                    "mean_extracted_claims": sum(a["extracted_claims"] for a in auds) / len(auds),
+                    "mean_fact_recovery_rate": sum(a["fact_recovery_rate"] for a in auds) / len(auds),
+                    "claim_accuracy": sum(a["claim_correct"] for a in auds) / max(1, sum(a["extracted_claims"] for a in auds)),
+                    "unparseable_rate": sum(a["unparseable"] for a in auds) / len(auds),
+                }
+                winner_audits[name] = summarize_winner_recovery_with_receiver(target_entries, m_map, recs_j)
+                step_peak_j = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_{split_mode}_s3_{name}")
+                _write_json_lf(ck_j, {
+                    "ckpt_meta": ckpt_meta,
+                    "ja_arm_input_sha256": ja_input_sha,
+                    "ja_scorer_version": JA_SCORER_VERSION,
+                    "step_peak_reserved_bytes": step_peak_j,
+                    "records": recs_j,
+                    "msg_stats": msg_stats[name], "fact_audits": fact_audits[name],
+                    "winner_audits": winner_audits[name],
+                })
+                loaded_step_peaks.append(step_peak_j)
+
+        # 4) Matched-parameter text-embedding linear controls
+        for stem in ("free_ja", "structured_ja"):
+            cname = f"{stem}_256_embed_linear"
+            target_256_map = ja_maps[f"{stem}_256"]
+            train_256_map = None
+            dev_256_map = None
+            if split_mode == "dev":
+                train_256_map = {
+                    e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][stem], token_limit=256, eos_token_ids=eos_ids)
+                    for e in train_entries
+                }
+                dev_256_map = {
+                    e["child_id"]: _message_variant(tok, raw_gens[e["child_id"]][stem], token_limit=256, eos_token_ids=eos_ids)
+                    for e in dev_entries
+                }
+            ja_embed_sha = _compute_ja_embed_input_sha256(
+                stem, split_mode, target_256_map, train_256_map, dev_256_map, prompt_hashes
+            )
+            ck_e = _load_ckpt(f"s4_{cname}", validator=lambda obj, h=ja_embed_sha: obj.get("ja_embed_input_sha256") == h)
+            if ck_e is not None:
+                embed_bundles[cname] = ck_e["ser_bundle"]
+                arm_records[cname] = ck_e["records"]
+                if ck_e.get("t_meta") is not None:
+                    train_metas[cname] = ck_e["t_meta"]
+                continue
+            tg_emb = {e["child_id"]: _compute_text_mean_embed(model, processor, target_256_map[e["child_id"]]["text"]) for e in target_entries}
+            t_meta_e = None
+            if split_mode == "v5_eval":
+                ser_b = saved_adapters["embed_bundles"][cname]
+                bundle = _deserialize_bundle(ser_b)
+            else:
+                tr_emb = {
+                    e["child_id"]: _compute_text_mean_embed(model, processor, train_256_map[e["child_id"]]["text"])
+                    for e in train_entries
+                }
+                dv_emb = {
+                    e["child_id"]: _compute_text_mean_embed(model, processor, dev_256_map[e["child_id"]]["text"])
+                    for e in dev_entries
+                }
+                bundle, t_meta_e = train_linear_adapter(
+                    model, processor, sym_ids, slot_id, 16, d_dim,
+                    train_entries, dev_entries, tr_emb, dv_emb,
+                )
+                ser_b = _serialize_bundle(bundle)
+                train_metas[cname] = t_meta_e
+            embed_bundles[cname] = ser_b
+            arm_records[cname] = _eval_receiver_embeds(
+                model, processor, sym_ids, slot_id, 16, target_entries, _apply_adapter_map(bundle, tg_emb),
+                batch_size=recv_bs,
+            )
+            del bundle
+            _save_ckpt(f"s4_{cname}", {
+                "ja_embed_input_sha256": ja_embed_sha,
+                "ser_bundle": ser_b, "t_meta": t_meta_e, "records": arm_records[cname],
+            })
+
+        # 5) Select best arms strictly on dev (v5_eval already loaded from dev_selection.json)
+        if split_mode == "dev":
+            best_1layer_key, best_dec_arm, best_ja_arm, best_ja_emb_arm = _select_best_arms_on_dev(arm_records, layer_dev_accs)
+
+        # 6) const_slots (mean train mapped signal through frozen best_decoder_arm adapter)
+        best_dec_label = best_dec_arm.replace("_linear", "")
+        dec_sig_key = dict(family_sig_keys)[best_dec_label]
+        const_src = f"{best_dec_arm}_train_mean_mapped"
+        ck_cs = _load_ckpt("s5_const_slots", validator=lambda obj, s=const_src: obj.get("source") == s)
+        if ck_cs is not None:
+            arm_records["const_slots"] = ck_cs["records"]
+        else:
+            b_dec = _deserialize_bundle(linear_bundles[best_dec_label])
+            tr_mapped = _apply_adapter_map(b_dec, _get_sig_map(dec_sig_key, train_entries))
+            del b_dec
+            mean_vec = torch.stack([tr_mapped[e["child_id"]].float() for e in train_entries], dim=0).mean(dim=0).to(dtype=torch.bfloat16)
+            const_map = {e["child_id"]: mean_vec for e in target_entries}
+            arm_records["const_slots"] = _eval_receiver_embeds(model, processor, sym_ids, slot_id, 16, target_entries, const_map, batch_size=recv_bs)
+            del tr_mapped
+            _save_ckpt("s5_const_slots", {"records": arm_records["const_slots"], "source": const_src})
+
+        # 7) Train-only PCA + uint8 quantization (exact 520 B / 2056 B)
+        tg_arr = np.stack([sig_loaded[e["child_id"]][dec_sig_key].float().numpy() for e in target_entries], axis=0)
+        for k_dim in QUANT_DIMS:
+            q_name = f"quant_{k_dim}_linear"
+            ck_q = _load_ckpt(f"s6_{q_name}", validator=lambda obj, k=dec_sig_key: obj.get("dec_sig_key") == k)
+            if ck_q is not None:
+                sc = ck_q["codec"]
+                quant_codecs[q_name] = {
+                    "k_dim": int(sc["k_dim"]), "n_slots": int(sc["n_slots"]), "d_dim": int(sc["d_dim"]),
+                    "mu": sc["mu"].numpy(), "sd": sc["sd"].numpy(), "basis": sc["basis"].numpy(),
+                }
+                quant_bundles[q_name] = ck_q["ser_bundle"]
+                arm_records[q_name] = ck_q["records"]
+                quant_stats[q_name] = ck_q["quant_stats"]
+                if ck_q.get("t_meta") is not None:
+                    train_metas[q_name] = ck_q["t_meta"]
+                continue
+            t_meta_q = None
+            if split_mode == "v5_eval":
+                sc = saved_adapters["quant_codecs"][q_name]
+                codec = {
+                    "k_dim": int(sc["k_dim"]), "n_slots": int(sc["n_slots"]), "d_dim": int(sc["d_dim"]),
+                    "mu": sc["mu"].numpy(), "sd": sc["sd"].numpy(), "basis": sc["basis"].numpy(),
+                }
+                q_tg, _, pkt_tg, st_tg = apply_pca_quant_codec(tg_arr, codec)
+                if {len(p) for p in pkt_tg} != {EXPECTED_QUANT_PACKET_BYTES[k_dim]}:
+                    raise ValueError(f"Packet size mismatch for {q_name}")
+                ser_b = saved_adapters["quant_bundles"][q_name]
+                bundle = _deserialize_bundle(ser_b)
+                st_tr = dev_sel["quant_stats"][q_name]["train_recon"]
+                st_dv = dev_sel["quant_stats"][q_name]["dev_recon"]
+            else:
+                tr_arr = np.stack([sig_loaded[e["child_id"]][dec_sig_key].float().numpy() for e in train_entries], axis=0)
+                dv_arr = np.stack([sig_loaded[e["child_id"]][dec_sig_key].float().numpy() for e in dev_entries], axis=0)
+                codec = fit_train_pca_quant_codec(tr_arr, k_dim)
+                q_tr, _, pkt_tr, st_tr = apply_pca_quant_codec(tr_arr, codec)
+                q_dv, _, _, st_dv = apply_pca_quant_codec(dv_arr, codec)
+                q_tg, _, pkt_tg, st_tg = apply_pca_quant_codec(tg_arr, codec)
+                if {len(p) for p in pkt_tr + pkt_tg} != {EXPECTED_QUANT_PACKET_BYTES[k_dim]}:
+                    raise ValueError(f"Unexpected packet size for {q_name}")
+                bundle, t_meta_q = train_linear_adapter(
+                    model, processor, sym_ids, slot_id, 16, k_dim,
+                    train_entries, dev_entries,
+                    {train_entries[i]["child_id"]: torch.from_numpy(q_tr[i]) for i in range(len(train_entries))},
+                    {dev_entries[i]["child_id"]: torch.from_numpy(q_dv[i]) for i in range(len(dev_entries))},
+                )
+                ser_b = _serialize_bundle(bundle)
+                train_metas[q_name] = t_meta_q
+            quant_codecs[q_name] = codec
+            quant_bundles[q_name] = ser_b
+            arm_records[q_name] = _eval_receiver_embeds(
+                model, processor, sym_ids, slot_id, 16, target_entries,
+                _apply_adapter_map(bundle, {target_entries[i]["child_id"]: torch.from_numpy(q_tg[i]) for i in range(len(target_entries))}),
+                batch_size=recv_bs,
+            )
+            del bundle
+            quant_stats[q_name] = {
+                "k_dim": k_dim,
+                "packet_bytes": EXPECTED_QUANT_PACKET_BYTES[k_dim],
+                "wire_bits": EXPECTED_QUANT_WIRE_BITS[k_dim],
+                "train_recon": st_tr, "dev_recon": st_dv, "eval_recon": st_tg,
+            }
+            _save_ckpt(f"s6_{q_name}", {
+                "dec_sig_key": dec_sig_key,
+                "codec": {
+                    "k_dim": codec["k_dim"], "n_slots": codec["n_slots"], "d_dim": codec["d_dim"],
+                    "mu": torch.from_numpy(codec["mu"]), "sd": torch.from_numpy(codec["sd"]), "basis": torch.from_numpy(codec["basis"]),
+                },
+                "ser_bundle": ser_b, "t_meta": t_meta_q,
+                "records": arm_records[q_name], "quant_stats": quant_stats[q_name],
+            })
+
+        if split_mode == "dev":
+            _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_{split_mode}_adapters")
+            torch.save({
+                "manifest_sha256": manifest_sha, "model_key": mk, "task": task,
+                "best_1layer_key": best_1layer_key, "best_decoder_arm": best_dec_arm,
+                "best_ja_arm": best_ja_arm, "best_ja_embed_arm": best_ja_emb_arm,
+                "linear_bundles": linear_bundles, "embed_bundles": embed_bundles, "quant_bundles": quant_bundles,
+                "quant_codecs": {
+                    k: {
+                        "k_dim": c["k_dim"], "n_slots": c["n_slots"], "d_dim": c["d_dim"],
+                        "mu": torch.from_numpy(c["mu"]), "sd": torch.from_numpy(c["sd"]), "basis": torch.from_numpy(c["basis"]),
+                    }
+                    for k, c in quant_codecs.items()
+                },
+            }, adapter_path)
+            adapters_sha = _sha256_file(adapter_path)
+
+        live_final = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_{split_mode}")
+        peak_vram = max([live_final, *loaded_step_peaks])
+        if snap["limit_bytes"] is not None and peak_vram > snap["limit_bytes"]:
+            raise RuntimeError(
+                f"[{mk}_{task}_{split_mode}] Aggregated peak reserved VRAM ({peak_vram} B) "
+                f"exceeded 85% limit ({snap['limit_bytes']} B)"
+            )
+    finally:
+        del model, processor
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    # Linear regression probes on CPU (train -> target)
+    probe_keys = [
+        "vision_input_4x4",
+        *[f"decoder_layer{l1}_4x4" for l1 in layer_indices],
+        "decoder_4layer_2x2",
+        "post_image_tail_4x4",
+    ]
+    for pk in probe_keys:
+        tr_x = np.stack([sig_loaded[e["child_id"]][pk].float().numpy() for e in train_entries], axis=0)
+        tg_x = np.stack([sig_loaded[e["child_id"]][pk].float().numpy() for e in target_entries], axis=0)
+        linear_probes[pk] = fit_and_eval_linear_probe(tr_x, train_entries, tg_x, target_entries)
+
+    arm_summaries = {name: _summarize_arm_records(recs, entries_by_id) for name, recs in arm_records.items()}
+    matched_ja = compute_matched_receiver_length_pairs(target_entries, ja_maps, arm_records)
+
+    if split_mode == "dev":
+        doc = {
+            "protocol": DEV_SELECTION_PROTOCOL,
+            "gate_verdict_allowed": False,
+            "exp_id": args.exp_id,
+            "model_key": mk,
+            "task": task,
+            "manifest_sha256": manifest_sha,
+            "adapters_sha256": adapters_sha,
+            "env_sig": esig,
+            "best_1layer_key": best_1layer_key,
+            "layer_dev_accuracies": layer_dev_accs,
+            "best_decoder_arm": best_dec_arm,
+            "best_decoder_swapped_arm": best_dec_arm.replace("_linear", "_swapped"),
+            "best_ja_arm": best_ja_arm,
+            "best_ja_embed_arm": best_ja_emb_arm,
+            "question_prior_dev_map": prior_map,
+            "arm_summaries_dev": arm_summaries,
+            "train_metas": train_metas,
+            "quant_stats": quant_stats,
+            "linear_probes_dev": linear_probes,
+            "matched_receiver_length_ja": matched_ja,
+            "eval_batch_size": eval_bs,
+            "peak_reserved_bytes": peak_vram,
+            "limit_bytes": snap["limit_bytes"],
+        }
+        _write_json_lf(out_dir / "dev_selection.json", doc)
+        return doc
+
+    # v5_eval final report + parents CSV + message stats
+    num_adopted = int(args.num_adopted_pairs) if args.num_adopted_pairs else 1
+    if num_adopted < 1:
+        raise ValueError(f"num_adopted_pairs must be >= 1, got {num_adopted}")
+    m_bonf = 3 * num_adopted
+
+    parent_by_arm = {name: _parent_scores_from_records(recs) for name, recs in arm_records.items()}
+    parent_strict_by_arm = {name: _parent_scores_from_records(recs, strict_valid=True) for name, recs in arm_records.items()}
+    pids = sorted(parent_by_arm["none_text"])
+    strata = [parent_by_arm["none_text"][p]["stratum"] for p in pids]
+    best_dec_swap = best_dec_arm.replace("_linear", "_swapped")
+
+    diffs = _build_diffs_from_parents(
+        parent_by_arm, pids, best_dec=best_dec_arm, best_swap=best_dec_swap,
+        best_ja=best_ja_arm, best_ja_emb=best_ja_emb_arm,
+    )
+    diffs_strict = _build_diffs_from_parents(
+        parent_strict_by_arm, pids, best_dec=best_dec_arm, best_swap=best_dec_swap,
+        best_ja=best_ja_arm, best_ja_emb=best_ja_emb_arm,
+    )
+    boot = stratified_paired_bootstrap_bonferroni(
+        diffs, strata, primary_keys=PRIMARY_DIFF_KEYS,
+        draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=m_bonf,
+    )
+    strict_boot = stratified_paired_bootstrap_bonferroni(
+        diffs_strict, strata, primary_keys=PRIMARY_DIFF_KEYS,
+        draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=m_bonf,
+    )
+    v6_elig = compute_v6_eligibility(boot, start_conditions_met=start_ok)
+
+    arm_names_sorted = sorted(arm_records)
+    csv_fields = ["parent_id", "stratum", "tier", *arm_names_sorted]
+    csv_rows = []
+    for p in pids:
+        row = {
+            "parent_id": p,
+            "stratum": parent_by_arm["none_text"][p]["stratum"],
+            "tier": parent_by_arm["none_text"][p].get("tier") or "",
+        }
+        for an in arm_names_sorted:
+            row[an] = f"{parent_by_arm[an][p]['mean_score']:.12f}"
+        csv_rows.append(row)
+    csv_name = "eval_parents.csv"
+    csv_sha = _write_csv_lf(out_dir / csv_name, csv_fields, csv_rows)
+
+    msg_doc = {
+        "protocol": MESSAGE_STATS_PROTOCOL,
+        "gate_verdict_allowed": False,
+        "exp_id": args.exp_id,
+        "model_key": mk,
+        "task": task,
+        "message_stats": msg_stats,
+        "fact_audits": fact_audits,
+        "winner_recovery_audits": winner_audits,
+        "matched_receiver_length_ja": matched_ja,
+    }
+    msg_sha = _write_json_lf(out_dir / "message_stats.json", msg_doc)
+
+    summary = {
+        "protocol": PROTOCOL_VERSION,
+        "gate_verdict_allowed": False,
+        "exp_id": args.exp_id,
+        "model_key": mk,
+        "model_sha256": snap["sha256"],
+        "repo": spec["repo"],
+        "revision": spec["revision"],
+        "task": task,
+        "adoption_status": "adopted" if start_ok else "diagnostic_non_adopted",
+        "start_conditions_met": bool(start_ok),
+        "num_adopted_pairs": num_adopted,
+        "m_bonferroni": m_bonf,
+        "manifest_sha256": manifest_sha,
+        "prereg_path": prereg_posix,
+        "prereg_sha256": prereg_sha,
+        "dev_selection_file": "dev_selection.json",
+        "dev_selection_sha256": dev_sel_sha,
+        "adapters_sha256": adapters_sha,
+        "best_1layer_key": best_1layer_key,
+        "best_decoder_arm": best_dec_arm,
+        "best_decoder_swapped_arm": best_dec_swap,
+        "best_ja_arm": best_ja_arm,
+        "best_ja_embed_arm": best_ja_emb_arm,
+        "question_prior_dev_map": prior_map,
+        "parents_csv": csv_name,
+        "parents_csv_sha256": csv_sha,
+        "message_stats_file": "message_stats.json",
+        "message_stats_sha256": msg_sha,
+        "arms": arm_summaries,
+        "quant_stats": quant_stats,
+        "linear_probes": linear_probes,
+        "matched_receiver_length_ja": matched_ja,
+        "bootstrap": boot,
+        "strict_valid_bootstrap": strict_boot,
+        "v6_eligibility": v6_elig,
+        "eval_batch_size": eval_bs,
+        "env_sig": esig,
+        "total_vram_bytes": snap["total_vram_bytes"],
+        "peak_reserved_bytes": peak_vram,
+        "limit_bytes": snap["limit_bytes"],
+    }
+    _write_json_lf(out_dir / "summary.json", summary)
+    return summary
+
+
+# ---------------------------------------------------------------------------
+# Strict CPU verification (--verify)
+# ---------------------------------------------------------------------------
+
+def verify_colab_summary(
+    summary_path: Path,
+    *,
+    manifest_path: Path | None = None,
+    models_json_path: Path | None = None,
+) -> dict[str, Any]:
+    meta, _ = _read_json_no_cr(summary_path, label=str(summary_path))
+    if meta.get("protocol") != PROTOCOL_VERSION or meta.get("gate_verdict_allowed") is not False:
+        raise ValueError("Expected v5_colab_v1 summary with gate_verdict_allowed=false")
+
+    total_v = meta.get("total_vram_bytes")
+    peak_v = meta.get("peak_reserved_bytes")
+    limit_v = meta.get("limit_bytes")
+    if type(peak_v) is not int or type(limit_v) is not int or not (0 < peak_v <= limit_v):
+        raise ValueError("Invalid peak_reserved_bytes or limit_bytes")
+    if total_v is not None and (type(total_v) is not int or limit_v != (total_v * 85 // 100)):
+        raise ValueError("limit_bytes does not equal total_vram_bytes * 85 // 100")
+
+    catalog = load_models_catalog(models_json_path)
+    mk = meta.get("model_key")
+    if mk not in catalog or meta.get("model_sha256") != catalog[mk]["sha256"]:
+        raise ValueError("model_sha256 mismatch against models_colab.json")
+
+    for k_dim, exp_bytes in EXPECTED_QUANT_PACKET_BYTES.items():
+        q_name = f"quant_{k_dim}_linear"
+        qs = meta.get("quant_stats", {}).get(q_name)
+        if (not isinstance(qs, dict)
+                or qs.get("packet_bytes") != exp_bytes
+                or qs.get("wire_bits") != EXPECTED_QUANT_WIRE_BITS[k_dim]):
+            raise ValueError(f"Invalid quantization accounting for {q_name}: {qs!r}")
+
+    task = meta.get("task")
+    if manifest_path is None:
+        raise ValueError("manifest_path is required for verify_colab_summary")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest file not found: {manifest_path}")
+    _, m_entries, m_sha = load_colab_manifest(manifest_path, task_filter=task)
+    if meta.get("manifest_sha256") != m_sha:
+        raise ValueError("manifest_sha256 mismatch")
+    expected_eval_meta: dict[str, tuple[str, str]] = {}
+    for e in m_entries:
+        if e["split"] != "v5_eval":
+            continue
+        pid = e["parent_id"]
+        if pid in expected_eval_meta:
+            raise ValueError(f"Duplicate parent_id in manifest v5_eval for task {task!r}: {pid!r}")
+        expected_eval_meta[pid] = (str(e["stratum"]), str(e.get("tier") or ""))
+    if not expected_eval_meta:
+        raise ValueError(f"No v5_eval entries found in manifest for task {task!r}")
+
+    exp_id = meta.get("exp_id")
+    if not isinstance(exp_id, str) or not exp_id:
+        raise ValueError(f"Missing or invalid exp_id in summary.json: {exp_id!r}")
+    scm = meta.get("start_conditions_met")
+    if type(scm) is not bool:
+        raise ValueError(f"start_conditions_met must be a strict bool, got {scm!r}")
+    if "adoption_status" in meta:
+        exp_status = "adopted" if scm else "diagnostic_non_adopted"
+        if meta.get("adoption_status") != exp_status:
+            raise ValueError(
+                f"adoption_status mismatch: {meta.get('adoption_status')!r} vs {exp_status!r}"
+            )
+
+    # Strict non-empty prereg_path and SHA binding
+    prereg_p = meta.get("prereg_path")
+    if not isinstance(prereg_p, str) or not prereg_p.strip():
+        raise ValueError("Missing or empty prereg_path in summary.json")
+    prereg_file = Path(prereg_p)
+    if not prereg_file.is_file():
+        raise ValueError(f"Recorded prereg_path missing on disk: {prereg_p!r}")
+    prereg_raw = prereg_file.read_bytes()
+    if b"\r" in prereg_raw:
+        raise ValueError("CR byte found in preregistration markdown")
+    if meta.get("prereg_sha256") != _sha256_bytes(prereg_raw):
+        raise ValueError("prereg_sha256 mismatch")
+    prereg_text = prereg_raw.decode("utf-8")
+
+    # Strict dev_start_check.json binding into prereg markdown and summary
+    start_check_path = summary_path.parent.parent / "dev_start_check.json"
+    if not start_check_path.is_file():
+        raise ValueError(f"Missing dev_start_check.json alongside summary exp/model dir: {start_check_path}")
+    sc_doc, sc_sha = _read_json_no_cr(start_check_path, label=str(start_check_path))
+    sc_adopted = _validate_start_check_doc(
+        sc_doc,
+        sc_sha=sc_sha,
+        exp_id=exp_id,
+        model_key=mk,
+        manifest_sha=meta.get("manifest_sha256"),
+        task=task,
+        prereg_text=prereg_text,
+        require_adopted_true=False,
+    )
+    if sc_adopted != scm:
+        raise ValueError(
+            f"start_conditions_met ({scm!r}) mismatch against dev_start_check.json adopted ({sc_adopted!r})"
+        )
+
+    # Strict dev_selection.json verification & binding into prereg markdown
+    dev_sel_name = meta.get("dev_selection_file", "dev_selection.json")
+    if not isinstance(dev_sel_name, str) or Path(dev_sel_name).name != dev_sel_name:
+        raise ValueError(f"Invalid dev_selection_file reference: {dev_sel_name!r}")
+    dev_sel_path = summary_path.parent / dev_sel_name
+    if not dev_sel_path.is_file():
+        raise ValueError(f"Missing dev_selection.json alongside summary: {dev_sel_path}")
+    dev_sel, dev_sel_sha = _read_json_no_cr(dev_sel_path, label=str(dev_sel_path))
+    if meta.get("dev_selection_sha256") != dev_sel_sha:
+        raise ValueError("dev_selection_sha256 mismatch")
+    if (dev_sel.get("manifest_sha256") != meta.get("manifest_sha256")
+            or dev_sel.get("model_key") != mk
+            or dev_sel.get("task") != task):
+        raise ValueError("dev_selection.json metadata mismatch against summary")
+    if dev_sel_sha not in prereg_text:
+        raise ValueError("dev_selection.json SHA-256 missing from preregistration markdown")
+
+    adapters_sha = meta.get("adapters_sha256")
+    if not isinstance(adapters_sha, str) or not adapters_sha or adapters_sha not in prereg_text:
+        raise ValueError("adapters_sha256 missing from summary or preregistration markdown")
+    if dev_sel.get("adapters_sha256") and dev_sel.get("adapters_sha256") != adapters_sha:
+        raise ValueError("adapters_sha256 mismatch against dev_selection.json")
+
+    best_1l = meta.get("best_1layer_key")
+    best_dec = meta.get("best_decoder_arm")
+    best_swap = meta.get("best_decoder_swapped_arm")
+    best_ja = meta.get("best_ja_arm")
+    best_ja_emb = meta.get("best_ja_embed_arm")
+    for field, val in (
+        ("best_1layer_key", best_1l),
+        ("best_decoder_arm", best_dec),
+        ("best_decoder_swapped_arm", best_swap),
+        ("best_ja_arm", best_ja),
+        ("best_ja_embed_arm", best_ja_emb),
+    ):
+        if val != dev_sel.get(field):
+            raise ValueError(f"{field} mismatch against dev_selection.json: {val!r} vs {dev_sel.get(field)!r}")
+        if not isinstance(val, str) or not val or val not in prereg_text:
+            raise ValueError(f"{field} ({val!r}) missing from preregistration markdown")
+    if best_swap != best_dec.replace("_linear", "_swapped"):
+        raise ValueError(f"best_decoder_swapped_arm mismatch: {best_swap!r} vs {best_dec!r}")
+    dev_arms = dev_sel.get("arm_summaries_dev", {})
+    if not isinstance(dev_arms, dict) or not all(k in dev_arms for k in JA_EMBED_CANDIDATES):
+        raise ValueError(
+            f"dev_selection.json arm_summaries_dev missing required JA embed candidates: {JA_EMBED_CANDIDATES!r}"
+        )
+    exp_emb = max(JA_EMBED_CANDIDATES, key=lambda k: (float(dev_arms[k]["accuracy"]), -JA_EMBED_CANDIDATES.index(k)))
+    if best_ja_emb != exp_emb:
+        raise ValueError(f"best_ja_embed_arm mismatch against dev_selection arm_summaries_dev: {best_ja_emb!r} vs {exp_emb!r}")
+
+    # Parents CSV & bootstrap recomputation
+    csv_name = meta.get("parents_csv")
+    if not isinstance(csv_name, str) or Path(csv_name).name != csv_name:
+        raise ValueError(f"Invalid parents_csv reference: {csv_name!r}")
+    csv_path = summary_path.parent / csv_name
+    csv_raw = csv_path.read_bytes()
+    if b"\r" in csv_raw:
+        raise ValueError("CR byte found in eval_parents.csv")
+    csv_sha = _sha256_bytes(csv_raw)
+    if meta.get("parents_csv_sha256") != csv_sha:
+        raise ValueError("parents_csv_sha256 mismatch")
+    with csv_path.open("r", encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    if not rows:
+        raise ValueError("Empty eval_parents.csv")
+    csv_pids = [r["parent_id"] for r in rows]
+    if len(csv_pids) != len(set(csv_pids)):
+        raise ValueError("Duplicate parent_id found in eval_parents.csv")
+    if set(csv_pids) != set(expected_eval_meta):
+        raise ValueError(
+            f"eval_parents.csv parent_id set mismatch against manifest v5_eval: "
+            f"missing={sorted(set(expected_eval_meta) - set(csv_pids))[:5]!r}, "
+            f"extra={sorted(set(csv_pids) - set(expected_eval_meta))[:5]!r}"
+        )
+    for r in rows:
+        pid = r["parent_id"]
+        got_meta = (str(r["stratum"]), str(r.get("tier") or ""))
+        if got_meta != expected_eval_meta[pid]:
+            raise ValueError(
+                f"eval_parents.csv (stratum, tier) mismatch for {pid!r}: "
+                f"got {got_meta!r}, expected {expected_eval_meta[pid]!r}"
+            )
+
+    num_adopted = meta.get("num_adopted_pairs")
+    m_bonf = meta.get("m_bonferroni")
+    if type(num_adopted) is not int or num_adopted < 1 or m_bonf != 3 * num_adopted:
+        raise ValueError(f"Invalid Bonferroni accounting: num_adopted_pairs={num_adopted!r}, m_bonferroni={m_bonf!r}")
+    declared_pairs = {int(x) for x in re.findall(r"\bnum_adopted_pairs\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_m = {int(x) for x in re.findall(r"\b(?:bonferroni_m|m_bonferroni)\s*[=:]\s*(\d+)\b", prereg_text)}
+    if declared_pairs != {num_adopted}:
+        raise ValueError(f"num_adopted_pairs ({num_adopted}) does not match preregistration markdown declarations: {sorted(declared_pairs)!r}")
+    if declared_m != {m_bonf}:
+        raise ValueError(f"m_bonferroni ({m_bonf}) does not match preregistration markdown declarations: {sorted(declared_m)!r}")
+
+    # Strict message_stats.json verification (LF, gate_verdict_allowed=false, SHA-256)
+    msg_name = meta.get("message_stats_file")
+    if not isinstance(msg_name, str) or not msg_name or Path(msg_name).name != msg_name:
+        raise ValueError(f"Invalid or missing message_stats_file reference: {msg_name!r}")
+    msg_path = summary_path.parent / msg_name
+    if not msg_path.is_file():
+        raise ValueError(f"Missing message_stats_file alongside summary: {msg_path}")
+    msg_doc, msg_sha = _read_json_no_cr(msg_path, label=str(msg_path))
+    if msg_doc.get("gate_verdict_allowed") is not False:
+        raise ValueError(f"message_stats.json must have gate_verdict_allowed=false, got {msg_doc.get('gate_verdict_allowed')!r}")
+    if meta.get("message_stats_sha256") != msg_sha:
+        raise ValueError(f"message_stats_sha256 mismatch: saved={meta.get('message_stats_sha256')!r} vs disk={msg_sha!r}")
+
+    strata = [r["stratum"] for r in rows]
+    pids = [r["parent_id"] for r in rows]
+    parent_by_arm: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    arm_cols = [c for c in rows[0].keys() if c not in ("parent_id", "stratum", "tier")]
+    for r in rows:
+        pid = r["parent_id"]
+        for c in arm_cols:
+            parent_by_arm[c][pid] = {"mean_score": float(r[c]), "stratum": r["stratum"]}
+    diffs = _build_diffs_from_parents(
+        parent_by_arm, pids, best_dec=best_dec, best_swap=best_swap,
+        best_ja=best_ja, best_ja_emb=best_ja_emb,
+    )
+    recomp = stratified_paired_bootstrap_bonferroni(
+        diffs, strata, primary_keys=PRIMARY_DIFF_KEYS,
+        draws=BOOTSTRAP_DRAWS, seed=BOOTSTRAP_SEED, m_bonferroni=m_bonf,
+    )
+    def _validate_bootstrap_intervals(boot_obj: Mapping[str, Any], label: str) -> None:
+        bonf_lo_k = boot_obj.get("bonf_lower_key")
+        bonf_hi_k = boot_obj.get("bonf_upper_key")
+        for dk, dinfo in boot_obj.get("differences", {}).items():
+            if not isinstance(dinfo, dict):
+                raise ValueError(f"{label} difference entry {dk!r} must be an object")
+            mean_v = float(dinfo["mean"])
+            lo95 = float(dinfo["lower95"])
+            hi95 = float(dinfo["upper95"])
+            if not (all(math.isfinite(x) for x in (mean_v, lo95, hi95)) and -1.0 <= lo95 <= mean_v <= hi95 <= 1.0):
+                raise ValueError(
+                    f"{label} invalid 95% CI bounds for {dk!r}: lower95={lo95}, mean={mean_v}, upper95={hi95}"
+                )
+            if bonf_lo_k in dinfo and bonf_hi_k in dinfo:
+                b_lo = float(dinfo[bonf_lo_k])
+                b_hi = float(dinfo[bonf_hi_k])
+                if not (all(math.isfinite(x) for x in (b_lo, b_hi)) and -1.0 <= b_lo <= mean_v <= b_hi <= 1.0):
+                    raise ValueError(
+                        f"{label} invalid Bonferroni CI bounds for {dk!r}: {bonf_lo_k}={b_lo}, mean={mean_v}, {bonf_hi_k}={b_hi}"
+                    )
+
+    saved_boot = meta.get("bootstrap")
+    if saved_boot != recomp:
+        raise ValueError("Recomputed bootstrap CIs differ from saved summary.json")
+    _validate_bootstrap_intervals(saved_boot, "bootstrap")
+
+    arms_meta = meta.get("arms")
+    required_arms = {
+        "none_text", "zero_slots", "const_slots", "dev_question_prior_rule",
+        "vision_input_4x4_linear", "quant_32_linear", "quant_128_linear",
+        best_dec, best_swap, best_ja, best_ja_emb, *JA_ARM_NAMES,
+    }
+    if not isinstance(arms_meta, dict) or not arms_meta:
+        raise ValueError("Missing or empty arms dictionary in summary.json")
+    missing_arms = sorted(required_arms - set(arms_meta))
+    if missing_arms:
+        raise ValueError(f"summary.json arms missing required arms: {missing_arms!r}")
+    for aname, ainfo in arms_meta.items():
+        if aname not in parent_by_arm:
+            raise ValueError(f"Arm {aname!r} missing from eval_parents.csv")
+        exp_mean = sum(parent_by_arm[aname][p]["mean_score"] for p in pids) / len(pids)
+        if not math.isclose(float(ainfo["parent_mean_accuracy"]), exp_mean, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError(f"parent_mean_accuracy mismatch for {aname!r}")
+        acc = float(ainfo["accuracy"])
+        s_acc = float(ainfo["strict_valid_accuracy"])
+        p_acc = float(ainfo["parent_mean_accuracy"])
+        sp_acc = float(ainfo["strict_valid_parent_mean_accuracy"])
+        if not math.isclose(acc, p_acc, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError(f"accuracy ({acc}) != parent_mean_accuracy ({p_acc}) for {aname!r}")
+        if not math.isclose(s_acc, sp_acc, rel_tol=0.0, abs_tol=1e-9):
+            raise ValueError(f"strict_valid_accuracy ({s_acc}) != strict_valid_parent_mean_accuracy ({sp_acc}) for {aname!r}")
+        if not (0.0 <= s_acc <= acc + 1e-12) or not (0.0 <= sp_acc <= p_acc + 1e-12):
+            raise ValueError(f"Invalid strict_valid bounds for {aname!r}")
+        if math.isclose(float(ainfo["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0):
+            if not math.isclose(s_acc, acc, rel_tol=0.0, abs_tol=1e-12):
+                raise ValueError(f"strict_valid_accuracy != accuracy for 100%-valid arm {aname!r}")
+            if not math.isclose(sp_acc, p_acc, rel_tol=0.0, abs_tol=1e-12):
+                raise ValueError(f"strict_valid_parent_mean_accuracy != parent_mean_accuracy for 100%-valid arm {aname!r}")
+
+    svb = meta.get("strict_valid_bootstrap")
+    if not isinstance(svb, dict):
+        raise ValueError("Missing strict_valid_bootstrap in summary.json")
+    for field in ("parents", "strata", "seed", "draws", "m_bonferroni", "bonf_lower_key", "bonf_upper_key"):
+        if svb.get(field) != saved_boot.get(field):
+            raise ValueError(f"strict_valid_bootstrap {field} mismatch")
+    if set(svb.get("differences", {})) != set(saved_boot.get("differences", {})):
+        raise ValueError("strict_valid_bootstrap difference keys mismatch")
+    _validate_bootstrap_intervals(svb, "strict_valid_bootstrap")
+    diff_pairs = _diff_arm_pairs(best_dec=best_dec, best_swap=best_swap, best_ja=best_ja, best_ja_emb=best_ja_emb)
+    for dk, (arm_a, arm_b) in diff_pairs.items():
+        if arm_a in arms_meta and arm_b in arms_meta and dk in svb["differences"]:
+            exp_sv_mean = (
+                float(arms_meta[arm_a]["strict_valid_parent_mean_accuracy"])
+                - float(arms_meta[arm_b]["strict_valid_parent_mean_accuracy"])
+            )
+            got_sv_mean = float(svb["differences"][dk]["mean"])
+            if not math.isclose(got_sv_mean, exp_sv_mean, rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(
+                    f"strict_valid_bootstrap mean mismatch for {dk!r}: got {got_sv_mean}, expected {exp_sv_mean}"
+                )
+    if all(
+        a in arms_meta and math.isclose(float(arms_meta[a]["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0)
+        for a in (best_dec, "none_text", best_swap, best_ja)
+    ):
+        for pk in PRIMARY_DIFF_KEYS:
+            if svb["differences"][pk] != saved_boot["differences"][pk]:
+                raise ValueError(f"strict_valid_bootstrap primary contrast mismatch for {pk!r}")
+
+    ceil_path = summary_path.parent / "eval_reference_ceilings.json"
+    if ceil_path.is_file():
+        ceil_doc, _ = _read_json_no_cr(ceil_path, label=str(ceil_path))
+        if ceil_doc.get("gate_verdict_allowed") is not False:
+            raise ValueError("eval_reference_ceilings.json must have gate_verdict_allowed=false")
+        if ceil_doc.get("manifest_sha256") != meta.get("manifest_sha256"):
+            raise ValueError("eval_reference_ceilings.json manifest_sha256 mismatch")
+        if "prereg_sha256" in ceil_doc and ceil_doc.get("prereg_sha256") != meta.get("prereg_sha256"):
+            raise ValueError("eval_reference_ceilings.json prereg_sha256 mismatch")
+        if ceil_doc.get("task") != task:
+            raise ValueError(f"eval_reference_ceilings.json task mismatch: {ceil_doc.get('task')!r} vs {task!r}")
+        if ceil_doc.get("split") != "v5_eval":
+            raise ValueError(f"eval_reference_ceilings.json split must be 'v5_eval', got {ceil_doc.get('split')!r}")
+        for ck in ("direct_image", "numeric_table", "none_text"):
+            ci = ceil_doc.get(ck)
+            if not isinstance(ci, dict):
+                raise ValueError(f"eval_reference_ceilings.json missing required section {ck!r}")
+            c_acc = float(ci["accuracy"])
+            c_pacc = float(ci["parent_mean_accuracy"])
+            c_sacc = float(ci["strict_valid_accuracy"])
+            c_spacc = float(ci["strict_valid_parent_mean_accuracy"])
+            if not math.isclose(c_acc, c_pacc, rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(f"eval_reference_ceilings.json {ck} accuracy != parent_mean_accuracy")
+            if not (0.0 <= c_sacc <= c_acc + 1e-12) or not (0.0 <= c_spacc <= c_pacc + 1e-12):
+                raise ValueError(f"eval_reference_ceilings.json {ck} invalid strict_valid bounds")
+            if math.isclose(float(ci["full_vocab_top1_is_valid_rate"]), 1.0, rel_tol=0.0, abs_tol=0.0):
+                if not math.isclose(c_sacc, c_acc, rel_tol=0.0, abs_tol=1e-12):
+                    raise ValueError(f"eval_reference_ceilings.json {ck} strict_valid_accuracy != accuracy")
+                if not math.isclose(c_spacc, c_pacc, rel_tol=0.0, abs_tol=1e-12):
+                    raise ValueError(f"eval_reference_ceilings.json {ck} strict_valid_parent_mean_accuracy != parent_mean_accuracy")
+        c_none = ceil_doc["none_text"]
+        s_none = arms_meta["none_text"]
+        for fld in ("accuracy", "parent_mean_accuracy", "strict_valid_accuracy", "strict_valid_parent_mean_accuracy"):
+            if not math.isclose(float(c_none[fld]), float(s_none[fld]), rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(
+                    f"eval_reference_ceilings.json none_text {fld} ({c_none[fld]}) != summary arms none_text {fld} ({s_none[fld]})"
+                )
+
+    recomp_v6 = compute_v6_eligibility(saved_boot, start_conditions_met=scm)
+    if meta.get("v6_eligibility") != recomp_v6:
+        raise ValueError(f"v6_eligibility mismatch: saved={meta.get('v6_eligibility')!r} vs recomputed={recomp_v6!r}")
+
+    return {
+        "verified": True,
+        "protocol": PROTOCOL_VERSION,
+        "gate_verdict_allowed": False,
+        "model_key": mk,
+        "task": task,
+        "parents": len(rows),
+        "m_bonferroni": m_bonf,
+        "eligible_for_v6": recomp_v6["eligible_for_v6"],
+        "parents_csv_sha256": csv_sha,
+        "has_crlf": False,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Compact Colab execute_code payload emitter (zero secrets/tokens embedded)
+# ---------------------------------------------------------------------------
+
+def build_colab_payload_script(
+    *,
+    stage: str,
+    model_key: str,
+    model_dir: str,
+    manifest: str,
+    image_dir: str,
+    out_dir: str = str(DEFAULT_OUT_ROOT),
+    cache_dir: str = "/content/bt_cache",
+    exp_id: str = DEFAULT_EXP_ID,
+    task: str = "controlled_768",
+    resolution: int = 768,
+    split: str = "dev",
+    splits: Sequence[str] | None = None,
+    prereg_path: str | None = None,
+    legacy_manifest: str | None = None,
+    legacy_image_dir: str | None = None,
+    num_adopted_pairs: int | None = None,
+    force_diagnostic: bool = False,
+    gen_batch_size: int = 1,
+    eval_batch_size: int = 1,
+    repo_root: str = "/content/beyond-tokens",
+) -> str:
+    """Emit a self-contained Colab execute_code script printing METRICS_JSON markers."""
+    argv = [
+        "--stage", stage,
+        "--model-key", model_key,
+        "--model-dir", model_dir,
+        "--manifest", manifest,
+        "--image-dir", image_dir,
+        "--out-dir", out_dir,
+        "--cache-dir", cache_dir,
+        "--exp-id", exp_id,
+    ]
+    if stage == "preflight":
+        argv += ["--resolution", str(int(resolution))]
+    elif stage == "start-check":
+        if legacy_manifest and legacy_image_dir:
+            argv += ["--legacy-manifest", legacy_manifest, "--legacy-image-dir", legacy_image_dir]
+    elif stage == "extract-and-generate":
+        argv += ["--task", task, "--gen-batch-size", str(int(gen_batch_size))]
+        if splits:
+            argv += ["--splits", *list(splits)]
+        if prereg_path:
+            argv += ["--prereg-path", prereg_path]
+        if force_diagnostic:
+            argv += ["--force-diagnostic"]
+    elif stage == "train-and-eval":
+        argv += [
+            "--task", task, "--split", split,
+            "--eval-batch-size", str(int(eval_batch_size)),
+            "--gen-batch-size", str(int(gen_batch_size)),
+        ]
+        if prereg_path:
+            argv += ["--prereg-path", prereg_path]
+        if num_adopted_pairs is not None:
+            argv += ["--num-adopted-pairs", str(int(num_adopted_pairs))]
+        if force_diagnostic:
+            argv += ["--force-diagnostic"]
+    else:
+        raise ValueError(f"Unsupported payload stage: {stage!r}")
+
+    argv_json = json.dumps(argv, ensure_ascii=False)
+    repo_json = json.dumps(repo_root, ensure_ascii=False)
+    return textwrap.dedent(f"""\
+        import json, os, sys
+        repo_root = {repo_json}
+        if repo_root not in sys.path:
+            sys.path.insert(0, repo_root)
+        os.chdir(repo_root)
+        from experiments.vision import colab_v5
+        res = colab_v5.main({argv_json}, return_result=True)
+        print("===METRICS_JSON_START===")
+        print(json.dumps(res, ensure_ascii=False, allow_nan=False))
+        print("===METRICS_JSON_END===")
+    """)
+
+
+# ---------------------------------------------------------------------------
+# CLI entrypoint
+# ---------------------------------------------------------------------------
+
+def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> dict[str, Any]:
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
+        "--stage",
+        choices=("preflight", "start-check", "extract-and-generate", "train-and-eval", "emit-payload"),
+    )
+    mode.add_argument("--verify", type=_non_empty_path)
+    parser.add_argument("--exp-id", default=DEFAULT_EXP_ID)
+    parser.add_argument("--model-key", choices=("gemma4_12b", "qwen38_27b"), default="gemma4_12b")
+    parser.add_argument("--model-dir", type=_non_empty_path, default=None)
+    parser.add_argument("--models-json", type=_non_empty_path, default=DEFAULT_MODELS_JSON)
+    parser.add_argument("--manifest", type=_non_empty_path, default=None)
+    parser.add_argument("--image-dir", type=_non_empty_path, default=None)
+    parser.add_argument("--out-dir", type=_non_empty_path, default=DEFAULT_OUT_ROOT)
+    parser.add_argument("--cache-dir", type=_non_empty_path, default=Path("/content/bt_cache"))
+    parser.add_argument("--resolution", type=int, choices=(448, 768), default=768)
+    parser.add_argument("--task", default="controlled_768")
+    parser.add_argument("--splits", nargs="+", choices=SPLITS, default=None)
+    parser.add_argument("--split", choices=("dev", "v5_eval"), default="dev")
+    parser.add_argument("--prereg-path", type=_non_empty_path, default=None)
+    parser.add_argument("--legacy-manifest", type=_non_empty_path, default=None)
+    parser.add_argument("--legacy-image-dir", type=_non_empty_path, default=None)
+    parser.add_argument("--num-adopted-pairs", type=int, default=1)
+    parser.add_argument("--gen-batch-size", type=_positive_int, default=1)
+    parser.add_argument("--eval-batch-size", type=_positive_int, default=1)
+    parser.add_argument("--force-diagnostic", action="store_true")
+    parser.add_argument("--skip-shard-hash", action="store_true")
+    parser.add_argument("--payload-stage", choices=("preflight", "start-check", "extract-and-generate", "train-and-eval"), default="preflight")
+    parser.add_argument("--repo-root", default="/content/beyond-tokens")
+    args = parser.parse_args(argv)
+
+    if args.verify is not None:
+        if args.manifest is None:
+            parser.error("--manifest is required for --verify")
+        res = verify_colab_summary(
+            args.verify,
+            manifest_path=args.manifest,
+            models_json_path=args.models_json,
+        )
+    elif args.stage == "emit-payload":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
+        script = build_colab_payload_script(
+            stage=args.payload_stage,
+            model_key=args.model_key,
+            model_dir=str(args.model_dir or f"/content/models/{args.model_key}"),
+            manifest=str(args.manifest),
+            image_dir=str(args.image_dir or "/content/colab_v5_images"),
+            out_dir=str(args.out_dir),
+            cache_dir=str(args.cache_dir),
+            exp_id=args.exp_id,
+            task=args.task,
+            resolution=args.resolution,
+            split=args.split,
+            splits=args.splits,
+            prereg_path=str(args.prereg_path) if args.prereg_path else None,
+            legacy_manifest=str(args.legacy_manifest) if args.legacy_manifest else None,
+            legacy_image_dir=str(args.legacy_image_dir) if args.legacy_image_dir else None,
+            num_adopted_pairs=args.num_adopted_pairs,
+            force_diagnostic=args.force_diagnostic,
+            gen_batch_size=args.gen_batch_size,
+            eval_batch_size=args.eval_batch_size,
+            repo_root=args.repo_root,
+        )
+        print(script, end="")
+        res = {"emitted": True, "payload_stage": args.payload_stage}
+        if return_result:
+            return res
+        return res
+    elif args.stage == "preflight":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
+        if args.model_dir is None:
+            parser.error("--model-dir is required for --stage preflight")
+        res = _run_preflight(args)
+    elif args.stage == "start-check":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
+        if args.model_dir is None or args.image_dir is None:
+            parser.error("--model-dir and --image-dir are required for --stage start-check")
+        res = _run_start_check(args)
+    elif args.stage == "extract-and-generate":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
+        if args.model_dir is None or args.image_dir is None:
+            parser.error("--model-dir and --image-dir are required for --stage extract-and-generate")
+        res = _run_extract_and_generate(args)
+    else:
+        args.manifest = args.manifest or DEFAULT_MANIFEST
+        if args.model_dir is None:
+            parser.error("--model-dir is required for --stage train-and-eval")
+        res = _run_train_and_eval(args)
+
+    if not return_result:
+        print(json.dumps(res, indent=2, ensure_ascii=False, allow_nan=False))
+    return res
+
+
+if __name__ == "__main__":
+    main()

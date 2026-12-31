@@ -12,11 +12,15 @@ STATUSES = ["未判定", "達成", "未達", "保留", "未評価"]
 
 
 def read_plan():
-    phases = json.loads((ROOT / "protocol/roadmap.json").read_text(encoding="utf-8"))["phases"]
+    plan = json.loads((ROOT / "protocol/roadmap.json").read_text(encoding="utf-8"))
+    phases, visual = plan["phases"], plan["visual"]
     if not phases:
         raise ValueError("実験の段階を指定してください。")
+    if not visual or any(not re.fullmatch(r"V[0-9]+", p["id"]) or type(p["pr"]) is not int
+                         or p["pr"] <= 0 for p in visual):
+        raise ValueError("画像試験のIDとPR番号を確認してください。")
     ids = set()
-    for phase in phases:
+    for phase in phases + visual:
         gid = phase["id"]
         if not re.fullmatch(r"[A-SU-Z][0-9]+", gid) or gid in ids:
             raise ValueError("段階のIDを確認してください。Tから始まるIDは作業に使います。")
@@ -26,7 +30,7 @@ def read_plan():
         values = [phase[k] for k in ["name", "dep", "rule", "fail", "output"]] + phase["tasks"]
         if any(not isinstance(v, str) or not v.strip() for v in values):
             raise ValueError(f"{gid}の説明または作業名に空欄があります。")
-    return phases
+    return phases, visual
 
 
 def entry(identifier, key, label, rows=2):
@@ -102,13 +106,38 @@ def nav_item(phase):
     </button>"""
 
 
+def visual_card(phase):
+    gid = phase["id"]
+    labels = [("dep", "開始条件"), ("rule", "比較する項目"), ("fail", "未達の場合"), ("output", "成果物")]
+    items = "".join(f'<dt>{label}</dt><dd>{escape(phase[k])}</dd>' for k, label in labels)
+    checks = []
+    for i, task in enumerate(phase["tasks"], 1):
+        tid = f"{gid}-{i:02}"
+        checks.append(f"""
+        <li id="{tid}"><label class="work">
+          <input type="checkbox" id="{tid}-done" data-record="{tid}" data-field="done" disabled>
+          <span><b class="id">{tid}</b>　{escape(task)}</span></label></li>""")
+    return f"""
+      <details id="{gid}" class="visual-card">
+        <summary><b class="id">PR #{phase["pr"]} · {gid}</b><span id="{gid}-count" class="interactive"></span>
+          <strong>{escape(phase["name"])}</strong></summary>
+        <dl>{items}</dl>
+        <ol>{"".join(checks)}</ol>
+        <div class="verdict interactive">
+          {entry(gid, "note", "結果、判断の理由と未実施の条件", 3)}
+          {entry(gid, "evidence", "実験IDまたは結果の保存先", 1)}
+        </div>
+        <div id="{gid}-print" class="paper"></div>
+      </details>"""
+
+
 PAGE = r"""<!doctype html>
 <html lang="ja">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>ローカルLLMの実験と判定を記録する</title>
+<title>モデル間通信の実験と判定を記録する</title>
 <style>
 :root{--ink:#123448;--text:#26485b;--muted:#466377;--subtle:#f0f5f7;--line:#d4e1e6;--sea:#006d64;--mint:#e4f6ef;--alert:#973e0a}
 *{box-sizing:border-box}
@@ -137,7 +166,14 @@ header button{color:white;border-color:#789dac;background:transparent}
 header button.primary{background:#98e7d2;border-color:#98e7d2;color:#09343a}
 header button:hover{border-color:white}
 #feedback{margin-top:11px}
-#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+#visual,#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+.visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;margin-top:10px}
+.visual-card{border:1px solid #a6d6c9;border-radius:8px;overflow:hidden}
+.visual-card summary{background:#f1faf7;max-width:none;padding:12px 15px}
+.visual-card strong{display:block;font-size:15px;margin-top:3px}
+.visual-card dl{margin:10px;font-size:13px}
+.visual-card li{font-size:14px;padding:10px 15px}
+#summary>h2{margin-bottom:12px}
 .numbers{display:grid;grid-template-columns:2fr 1fr 1fr;gap:18px}
 .numbers b{font-size:24px;display:block;line-height:1.3;letter-spacing:-.015em;margin:2px 0}
 progress{background:#dfe9ed;border:none;height:6px;width:100%;vertical-align:middle;border-radius:20px;overflow:hidden}
@@ -208,7 +244,8 @@ a{color:var(--sea)}
 [hidden],.paper,html:not(.ready) .interactive{display:none!important}
 @media(max-width:970px){nav.major{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){
-  #summary,li,.verdict{padding:14px}
+  #visual,#summary,li,.verdict{padding:14px}
+  .visual-grid{grid-template-columns:1fr}
   .heading{padding:14px 12px}
   .fields{grid-template-columns:1fr}
   .numbers{grid-template-columns:1fr 1fr;gap:9px 14px}
@@ -244,6 +281,7 @@ a{color:var(--sea)}
   <div><small>LOCAL LLM　/　SIGNAL LAB</small><h1>モデル間通信の実験結果を記録する</h1></div>
   <div class="actions interactive">
     <button class="primary" id="save">JSONを保存する</button>
+    <button id="conflict-save" hidden>未統合の画像記録を保存する</button>
     <button id="load">JSONを読み込む</button>
     <input id="file" type="file" accept=".json,application/json" hidden>
     <button id="csv">CSVを保存する</button>
@@ -252,7 +290,14 @@ a{color:var(--sea)}
 <main>
 <noscript><p>チェックと記録の保存には、JavaScriptを有効にしてこのファイルをブラウザーで開いてください。</p></noscript>
 <p id="feedback" class="interactive" role="status"></p>
-<section id="summary" class="interactive" aria-label="実験全体の進捗">
+<section id="visual" aria-labelledby="visual-title">
+  <h2 id="visual-title">画像を使う⑤と⑥の検証計画を確認する</h2>
+  <p class="tally">V5-01～05には初回の検査、V5-06～10にはGoogle Colabでの再検証を記録してください。作業の完了とV6の開始条件を満たしたかどうかは別に判断してください。</p>
+  <p class="tally">画像試験の記録はJSONに保存されます。従来の作業数と判定には含まれません。</p>
+  <div class="visual-grid">__VISUAL_CARDS__</div>
+</section>
+<section id="summary" class="interactive" aria-label="従来の実験の進捗">
+  <h2>地図と部品を使う試験と関連する検査を記録する</h2>
   <div class="numbers">
     <div><small>全体で完了した作業</small><b id="total"></b><progress id="bar" max="__TOTAL__" value="0" aria-label="完了した作業数"></progress></div>
     <div><small>判定を記入した段階</small><b id="recorded"></b></div>
@@ -283,8 +328,8 @@ a{color:var(--sea)}
   <p class="tip">作業を終えたらチェックしてください。各段階の判定は、実験の結果を確認してから選択してください。チェックだけで判定が変更されることはありません。</p>
   <details><summary>記録の保存方法を確認する</summary>
     <p>入力内容はこのブラウザーに保存されます。ファイルの移動やブラウザーの変更で記録を引き継げない場合があります。終了前にJSONを保存してください。現行版のJSONを読み込むと、確認後に保存済みの記録が置き換えられます。</p>
-    <p>CSVには現行版の作業__TOTAL__件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
-    <p>旧版のJSONを読み込むと、旧版の内容も現行版のJSONに保存されます。作業内容や判定条件が変わったため、旧版の記録は作業欄や判定欄に転記されません。</p>
+    <p>CSVには従来の作業__TOTAL__件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
+    <p>Colabでの再検証を追加する前の画像試験のJSONを読み込むと、同じIDのチェックと記録が引き継がれ、V5-06～10は未完了になります。計画の第1版と第2版の記録は参考資料として保存され、作業欄や判定欄には転記されません。</p>
   </details>
   <details class="archive" id="archive" hidden>
     <summary>旧版の記録を確認する</summary>
@@ -302,6 +347,7 @@ const version = "signal-plan-v3-__IDENT__";
 const legacy1 = "signal-plan-v1-b8cf59dcf2092e";
 const legacy2 = "signal-plan-v2-384beb8468217b";
 const key = "local." + version;
+const visualKey = "local.signal-visual";
 const counts = __COUNTS__;
 const statuses = __STATUSES__;
 const $ = id => document.getElementById(id);
@@ -311,36 +357,70 @@ const number = i => String(i+1).padStart(2, "0");
 const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
                    .map((gid,i) => ({id: "T" + number(i), gid}));
 const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
+// Keep the 80-task plan version, counters and CSV independent of visual studies; incompatible visual.version blocks overwrite until a compatible JSON is imported.
+const visualVersion = "signal-visual-__VISUAL_IDENT__";
+const preColabVersion = "signal-visual-71dba469c8636f";
+const preColabIds = ["V5-01","V5-02","V5-03","V5-04","V5-05",
+                     "V6-01","V6-02","V6-03","V6-04","V6-05"];
+const visualCounts = __VISUAL_COUNTS__;
+const visualWork = Object.entries(visualCounts).flatMap(([id,n]) =>
+  Array.from({length:n},(_,i)=>id+"-"+number(i)));
 
 function blank() {
   return {
     version,
     archive:null,
+    visual: {
+      version: visualVersion,
+      tasks: visualWork.map(id => ({id,done:false})),
+      studies: Object.keys(visualCounts).map(id => ({id,note:"",evidence:""}))
+    },
     tasks: work.map(t => ({id:t.id, done:false, note:"", evidence:""})),
     gates: stages.map(id => ({id, status:"未判定", who:"", note:"", evidence:""}))
   };
 }
 
-function validate(x) {
+function readRows(source, expected) {
+  if (!Array.isArray(source) || source.length!==expected.length)
+    throw Error("作業数または判定数が一致しません。");
+  expected.forEach((row,i) => {
+    const src = source[i];
+    if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
+    for (const k of Object.keys(row)) {
+      const v = src[k];
+      if (typeof row[k]!==typeof v || (typeof v==="string" && v.length>5000))
+        throw Error("項目の形式または文字数を確認してください。");
+      if (k==="status" && !statuses.includes(v)) throw Error("判定値を確認してください。");
+      row[k] = v;
+    }
+  });
+}
+
+function validatePlan(x) {
   if (!x || x.version!==version) throw Error("この計画のJSONを選択してください。");
+  const base = blank();
+  const plan = {version, archive:null, tasks:base.tasks, gates:base.gates};
+  for (const section of ["tasks","gates"]) readRows(x[section], plan[section]);
+  plan.archive = x.archive == null ? null : checkArchive(x.archive);
+  return plan;
+}
+
+function validateVisual(v) {
+  if (!v || ![visualVersion,preColabVersion].includes(v.version)) throw Error("画像試験の版が一致しません。");
+  const visual = blank().visual;
+  // Validate the exact old order, but copy by ID so V6 checks never move to V5-06 through V5-10.
+  const tasks = v.version===preColabVersion
+    ? preColabIds.map(id=>visual.tasks.find(t=>t.id===id))
+    : visual.tasks;
+  readRows(v.tasks, tasks);
+  readRows(v.studies, visual.studies);
+  return visual;
+}
+
+function validate(x) {
   const result = blank();
-  for (const section of ["tasks","gates"]) {
-    const source = x[section];
-    if (!Array.isArray(source) || source.length!==result[section].length)
-      throw Error("作業数または判定数が一致しません。");
-    result[section].forEach((row,i) => {
-      const src = source[i];
-      if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
-      for (const k of Object.keys(row)) {
-        const v = src[k];
-        if (typeof row[k]!==typeof v || (typeof v==="string" && v.length>5000))
-          throw Error("項目の形式または文字数を確認してください。");
-        if (k==="status" && !statuses.includes(v)) throw Error("判定値を確認してください。");
-        row[k] = v;
-      }
-    });
-  }
-  result.archive = x.archive == null ? null : checkArchive(x.archive);
+  Object.assign(result, validatePlan(x));
+  if ("visual" in x) result.visual = validateVisual(x.visual);
   return result;
 }
 
@@ -405,40 +485,198 @@ function makeCSV(data, getText=id => $(id).textContent) {
 
 let state = blank();
 let blocked = false;
-const byId = id => id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
-                                       : state.gates[stages.indexOf(id)];
+let visualBlocked = false;
+let hasUnmigratedVisual = false;
+let unmigratedVisual;
+let conflictVisual;
+let visualInPlanKey = false;
+const visualRows = () => [...state.visual.tasks,...state.visual.studies];
+const byId = id => id.startsWith("V") ? visualRows().find(r => r.id===id)
+                : id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
+                : state.gates[stages.indexOf(id)];
 
 function message(text, warn=false) {
   $("feedback").textContent = text;
   $("feedback").classList.toggle("alert",warn);
 }
 
+function sameVisual(rawVis, savedText) {
+  try { return JSON.stringify(rawVis) === JSON.stringify(JSON.parse(savedText)); }
+  catch { return false; }
+}
+
+function syncConflictUI() {
+  $("conflict-save").hidden = conflictVisual===undefined;
+}
+
+function writePlanVisualOnly(visPayload) {
+  if (blocked) return false;
+  try {
+    const raw = localStorage.getItem(key);
+    const base = raw!==null
+      ? validatePlan(JSON.parse(raw))
+      : {version:state.version, archive:state.archive, tasks:state.tasks, gates:state.gates};
+    base.visual = visPayload;
+    localStorage.setItem(key, JSON.stringify(base));
+    return true;
+  } catch { return false; }
+}
+
 function restore() {
-  let saved;
-  try { saved = localStorage.getItem(key); }
-  catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); return; }
-  if (saved===null) {
+  let savedPlan, savedVisual;
+  try {
+    savedPlan = localStorage.getItem(key);
+    savedVisual = localStorage.getItem(visualKey);
+  } catch {
+    message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
+    return;
+  }
+  if (savedPlan===null && savedVisual===null) {
+    blocked = false;
+    visualBlocked = false;
+    hasUnmigratedVisual = false;
+    unmigratedVisual = undefined;
+    conflictVisual = undefined;
+    visualInPlanKey = false;
     message("記録を読み込むには「JSONを読み込む」を選択してください。");
     return;
   }
-  try {
-    state = validate(JSON.parse(saved));
-    message("このブラウザーに保存された記録が読み込まれました。");
-  } catch {
-    blocked = true;
-    message("保存された記録を読み込めないため、自動保存は停止されました。JSONを保存してください。",true);
+  blocked = false;
+  visualBlocked = false;
+  hasUnmigratedVisual = false;
+  unmigratedVisual = undefined;
+  conflictVisual = undefined;
+  visualInPlanKey = false;
+  const next = blank();
+  if (savedPlan!==null) {
+    try {
+      const rawPlan = JSON.parse(savedPlan);
+      const hasRawVisual = rawPlan && typeof rawPlan==="object" && "visual" in rawPlan;
+      if (savedVisual===null && hasRawVisual) {
+        let visualSaved = true;
+        const rawVisText = JSON.stringify(rawPlan.visual);
+        savedVisual = rawVisText;
+        try { localStorage.setItem(visualKey, rawVisText); }
+        catch {
+          visualSaved = false;
+          hasUnmigratedVisual = true;
+          unmigratedVisual = rawPlan.visual;
+        }
+        const plan = validatePlan(rawPlan);
+        Object.assign(next, plan);
+        if (visualSaved) {
+          try { localStorage.setItem(key, JSON.stringify(plan)); } catch {}
+        }
+      } else if (savedVisual!==null && hasRawVisual) {
+        const plan = validatePlan(rawPlan);
+        Object.assign(next, plan);
+        if (sameVisual(rawPlan.visual, savedVisual)) {
+          try { localStorage.setItem(key, JSON.stringify(plan)); } catch {}
+        } else {
+          conflictVisual = rawPlan.visual;
+        }
+      } else {
+        const plan = validatePlan(rawPlan);
+        Object.assign(next, plan);
+      }
+    } catch {
+      blocked = true;
+    }
   }
+  if (savedVisual!==null) {
+    try { next.visual = validateVisual(JSON.parse(savedVisual)); }
+    catch { visualBlocked = true; }
+  }
+  state = next;
+  if (blocked || visualBlocked)
+    message("保存された記録を読み込めないため、自動保存は停止されました。JSONを保存してください。",true);
+  else if (conflictVisual!==undefined || hasUnmigratedVisual)
+    message("保存先に未統合の画像試験の記録があるため、両方を保持しています。JSONを保存して確認してください。",true);
+  else
+    message("このブラウザーに保存された記録が読み込まれました。");
 }
 
-function persist() {
-  if (blocked) {
-    message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
-    return;
+function persist(target = "both") {
+  const writePlan = target==="plan" || target==="both";
+  const writeVisual = target==="visual" || target==="both";
+  let failed = false;
+  let planVisualWritten = false;
+  if (hasUnmigratedVisual && !visualBlocked && writeVisual) {
+    unmigratedVisual = JSON.parse(JSON.stringify(state.visual));
   }
-  try {
-    localStorage.setItem(key,JSON.stringify(state));
+  if (hasUnmigratedVisual && !visualBlocked) {
+    let existingVis = null;
+    let readOk = true;
+    try { existingVis = localStorage.getItem(visualKey); }
+    catch {
+      readOk = false;
+      if (writeVisual) {
+        failed = true;
+        if (!writePlan && !writePlanVisualOnly(unmigratedVisual)) failed = true;
+      }
+    }
+    if (readOk && existingVis!==null) {
+      if (!sameVisual(unmigratedVisual, existingVis)) {
+        conflictVisual = unmigratedVisual;
+        visualInPlanKey = true;
+      }
+      hasUnmigratedVisual = false;
+      unmigratedVisual = undefined;
+      if (conflictVisual!==undefined && !writePlan) {
+        if (!writePlanVisualOnly(conflictVisual)) failed = true;
+        else planVisualWritten = true;
+      }
+    } else if (readOk) {
+      try {
+        localStorage.setItem(visualKey, JSON.stringify(unmigratedVisual));
+        hasUnmigratedVisual = false;
+        unmigratedVisual = undefined;
+      } catch {
+        if (writeVisual) {
+          failed = true;
+          if (!writePlan && !writePlanVisualOnly(unmigratedVisual)) failed = true;
+        }
+      }
+    }
+    if (!hasUnmigratedVisual && !writePlan && !blocked && conflictVisual===undefined) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw!==null) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed==="object" && "visual" in parsed) {
+            delete parsed.visual;
+            localStorage.setItem(key, JSON.stringify(parsed));
+          }
+        }
+      } catch {}
+    }
+  }
+  if (writePlan && !blocked) {
+    try {
+      const planObj = {
+        version:state.version, archive:state.archive, tasks:state.tasks, gates:state.gates
+      };
+      if (hasUnmigratedVisual) planObj.visual = unmigratedVisual;
+      else if (conflictVisual!==undefined) planObj.visual = conflictVisual;
+      localStorage.setItem(key, JSON.stringify(planObj));
+    } catch { failed = true; }
+  }
+  if (writeVisual && !visualBlocked && !hasUnmigratedVisual) {
+    if (visualInPlanKey) {
+      conflictVisual = JSON.parse(JSON.stringify(state.visual));
+      if (!writePlan && !planVisualWritten && !writePlanVisualOnly(conflictVisual)) failed = true;
+    } else {
+      try { localStorage.setItem(visualKey, JSON.stringify(state.visual)); }
+      catch { failed = true; }
+    }
+  }
+  syncConflictUI();
+  if (failed)
+    message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
+  else if (blocked || visualBlocked || hasUnmigratedVisual || conflictVisual!==undefined)
+    message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
+  else
     message("このブラウザーに記録が保存されました。");
-  } catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); }
 }
 
 const selected = gid => $("filter").value==="all" || $("filter").value===gid ||
@@ -456,6 +694,12 @@ function notesLabel() {
 }
 
 function update() {
+  for (const row of state.visual.studies) {
+    const tasks = state.visual.tasks.filter(t => t.id.startsWith(row.id+"-"));
+    $(row.id+"-count").textContent = "完了 "+completed({tasks})+" / "+tasks.length;
+    $(row.id+"-print").textContent = [row.note,row.evidence].filter(Boolean).join("\n");
+    for (const t of tasks) $(t.id).classList.toggle("done",t.done);
+  }
   const n = completed(state);
   const isPrimary = $("filter").value==="major";
   $("major").setAttribute("aria-pressed", String(isPrimary));
@@ -496,16 +740,17 @@ function update() {
   const shown = work.filter(visible);
   $("selection").textContent = shown.length+"件の作業が表示されています。判定欄は作業の完了状況にかかわらず表示されます。";
   $("next").disabled = !shown.some(t => !byId(t.id).done);
+  syncConflictUI();
   notesLabel();
 }
 
 function fill() {
   showArchive();
-  for (const row of [...state.tasks,...state.gates]) {
+  for (const row of [...state.tasks,...state.gates,...visualRows()]) {
     for (const name of Object.keys(row)) {
       if (name==="id") continue;
       const el = $(row.id+"-"+name);
-      if (name==="done") el.checked = row.done;
+      if (name==="done") { el.disabled = false; el.checked = row.done; }
       else el.value = row[name];
     }
   }
@@ -523,7 +768,8 @@ function edit(event) {
   if (row[field]===value) return;
   row[field] = value;
   update();
-  persist();
+  const side = record.startsWith("V") ? "visual" : "plan";
+  persist(side);
 }
 
 function download(body,ext,name="Signal_Tracker") {
@@ -553,15 +799,37 @@ async function importFile(e) {
       state.archive = previous;
       showArchive();
       $("archive").open = true;
-      persist();
+      persist("plan");
       return;
     }
     const candidate = validate(source);
-    if (!confirm("完了した作業は"+completed(candidate)+"件です。旧版の記録を含め、現在の記録をこのJSONで置き換えますか？")) return;
-    state = candidate;
-    blocked = false;
-    fill();
-    persist();
+    const hasVisual = "visual" in source;
+    const archiveInfo = state.archive ? "現在の旧版の記録は置き換えられます。" : "";
+    let visualInfo = hasVisual ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
+    if (hasVisual && source.visual.version===preColabVersion) visualInfo += "V5-06～10は未完了になります。";
+    if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+archiveInfo+visualInfo+"このJSONを読み込みますか？")) return;
+    if (!hasVisual) {
+      let preserved = state.visual;
+      try {
+        const latestVisual = localStorage.getItem(visualKey);
+        if (latestVisual!==null) preserved = validateVisual(JSON.parse(latestVisual));
+      } catch {}
+      candidate.visual = preserved;
+      blocked = false;
+      state = candidate;
+      fill();
+      persist("plan");
+    } else {
+      blocked = false;
+      visualBlocked = false;
+      hasUnmigratedVisual = false;
+      unmigratedVisual = undefined;
+      conflictVisual = undefined;
+      visualInPlanKey = false;
+      state = candidate;
+      fill();
+      persist("both");
+    }
   } catch {
     message("JSONを読み込めません。ファイルの形式と計画の版を確認してください。現在の記録は変更されていません。",true);
   } finally {
@@ -572,6 +840,8 @@ async function importFile(e) {
 function start() {
   restore();
   fill();
+  $("visual").addEventListener("input",edit);
+  $("visual").addEventListener("change",edit);
   $("stages").addEventListener("input",edit);
   $("stages").addEventListener("change",edit);
   $("stages").addEventListener("toggle",notesLabel,true);
@@ -600,6 +870,21 @@ function start() {
   };
   $("print").onclick = () => window.print();
   $("save").onclick = () => download(JSON.stringify(state,null,2),"json");
+  $("conflict-save").onclick = () => {
+    if (conflictVisual===undefined) return;
+    let alt = conflictVisual;
+    if (visualInPlanKey) {
+      try {
+        const raw = localStorage.getItem(visualKey);
+        if (raw!==null) alt = JSON.parse(raw);
+      } catch {}
+    }
+    try {
+      download(JSON.stringify({...state, visual:validateVisual(alt)},null,2),"json","Signal_Tracker_conflict");
+    } catch {
+      message("未統合の画像試験の記録をJSONに保存できません。",true);
+    }
+  };
   $("archive-save").onclick = () => {
     if (state.archive) download(JSON.stringify(state.archive,null,2),"json","Signal_Tracker_previous");
   };
@@ -616,14 +901,18 @@ start();
 
 
 def build():
-    phases = read_plan()
+    phases, visual = read_plan()
     counts = [len(p["tasks"]) for p in phases]
     ids = [p["id"] for p in phases]
     major = [p for p in phases if p["id"] in PRIORITY]
     other = [p for p in phases if p["id"] not in PRIORITY]
     raw = json.dumps(phases, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    visual_raw = json.dumps(visual, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     values = {
         "__IDENT__": hashlib.sha256(raw.encode()).hexdigest()[:14],
+        "__VISUAL_IDENT__": hashlib.sha256(visual_raw.encode()).hexdigest()[:14],
+        "__VISUAL_COUNTS__": json.dumps({p["id"]:len(p["tasks"]) for p in visual}),
+        "__VISUAL_CARDS__": "".join(visual_card(p) for p in visual),
         "__TOTAL__": str(sum(counts)),
         "__COUNTS__": json.dumps(counts),
         "__STAGES__": json.dumps(ids),

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<title>ローカルLLMの実験と判定を記録する</title>
+<title>モデル間通信の実験と判定を記録する</title>
 <style>
 :root{--ink:#123448;--text:#26485b;--muted:#466377;--subtle:#f0f5f7;--line:#d4e1e6;--sea:#006d64;--mint:#e4f6ef;--alert:#973e0a}
 *{box-sizing:border-box}
@@ -33,7 +33,14 @@ header button{color:white;border-color:#789dac;background:transparent}
 header button.primary{background:#98e7d2;border-color:#98e7d2;color:#09343a}
 header button:hover{border-color:white}
 #feedback{margin-top:11px}
-#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+#visual,#summary,.stage,noscript p{margin-top:14px;border:1px solid var(--line);border-radius:12px;background:white;padding:20px 23px}
+.visual-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;align-items:start;margin-top:10px}
+.visual-card{border:1px solid #a6d6c9;border-radius:8px;overflow:hidden}
+.visual-card summary{background:#f1faf7;max-width:none;padding:12px 15px}
+.visual-card strong{display:block;font-size:15px;margin-top:3px}
+.visual-card dl{margin:10px;font-size:13px}
+.visual-card li{font-size:14px;padding:10px 15px}
+#summary>h2{margin-bottom:12px}
 .numbers{display:grid;grid-template-columns:2fr 1fr 1fr;gap:18px}
 .numbers b{font-size:24px;display:block;line-height:1.3;letter-spacing:-.015em;margin:2px 0}
 progress{background:#dfe9ed;border:none;height:6px;width:100%;vertical-align:middle;border-radius:20px;overflow:hidden}
@@ -104,7 +111,8 @@ a{color:var(--sea)}
 [hidden],.paper,html:not(.ready) .interactive{display:none!important}
 @media(max-width:970px){nav.major{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:650px){
-  #summary,li,.verdict{padding:14px}
+  #visual,#summary,li,.verdict{padding:14px}
+  .visual-grid{grid-template-columns:1fr}
   .heading{padding:14px 12px}
   .fields{grid-template-columns:1fr}
   .numbers{grid-template-columns:1fr 1fr;gap:9px 14px}
@@ -140,6 +148,7 @@ a{color:var(--sea)}
   <div><small>LOCAL LLM　/　SIGNAL LAB</small><h1>モデル間通信の実験結果を記録する</h1></div>
   <div class="actions interactive">
     <button class="primary" id="save">JSONを保存する</button>
+    <button id="conflict-save" hidden>未統合の画像記録を保存する</button>
     <button id="load">JSONを読み込む</button>
     <input id="file" type="file" accept=".json,application/json" hidden>
     <button id="csv">CSVを保存する</button>
@@ -148,7 +157,81 @@ a{color:var(--sea)}
 <main>
 <noscript><p>チェックと記録の保存には、JavaScriptを有効にしてこのファイルをブラウザーで開いてください。</p></noscript>
 <p id="feedback" class="interactive" role="status"></p>
-<section id="summary" class="interactive" aria-label="実験全体の進捗">
+<section id="visual" aria-labelledby="visual-title">
+  <h2 id="visual-title">画像を使う⑤と⑥の検証計画を確認する</h2>
+  <p class="tally">V5-01～05には初回の検査、V5-06～10にはGoogle Colabでの再検証を記録してください。作業の完了とV6の開始条件を満たしたかどうかは別に判断してください。</p>
+  <p class="tally">画像試験の記録はJSONに保存されます。従来の作業数と判定には含まれません。</p>
+  <div class="visual-grid">
+      <details id="V5" class="visual-card">
+        <summary><b class="id">PR #4 · V5</b><span id="V5-count" class="interactive"></span>
+          <strong>画像の特徴が一方向の通信で伝わるか調べる</strong></summary>
+        <dl><dt>開始条件</dt><dd>初回の検査ではQwen3-VLの2Bと4Bのどちらも画像を直接見たときの正答率が75%に届かなかった。初回の結果は診断用に残し、Google Colabで再検証する。</dd><dt>比較する項目</dt><dd>Aの送信後に初めてBに質問を示す。モデルと課題ごとに、内部状態での正答率を通信なし、別画像の信号、開発群で選んだ日本語条件と比較する。</dd><dt>未達の場合</dt><dd>開始条件を満たさなければ通信の効果を判定せず、画像の前処理、課題の難易度、回答形式を点検する。メモリ不足で実行できなかった条件は未評価とする。</dd><dt>成果物</dt><dd>初回と再検証を分けて、実行環境、モデルの版、最大予約VRAM、画像の分割、事前登録票、送信記録、課題別の正答率と差の信頼区間を保存する。</dd></dl>
+        <ol>
+        <li id="V5-01"><label class="work">
+          <input type="checkbox" id="V5-01-done" data-record="V5-01" data-field="done" disabled>
+          <span><b class="id">V5-01</b>　16 GBのGPUで視覚言語モデルの動作と、内部状態の抽出と注入を確認する。</span></label></li>
+        <li id="V5-02"><label class="work">
+          <input type="checkbox" id="V5-02-done" data-record="V5-02" data-field="done" disabled>
+          <span><b class="id">V5-02</b>　同じ元画像から作った画像を同じ分割にまとめ、色調や質感の違いを問う問題を用意する。</span></label></li>
+        <li id="V5-03"><label class="work">
+          <input type="checkbox" id="V5-03-done" data-record="V5-03" data-field="done" disabled>
+          <span><b class="id">V5-03</b>　Bに元画像を直接示す場合、通信を遮断する場合、別画像の信号を渡す場合を比較する。</span></label></li>
+        <li id="V5-04"><label class="work">
+          <input type="checkbox" id="V5-04-done" data-record="V5-04" data-field="done" disabled>
+          <span><b class="id">V5-04</b>　Aだけに元画像を示し、送信後にBへ質問を提示する。自然文、視覚特徴、言語モデルの内部状態を比較する。</span></label></li>
+        <li id="V5-05"><label class="work">
+          <input type="checkbox" id="V5-05-done" data-record="V5-05" data-field="done" disabled>
+          <span><b class="id">V5-05</b>　自然文の上限、実際のトークン数、送信ビット数を分けて集計し、V6の比較条件を固定する。</span></label></li>
+        <li id="V5-06"><label class="work">
+          <input type="checkbox" id="V5-06-done" data-record="V5-06" data-field="done" disabled>
+          <span><b class="id">V5-06</b>　Google ColabでQwen3.8-27BとGemma 4-12B（google/gemma-4-12B-it）を1モデルずつBF16で読み込む。VRAM使用量、画像の前処理、内部状態の抽出と注入、情報漏れの有無、採点を確認する。</span></label></li>
+        <li id="V5-07"><label class="work">
+          <input type="checkbox" id="V5-07-done" data-record="V5-07" data-field="done" disabled>
+          <span><b class="id">V5-07</b>　初回との比較には448×448画素の画像を使う。再検証には両モデル共通の768×768画素の画像を新たに用意する。同じ元画像から作った画像を同じ群にまとめ、正解を画素から計算した値と照合する。</span></label></li>
+        <li id="V5-08"><label class="work">
+          <input type="checkbox" id="V5-08-done" data-record="V5-08" data-field="done" disabled>
+          <span><b class="id">V5-08</b>　開発群でBに画像または正しい数値表を直接示す。正答率が画像で75%以上かつ数値表で90%以上のモデルと課題の組だけを採用する。</span></label></li>
+        <li id="V5-09"><label class="work">
+          <input type="checkbox" id="V5-09-done" data-record="V5-09" data-field="done" disabled>
+          <span><b class="id">V5-09</b>　送受信と集計の条件を事前登録し、未見の評価群で日本語、視覚特徴、内部状態による一方向通信と対照条件を比較する。</span></label></li>
+        <li id="V5-10"><label class="work">
+          <input type="checkbox" id="V5-10-done" data-record="V5-10" data-field="done" disabled>
+          <span><b class="id">V5-10</b>　日本語の生成上限と実際のトークン数を分けて集計し、送信バイト数を揃えて内部状態と比較する。文章の長さ、記述内容、Bの読み取りのどこで誤りが生じたかを調べ、V6に進めるモデルと課題を記録する。</span></label></li></ol>
+        <div class="verdict interactive">
+          <label for="V5-note">結果、判断の理由と未実施の条件</label><textarea id="V5-note" data-record="V5" data-field="note" rows="3" maxlength="5000"></textarea>
+          <label for="V5-evidence">実験IDまたは結果の保存先</label><textarea id="V5-evidence" data-record="V5" data-field="evidence" rows="1" maxlength="5000"></textarea>
+        </div>
+        <div id="V5-print" class="paper"></div>
+      </details>
+      <details id="V6" class="visual-card">
+        <summary><b class="id">PR #5 · V6</b><span id="V6-count" class="interactive"></span>
+          <strong>返信の効果と画像の特徴を再利用できる範囲を調べる</strong></summary>
+        <dl><dt>開始条件</dt><dd>V5の再検証で、内部状態を渡した場合の正答率を、通信なしと別画像の信号を渡した場合のそれぞれと比べる。どちらも10ポイント以上上回り、各差の補正後信頼区間の下限が0を超えたモデルと課題の組だけでV6を始める。日本語との差は別に判定する。</dd><dt>比較する項目</dt><dd>返信による正答率の変化と、別の場面でも回答に影響する特徴の有無を別々に判定する。</dd><dt>未達の場合</dt><dd>効果が再現しない場合は、反例と未検証の条件を記録し、該当する特徴のトークン追加を見送る。</dd><dt>成果物</dt><dd>各送信の記録、条件別の正答率差、介入結果を保存する。再現した特徴は概念カードに記録する。</dd></dl>
+        <ol>
+        <li id="V6-01"><label class="work">
+          <input type="checkbox" id="V6-01-done" data-record="V6-01" data-field="done" disabled>
+          <span><b class="id">V6-01</b>　送信量を揃え、一方向、事前に固定した返信、最初の信号を受けてから作る返信を比較する。</span></label></li>
+        <li id="V6-02"><label class="work">
+          <input type="checkbox" id="V6-02-done" data-record="V6-02" data-field="done" disabled>
+          <span><b class="id">V6-02</b>　別の被写体や場面で同じ特徴を識別できるか調べ、雰囲気の評価と客観的な正解を分けて集計する。</span></label></li>
+        <li id="V6-03"><label class="work">
+          <input type="checkbox" id="V6-03-done" data-record="V6-03" data-field="done" disabled>
+          <span><b class="id">V6-03</b>　候補となる特徴を除去または追加し、回答への影響が別の画像でも再現するか調べる。</span></label></li>
+        <li id="V6-04"><label class="work">
+          <input type="checkbox" id="V6-04-done" data-record="V6-04" data-field="done" disabled>
+          <span><b class="id">V6-04</b>　再現した特徴について既存の言葉による説明と反例を検討し、概念カードに記録する。</span></label></li>
+        <li id="V6-05"><label class="work">
+          <input type="checkbox" id="V6-05-done" data-record="V6-05" data-field="done" disabled>
+          <span><b class="id">V6-05</b>　追加条件を満たした特徴だけに入力トークンを割り当て、未見の画像での効果と既存課題への影響を調べる。</span></label></li></ol>
+        <div class="verdict interactive">
+          <label for="V6-note">結果、判断の理由と未実施の条件</label><textarea id="V6-note" data-record="V6" data-field="note" rows="3" maxlength="5000"></textarea>
+          <label for="V6-evidence">実験IDまたは結果の保存先</label><textarea id="V6-evidence" data-record="V6" data-field="evidence" rows="1" maxlength="5000"></textarea>
+        </div>
+        <div id="V6-print" class="paper"></div>
+      </details></div>
+</section>
+<section id="summary" class="interactive" aria-label="従来の実験の進捗">
+  <h2>地図と部品を使う試験と関連する検査を記録する</h2>
   <div class="numbers">
     <div><small>全体で完了した作業</small><b id="total"></b><progress id="bar" max="80" value="0" aria-label="完了した作業数"></progress></div>
     <div><small>判定を記入した段階</small><b id="recorded"></b></div>
@@ -256,8 +339,8 @@ a{color:var(--sea)}
   <p class="tip">作業を終えたらチェックしてください。各段階の判定は、実験の結果を確認してから選択してください。チェックだけで判定が変更されることはありません。</p>
   <details><summary>記録の保存方法を確認する</summary>
     <p>入力内容はこのブラウザーに保存されます。ファイルの移動やブラウザーの変更で記録を引き継げない場合があります。終了前にJSONを保存してください。現行版のJSONを読み込むと、確認後に保存済みの記録が置き換えられます。</p>
-    <p>CSVには現行版の作業80件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
-    <p>旧版のJSONを読み込むと、旧版の内容も現行版のJSONに保存されます。作業内容や判定条件が変わったため、旧版の記録は作業欄や判定欄に転記されません。</p>
+    <p>CSVには従来の作業80件と段階ごとの判定が含まれます。証拠の欄には実験IDやファイル名を記入してください。添付ファイルは保存されません。個人情報や機密情報は入力しないでください。</p>
+    <p>Colabでの再検証を追加する前の画像試験のJSONを読み込むと、同じIDのチェックと記録が引き継がれ、V5-06～10は未完了になります。計画の第1版と第2版の記録は参考資料として保存され、作業欄や判定欄には転記されません。</p>
   </details>
   <details class="archive" id="archive" hidden>
     <summary>旧版の記録を確認する</summary>
@@ -1626,6 +1709,7 @@ const version = "signal-plan-v3-fcb1b46b0e4fc7";
 const legacy1 = "signal-plan-v1-b8cf59dcf2092e";
 const legacy2 = "signal-plan-v2-384beb8468217b";
 const key = "local." + version;
+const visualKey = "local.signal-visual";
 const counts = [4, 8, 8, 8, 8, 8, 8, 8, 6, 8, 6];
 const statuses = ["未判定", "達成", "未達", "保留", "未評価"];
 const $ = id => document.getElementById(id);
@@ -1635,36 +1719,70 @@ const number = i => String(i+1).padStart(2, "0");
 const work = counts.flatMap((n,i) => Array(n).fill(stages[i]))
                    .map((gid,i) => ({id: "T" + number(i), gid}));
 const idsByStage = stages.map(g => work.filter(t => t.gid===g).map(t => t.id));
+// Keep the 80-task plan version, counters and CSV independent of visual studies; incompatible visual.version blocks overwrite until a compatible JSON is imported.
+const visualVersion = "signal-visual-16ab728dd8b994";
+const preColabVersion = "signal-visual-71dba469c8636f";
+const preColabIds = ["V5-01","V5-02","V5-03","V5-04","V5-05",
+                     "V6-01","V6-02","V6-03","V6-04","V6-05"];
+const visualCounts = {"V5": 10, "V6": 5};
+const visualWork = Object.entries(visualCounts).flatMap(([id,n]) =>
+  Array.from({length:n},(_,i)=>id+"-"+number(i)));
 
 function blank() {
   return {
     version,
     archive:null,
+    visual: {
+      version: visualVersion,
+      tasks: visualWork.map(id => ({id,done:false})),
+      studies: Object.keys(visualCounts).map(id => ({id,note:"",evidence:""}))
+    },
     tasks: work.map(t => ({id:t.id, done:false, note:"", evidence:""})),
     gates: stages.map(id => ({id, status:"未判定", who:"", note:"", evidence:""}))
   };
 }
 
-function validate(x) {
+function readRows(source, expected) {
+  if (!Array.isArray(source) || source.length!==expected.length)
+    throw Error("作業数または判定数が一致しません。");
+  expected.forEach((row,i) => {
+    const src = source[i];
+    if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
+    for (const k of Object.keys(row)) {
+      const v = src[k];
+      if (typeof row[k]!==typeof v || (typeof v==="string" && v.length>5000))
+        throw Error("項目の形式または文字数を確認してください。");
+      if (k==="status" && !statuses.includes(v)) throw Error("判定値を確認してください。");
+      row[k] = v;
+    }
+  });
+}
+
+function validatePlan(x) {
   if (!x || x.version!==version) throw Error("この計画のJSONを選択してください。");
+  const base = blank();
+  const plan = {version, archive:null, tasks:base.tasks, gates:base.gates};
+  for (const section of ["tasks","gates"]) readRows(x[section], plan[section]);
+  plan.archive = x.archive == null ? null : checkArchive(x.archive);
+  return plan;
+}
+
+function validateVisual(v) {
+  if (!v || ![visualVersion,preColabVersion].includes(v.version)) throw Error("画像試験の版が一致しません。");
+  const visual = blank().visual;
+  // Validate the exact old order, but copy by ID so V6 checks never move to V5-06 through V5-10.
+  const tasks = v.version===preColabVersion
+    ? preColabIds.map(id=>visual.tasks.find(t=>t.id===id))
+    : visual.tasks;
+  readRows(v.tasks, tasks);
+  readRows(v.studies, visual.studies);
+  return visual;
+}
+
+function validate(x) {
   const result = blank();
-  for (const section of ["tasks","gates"]) {
-    const source = x[section];
-    if (!Array.isArray(source) || source.length!==result[section].length)
-      throw Error("作業数または判定数が一致しません。");
-    result[section].forEach((row,i) => {
-      const src = source[i];
-      if (!src || row.id!==src.id) throw Error("記録のIDまたは順序が一致しません。");
-      for (const k of Object.keys(row)) {
-        const v = src[k];
-        if (typeof row[k]!==typeof v || (typeof v==="string" && v.length>5000))
-          throw Error("項目の形式または文字数を確認してください。");
-        if (k==="status" && !statuses.includes(v)) throw Error("判定値を確認してください。");
-        row[k] = v;
-      }
-    });
-  }
-  result.archive = x.archive == null ? null : checkArchive(x.archive);
+  Object.assign(result, validatePlan(x));
+  if ("visual" in x) result.visual = validateVisual(x.visual);
   return result;
 }
 
@@ -1729,40 +1847,198 @@ function makeCSV(data, getText=id => $(id).textContent) {
 
 let state = blank();
 let blocked = false;
-const byId = id => id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
-                                       : state.gates[stages.indexOf(id)];
+let visualBlocked = false;
+let hasUnmigratedVisual = false;
+let unmigratedVisual;
+let conflictVisual;
+let visualInPlanKey = false;
+const visualRows = () => [...state.visual.tasks,...state.visual.studies];
+const byId = id => id.startsWith("V") ? visualRows().find(r => r.id===id)
+                : id.startsWith("T") ? state.tasks[Number(id.slice(1))-1]
+                : state.gates[stages.indexOf(id)];
 
 function message(text, warn=false) {
   $("feedback").textContent = text;
   $("feedback").classList.toggle("alert",warn);
 }
 
+function sameVisual(rawVis, savedText) {
+  try { return JSON.stringify(rawVis) === JSON.stringify(JSON.parse(savedText)); }
+  catch { return false; }
+}
+
+function syncConflictUI() {
+  $("conflict-save").hidden = conflictVisual===undefined;
+}
+
+function writePlanVisualOnly(visPayload) {
+  if (blocked) return false;
+  try {
+    const raw = localStorage.getItem(key);
+    const base = raw!==null
+      ? validatePlan(JSON.parse(raw))
+      : {version:state.version, archive:state.archive, tasks:state.tasks, gates:state.gates};
+    base.visual = visPayload;
+    localStorage.setItem(key, JSON.stringify(base));
+    return true;
+  } catch { return false; }
+}
+
 function restore() {
-  let saved;
-  try { saved = localStorage.getItem(key); }
-  catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); return; }
-  if (saved===null) {
+  let savedPlan, savedVisual;
+  try {
+    savedPlan = localStorage.getItem(key);
+    savedVisual = localStorage.getItem(visualKey);
+  } catch {
+    message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
+    return;
+  }
+  if (savedPlan===null && savedVisual===null) {
+    blocked = false;
+    visualBlocked = false;
+    hasUnmigratedVisual = false;
+    unmigratedVisual = undefined;
+    conflictVisual = undefined;
+    visualInPlanKey = false;
     message("記録を読み込むには「JSONを読み込む」を選択してください。");
     return;
   }
-  try {
-    state = validate(JSON.parse(saved));
-    message("このブラウザーに保存された記録が読み込まれました。");
-  } catch {
-    blocked = true;
-    message("保存された記録を読み込めないため、自動保存は停止されました。JSONを保存してください。",true);
+  blocked = false;
+  visualBlocked = false;
+  hasUnmigratedVisual = false;
+  unmigratedVisual = undefined;
+  conflictVisual = undefined;
+  visualInPlanKey = false;
+  const next = blank();
+  if (savedPlan!==null) {
+    try {
+      const rawPlan = JSON.parse(savedPlan);
+      const hasRawVisual = rawPlan && typeof rawPlan==="object" && "visual" in rawPlan;
+      if (savedVisual===null && hasRawVisual) {
+        let visualSaved = true;
+        const rawVisText = JSON.stringify(rawPlan.visual);
+        savedVisual = rawVisText;
+        try { localStorage.setItem(visualKey, rawVisText); }
+        catch {
+          visualSaved = false;
+          hasUnmigratedVisual = true;
+          unmigratedVisual = rawPlan.visual;
+        }
+        const plan = validatePlan(rawPlan);
+        Object.assign(next, plan);
+        if (visualSaved) {
+          try { localStorage.setItem(key, JSON.stringify(plan)); } catch {}
+        }
+      } else if (savedVisual!==null && hasRawVisual) {
+        const plan = validatePlan(rawPlan);
+        Object.assign(next, plan);
+        if (sameVisual(rawPlan.visual, savedVisual)) {
+          try { localStorage.setItem(key, JSON.stringify(plan)); } catch {}
+        } else {
+          conflictVisual = rawPlan.visual;
+        }
+      } else {
+        const plan = validatePlan(rawPlan);
+        Object.assign(next, plan);
+      }
+    } catch {
+      blocked = true;
+    }
   }
+  if (savedVisual!==null) {
+    try { next.visual = validateVisual(JSON.parse(savedVisual)); }
+    catch { visualBlocked = true; }
+  }
+  state = next;
+  if (blocked || visualBlocked)
+    message("保存された記録を読み込めないため、自動保存は停止されました。JSONを保存してください。",true);
+  else if (conflictVisual!==undefined || hasUnmigratedVisual)
+    message("保存先に未統合の画像試験の記録があるため、両方を保持しています。JSONを保存して確認してください。",true);
+  else
+    message("このブラウザーに保存された記録が読み込まれました。");
 }
 
-function persist() {
-  if (blocked) {
-    message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
-    return;
+function persist(target = "both") {
+  const writePlan = target==="plan" || target==="both";
+  const writeVisual = target==="visual" || target==="both";
+  let failed = false;
+  let planVisualWritten = false;
+  if (hasUnmigratedVisual && !visualBlocked && writeVisual) {
+    unmigratedVisual = JSON.parse(JSON.stringify(state.visual));
   }
-  try {
-    localStorage.setItem(key,JSON.stringify(state));
+  if (hasUnmigratedVisual && !visualBlocked) {
+    let existingVis = null;
+    let readOk = true;
+    try { existingVis = localStorage.getItem(visualKey); }
+    catch {
+      readOk = false;
+      if (writeVisual) {
+        failed = true;
+        if (!writePlan && !writePlanVisualOnly(unmigratedVisual)) failed = true;
+      }
+    }
+    if (readOk && existingVis!==null) {
+      if (!sameVisual(unmigratedVisual, existingVis)) {
+        conflictVisual = unmigratedVisual;
+        visualInPlanKey = true;
+      }
+      hasUnmigratedVisual = false;
+      unmigratedVisual = undefined;
+      if (conflictVisual!==undefined && !writePlan) {
+        if (!writePlanVisualOnly(conflictVisual)) failed = true;
+        else planVisualWritten = true;
+      }
+    } else if (readOk) {
+      try {
+        localStorage.setItem(visualKey, JSON.stringify(unmigratedVisual));
+        hasUnmigratedVisual = false;
+        unmigratedVisual = undefined;
+      } catch {
+        if (writeVisual) {
+          failed = true;
+          if (!writePlan && !writePlanVisualOnly(unmigratedVisual)) failed = true;
+        }
+      }
+    }
+    if (!hasUnmigratedVisual && !writePlan && !blocked && conflictVisual===undefined) {
+      try {
+        const raw = localStorage.getItem(key);
+        if (raw!==null) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed==="object" && "visual" in parsed) {
+            delete parsed.visual;
+            localStorage.setItem(key, JSON.stringify(parsed));
+          }
+        }
+      } catch {}
+    }
+  }
+  if (writePlan && !blocked) {
+    try {
+      const planObj = {
+        version:state.version, archive:state.archive, tasks:state.tasks, gates:state.gates
+      };
+      if (hasUnmigratedVisual) planObj.visual = unmigratedVisual;
+      else if (conflictVisual!==undefined) planObj.visual = conflictVisual;
+      localStorage.setItem(key, JSON.stringify(planObj));
+    } catch { failed = true; }
+  }
+  if (writeVisual && !visualBlocked && !hasUnmigratedVisual) {
+    if (visualInPlanKey) {
+      conflictVisual = JSON.parse(JSON.stringify(state.visual));
+      if (!writePlan && !planVisualWritten && !writePlanVisualOnly(conflictVisual)) failed = true;
+    } else {
+      try { localStorage.setItem(visualKey, JSON.stringify(state.visual)); }
+      catch { failed = true; }
+    }
+  }
+  syncConflictUI();
+  if (failed)
+    message("このブラウザーでは記録を保存できません。JSONを保存してください。",true);
+  else if (blocked || visualBlocked || hasUnmigratedVisual || conflictVisual!==undefined)
+    message("以前の記録が残っています。入力内容をJSONに保存してください。",true);
+  else
     message("このブラウザーに記録が保存されました。");
-  } catch { message("このブラウザーでは記録を保存できません。JSONを保存してください。",true); }
 }
 
 const selected = gid => $("filter").value==="all" || $("filter").value===gid ||
@@ -1780,6 +2056,12 @@ function notesLabel() {
 }
 
 function update() {
+  for (const row of state.visual.studies) {
+    const tasks = state.visual.tasks.filter(t => t.id.startsWith(row.id+"-"));
+    $(row.id+"-count").textContent = "完了 "+completed({tasks})+" / "+tasks.length;
+    $(row.id+"-print").textContent = [row.note,row.evidence].filter(Boolean).join("\n");
+    for (const t of tasks) $(t.id).classList.toggle("done",t.done);
+  }
   const n = completed(state);
   const isPrimary = $("filter").value==="major";
   $("major").setAttribute("aria-pressed", String(isPrimary));
@@ -1820,16 +2102,17 @@ function update() {
   const shown = work.filter(visible);
   $("selection").textContent = shown.length+"件の作業が表示されています。判定欄は作業の完了状況にかかわらず表示されます。";
   $("next").disabled = !shown.some(t => !byId(t.id).done);
+  syncConflictUI();
   notesLabel();
 }
 
 function fill() {
   showArchive();
-  for (const row of [...state.tasks,...state.gates]) {
+  for (const row of [...state.tasks,...state.gates,...visualRows()]) {
     for (const name of Object.keys(row)) {
       if (name==="id") continue;
       const el = $(row.id+"-"+name);
-      if (name==="done") el.checked = row.done;
+      if (name==="done") { el.disabled = false; el.checked = row.done; }
       else el.value = row[name];
     }
   }
@@ -1847,7 +2130,8 @@ function edit(event) {
   if (row[field]===value) return;
   row[field] = value;
   update();
-  persist();
+  const side = record.startsWith("V") ? "visual" : "plan";
+  persist(side);
 }
 
 function download(body,ext,name="Signal_Tracker") {
@@ -1877,15 +2161,37 @@ async function importFile(e) {
       state.archive = previous;
       showArchive();
       $("archive").open = true;
-      persist();
+      persist("plan");
       return;
     }
     const candidate = validate(source);
-    if (!confirm("完了した作業は"+completed(candidate)+"件です。旧版の記録を含め、現在の記録をこのJSONで置き換えますか？")) return;
-    state = candidate;
-    blocked = false;
-    fill();
-    persist();
+    const hasVisual = "visual" in source;
+    const archiveInfo = state.archive ? "現在の旧版の記録は置き換えられます。" : "";
+    let visualInfo = hasVisual ? "画像試験の記録も置き換えられます。" : "画像試験の記録は保持されます。";
+    if (hasVisual && source.visual.version===preColabVersion) visualInfo += "V5-06～10は未完了になります。";
+    if (!confirm("従来の作業のうち完了した作業は"+completed(candidate)+"件です。"+archiveInfo+visualInfo+"このJSONを読み込みますか？")) return;
+    if (!hasVisual) {
+      let preserved = state.visual;
+      try {
+        const latestVisual = localStorage.getItem(visualKey);
+        if (latestVisual!==null) preserved = validateVisual(JSON.parse(latestVisual));
+      } catch {}
+      candidate.visual = preserved;
+      blocked = false;
+      state = candidate;
+      fill();
+      persist("plan");
+    } else {
+      blocked = false;
+      visualBlocked = false;
+      hasUnmigratedVisual = false;
+      unmigratedVisual = undefined;
+      conflictVisual = undefined;
+      visualInPlanKey = false;
+      state = candidate;
+      fill();
+      persist("both");
+    }
   } catch {
     message("JSONを読み込めません。ファイルの形式と計画の版を確認してください。現在の記録は変更されていません。",true);
   } finally {
@@ -1896,6 +2202,8 @@ async function importFile(e) {
 function start() {
   restore();
   fill();
+  $("visual").addEventListener("input",edit);
+  $("visual").addEventListener("change",edit);
   $("stages").addEventListener("input",edit);
   $("stages").addEventListener("change",edit);
   $("stages").addEventListener("toggle",notesLabel,true);
@@ -1924,6 +2232,21 @@ function start() {
   };
   $("print").onclick = () => window.print();
   $("save").onclick = () => download(JSON.stringify(state,null,2),"json");
+  $("conflict-save").onclick = () => {
+    if (conflictVisual===undefined) return;
+    let alt = conflictVisual;
+    if (visualInPlanKey) {
+      try {
+        const raw = localStorage.getItem(visualKey);
+        if (raw!==null) alt = JSON.parse(raw);
+      } catch {}
+    }
+    try {
+      download(JSON.stringify({...state, visual:validateVisual(alt)},null,2),"json","Signal_Tracker_conflict");
+    } catch {
+      message("未統合の画像試験の記録をJSONに保存できません。",true);
+    }
+  };
   $("archive-save").onclick = () => {
     if (state.archive) download(JSON.stringify(state.archive,null,2),"json","Signal_Tracker_previous");
   };

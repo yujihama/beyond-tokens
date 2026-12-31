@@ -1,3 +1,5 @@
 * text=auto eol=lf
 *.pdf binary
 *.csv text eol=crlf
+results/vision/v5_study/*.csv text eol=lf
+results/vision/**/*.csv text eol=lf
