@@ -455,13 +455,18 @@ class TestSignedRednessWinnerQuantProbeAndV6(unittest.TestCase):
         self.assertEqual(wr_mix["per_feature"]["redness"]["status"], "unique_winner")
         self.assertEqual(wr_mix["per_feature"]["redness"]["pred_winner"], "top_left")
 
-        # Round 1 (Astra P2-1): negated quadrants and adversative connectors.
+        # Round 1 & 2 (Astra P2-1 / R2 #1 / Fable R2 P3-2): negated quadrants, adversatives, and topic/predicate nuances.
         for sent, exp in (
             ("最も赤みが強いのは左上ではなく右下です。", {"redness": ["bottom_right"]}),
             ("左上ではなく右下が最も赤みが強い。", {"redness": ["bottom_right"]}),
             ("最も赤みが強いのは左上ではありません。", {}),
             ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": ["top_left"], "redness": ["bottom_right"]}),
             ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": ["top_left"], "brightness": ["bottom_right"]}),
+            ("最も明るいのは左上ではありませんが右下は暗いです。", {}),
+            ("右下の近くが最も赤みが強い。", {"redness": ["bottom_right"]}),
+            ("赤みの度合いが最も強いのは右下です。", {"redness": ["bottom_right"]}),
+            ("最も明るい領域は画面の右上が該当します。", {"brightness": ["top_right"]}),
+            ("最も赤みが強いのは左上ではなく、右下です。", {"redness": ["bottom_right"]}),
         ):
             sup_r, _ = cv5._extract_feature_claims_from_text(sent)
             self.assertEqual({k: v for k, v in sup_r.items() if v}, exp, sent)
@@ -1633,7 +1638,7 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
 
             # Bumping JA_SCORER_VERSION invalidates and recomputes s3_* while reusing s1/s2.
             s1_mtime2 = (ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns
-            with patch.object(cv5, "QUANT_DIMS", (32,)), patch.object(cv5, "JA_SCORER_VERSION", "ja_winner_recovery_v5"):
+            with patch.object(cv5, "QUANT_DIMS", (32,)), patch.object(cv5, "JA_SCORER_VERSION", "ja_winner_recovery_v6"):
                 _run_tr(vram_val=24_000_000_000)
             self.assertEqual((ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns, s1_mtime2)
             self.assertEqual(sum(1 for c in eval_calls if c.startswith("txt_送信者")), len(cv5.JA_ARM_NAMES))
@@ -1761,6 +1766,62 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
             self.assertEqual(len(bs4_rows), 8)
             self.assertEqual(len({r["child_id"] for r in bs4_rows}), 8)
             self.assertTrue(all(r["step_peak_reserved_bytes"] == 21_000_000_000 for r in bs4_rows))
+
+            # Round 2 (Astra R2 #2 / Fable R2 P3-1): truncated incomplete UTF-8 tail bytes recover cleanly.
+            valid_dev_bytes = "".join(
+                json.dumps(r, ensure_ascii=False) + "\n" for r in bs4_rows if r["split"] == "dev"
+            ).encode("utf-8")
+            (gen_dir / "messages.jsonl").write_bytes(valid_dev_bytes + b'{"child_id":"P_003_c0","text":"\xe3\x81')
+            seen_batch_lens.clear()
+            with patch.object(cv5, "_load_colab_model", return_value=(object(), _FakeProc(), snap, spec)), \
+                 patch.object(cv5, "_eos_token_ids", return_value=[99]), \
+                 patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"), \
+                 patch.object(cv5, "_generate_batch_greedy_nocache", side_effect=_fake_gen_batch), \
+                 patch.object(cv5, "_check_vram", return_value=21_000_000_000), \
+                 patch("torch.cuda.empty_cache"):
+                cv5._run_extract_and_generate(fake_args_ext)
+            self.assertEqual(seen_batch_lens, [4, 4])  # full train batch re-run; dev reused
+
+            # Round 2 (Astra R2 #3): [None, None, None, limit + 1] raises RuntimeError before regeneration overwrites it.
+            mixed_peak_rows = [dict(r) for r in bs4_rows if r["split"] == "train"]
+            for i in range(3):
+                mixed_peak_rows[i].pop("step_peak_reserved_bytes", None)
+            mixed_peak_rows[3]["step_peak_reserved_bytes"] = snap["limit_bytes"] + 1
+            mixed_raw = ("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in mixed_peak_rows)).encode("utf-8")
+            (gen_dir / "messages.jsonl").write_bytes(mixed_raw)
+            seen_batch_lens.clear()
+            with patch.object(cv5, "_load_colab_model", return_value=(object(), _FakeProc(), snap, spec)), \
+                 patch.object(cv5, "_eos_token_ids", return_value=[99]), \
+                 patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"), \
+                 patch.object(cv5, "_generate_batch_greedy_nocache", side_effect=_fake_gen_batch), \
+                 patch.object(cv5, "_check_vram", return_value=21_000_000_000), \
+                 patch("torch.cuda.empty_cache"):
+                with self.assertRaises(RuntimeError):
+                    cv5._run_extract_and_generate(fake_args_ext)
+            self.assertEqual(seen_batch_lens, [])
+            self.assertEqual((gen_dir / "messages.jsonl").read_bytes(), mixed_raw)
+
+            # Round 2 (Astra R2 #4): changing _regen_prompt changes _prompt_hashes(), invalidates old rows, and triggers regen.
+            cv5._write_jsonl_lf_atomic(gen_dir / "messages.jsonl", bs4_rows)
+            old_ph = cv5._prompt_hashes()
+            with patch.object(cv5, "_regen_prompt", side_effect=lambda lim, bp: f"別文言{lim}、{bp}"):
+                new_ph = cv5._prompt_hashes()
+                self.assertNotEqual(new_ph["free_ja_regen_32"], old_ph["free_ja_regen_32"])
+                self.assertNotEqual(new_ph["structured_ja_regen_256"], old_ph["structured_ja_regen_256"])
+                self.assertFalse(cv5._gen_row_matches_context(
+                    bs4_rows[0], manifest_sha=m_sha, model_key="gemma4_12b", revision=cat["revision"],
+                    task="controlled_768", prompt_hashes=new_ph, esig=esig, expected_entry=train_entries[0],
+                    gen_batch_size=4,
+                ))
+                seen_batch_lens.clear()
+                with patch.object(cv5, "_load_colab_model", return_value=(object(), _FakeProc(), snap, spec)), \
+                     patch.object(cv5, "_eos_token_ids", return_value=[99]), \
+                     patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"), \
+                     patch.object(cv5, "_generate_batch_greedy_nocache", side_effect=_fake_gen_batch), \
+                     patch.object(cv5, "_check_vram", return_value=21_000_000_000), \
+                     patch("torch.cuda.empty_cache"):
+                    cv5._run_extract_and_generate(fake_args_ext)
+                self.assertEqual(seen_batch_lens, [4, 4, 4, 4, 4, 4, 4, 4])
 
 
 if __name__ == "__main__":

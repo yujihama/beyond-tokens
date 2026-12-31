@@ -108,10 +108,12 @@ _FEATURE_PATTERNS = {
 }
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
-_NEGATED_QUAD_SUFFIX_RE = re.compile(
-    r"^\s*(?:ではなく|じゃなく|ではない|ではありません|じゃない|じゃありません|でなく|を除き|を除いて|以外)"
+_CONTRASTIVE_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)")
+_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではない|ではありません|じゃない|じゃありません)")
+_ADVERSATIVE_CONNECTOR_RE = re.compile(
+    r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|ませんが|ますが|ないが|なかったが"
+    r"|(?<!度合い)(?<!割合い)(?<!色合い)(?<!風合い)(?<!近く)(?<=[いくた])が)"
 )
-_ADVERSATIVE_CONNECTOR_RE = re.compile(r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|(?<=[いくただ])が)")
 _POS_SUPERLATIVE_RE = r"(?:最も|一番|もっとも|最大|最高|最強)"
 _MIN_EXTREMUM_RE = r"(?:最小|最低|最弱|最少)"
 _NEG_POLARITY_RE = r"(?:暗い|暗く|暗め|暗さ|弱い|弱く|弱め|低い|低く|低め|少ない|少なく|少なめ|小さい|小さく|小さめ|乏しい|乏しく|浅い|浅く|薄い|薄く|薄め|平坦|均一|目立たない|抑えられ|欠け)"
@@ -650,6 +652,7 @@ def _gap_is_clean(
             return False
     seg = clause[start:end]
     if allow_topic_comma:
+        seg = re.sub(r"(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)[、，,]", "", seg)
         seg = re.sub(r"(?<![いくただ])(?:では|には|は|が)[、，,]", "", seg)
     return re.search(r"[、，,]", seg) is None
 
@@ -664,10 +667,15 @@ def _extract_superlative_claims(
     all_exts = sorted(pos_sups + min_exts)
     if not pos_sups or not feat_spans or not quad_spans:
         return []
-    neg_quad_indices = {
+    contrastive_neg_indices = {
         i for i, (_, qe, _) in enumerate(quad_spans)
-        if _NEGATED_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+        if _CONTRASTIVE_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
     }
+    terminal_neg_indices = {
+        i for i, (_, qe, _) in enumerate(quad_spans)
+        if _TERMINAL_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+    }
+    neg_quad_indices = contrastive_neg_indices | terminal_neg_indices
     out: list[tuple[str, str]] = []
     for f_idx, (f_start, f_end, feat) in enumerate(feat_spans):
         other_feats = [(s, e) for i, (s, e, _) in enumerate(feat_spans) if i != f_idx]
@@ -705,10 +713,13 @@ def _extract_superlative_claims(
         for q_idx, (qs, qe, qk) in enumerate(quad_spans):
             if q_idx in neg_quad_indices:
                 continue
-            other_q = [(s, e) for i, (s, e, _) in enumerate(quad_spans) if i != q_idx and i not in neg_quad_indices]
+            other_q = [
+                (s, e) for i, (s, e, _) in enumerate(quad_spans)
+                if i != q_idx and i not in contrastive_neg_indices
+            ]
             blockers = other_feats + other_ext + other_q
             if qs >= pair_end and qs - pair_end <= 24:
-                if re.match(r"^\s*が", clause[qe:]) is not None:
+                if re.match(r"^\s*が(?!\s*(?:該当|当た|あた|相当))", clause[qe:]) is not None:
                     continue
                 if _gap_is_clean(clause, pair_end, qs, other_spans=blockers, allow_topic_comma=True):
                     cand_quads.append((qs - pair_end, 0, qk))

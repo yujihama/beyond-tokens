@@ -1128,6 +1128,11 @@ class VisionV5Tests(unittest.TestCase):
             ("最も赤みが強いのは左上ではありません。", {}),
             ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": ["top_left"], "redness": ["bottom_right"]}),
             ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": ["top_left"], "brightness": ["bottom_right"]}),
+            ("最も明るいのは左上ではありませんが右下は暗いです。", {}),
+            ("右下の近くが最も赤みが強い。", {"redness": ["bottom_right"]}),
+            ("赤みの度合いが最も強いのは右下です。", {"redness": ["bottom_right"]}),
+            ("最も明るい領域は画面の右上が該当します。", {"brightness": ["top_right"]}),
+            ("最も赤みが強いのは左上ではなく、右下です。", {"redness": ["bottom_right"]}),
         ):
             comp_r = v5._extract_japanese_feature_claims(sent)["comparative_winners"]
             self.assertEqual({k: v for k, v in comp_r.items() if v}, exp, sent)

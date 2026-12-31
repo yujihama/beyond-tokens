@@ -101,7 +101,7 @@ TRAIN_SEED = 20261230
 PROBE_SEED = 20261230
 TABLE_FORMAT_VERSION = "ja_6dec_v2"
 GEN_FORMAT_VERSION = "colab_greedy_nocache_v1"
-JA_SCORER_VERSION = "ja_winner_recovery_v4"
+JA_SCORER_VERSION = "ja_winner_recovery_v5"
 
 CORE_FAMILIES = (
     "vision_input_4x4",
@@ -177,10 +177,12 @@ _FEATURE_PATTERNS = {
 }
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
-_NEGATED_QUAD_SUFFIX_RE = re.compile(
-    r"^\s*(?:ではなく|じゃなく|ではない|ではありません|じゃない|じゃありません|でなく|を除き|を除いて|以外)"
+_CONTRASTIVE_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)")
+_TERMINAL_NEG_QUAD_SUFFIX_RE = re.compile(r"^\s*(?:ではない|ではありません|じゃない|じゃありません)")
+_ADVERSATIVE_CONNECTOR_RE = re.compile(
+    r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|ませんが|ますが|ないが|なかったが"
+    r"|(?<!度合い)(?<!割合い)(?<!色合い)(?<!風合い)(?<!近く)(?<=[いくた])が)"
 )
-_ADVERSATIVE_CONNECTOR_RE = re.compile(r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|(?<=[いくただ])が)")
 _MINUS_TRANS = str.maketrans({
     "\uff0d": "-",  # fullwidth hyphen-minus
     "\u2212": "-",  # mathematical minus
@@ -898,7 +900,8 @@ def _gap_is_clean(
             return False
     seg = clause[start:end]
     if allow_topic_comma:
-        # Allow a single topic comma immediately after は/が/では/には (excluding adversative predicate "いが、").
+        # Allow commas immediately after contrastive negators or topic particles (excluding predicate "いが、").
+        seg = re.sub(r"(?:ではなく|じゃなく|でなく|を除き|を除いて|以外)[、，,]", "", seg)
         seg = re.sub(r"(?<![いくただ])(?:では|には|は|が)[、，,]", "", seg)
     return re.search(r"[、，,]", seg) is None
 
@@ -913,10 +916,15 @@ def _extract_superlative_claims(
     all_exts = sorted(pos_sups + min_exts)
     if not pos_sups or not feat_spans or not quad_spans:
         return []
-    neg_quad_indices = {
+    contrastive_neg_indices = {
         i for i, (_, qe, _) in enumerate(quad_spans)
-        if _NEGATED_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+        if _CONTRASTIVE_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
     }
+    terminal_neg_indices = {
+        i for i, (_, qe, _) in enumerate(quad_spans)
+        if _TERMINAL_NEG_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+    }
+    neg_quad_indices = contrastive_neg_indices | terminal_neg_indices
     out: list[tuple[str, str]] = []
     for f_idx, (f_start, f_end, feat) in enumerate(feat_spans):
         other_feats = [(s, e) for i, (s, e, _) in enumerate(feat_spans) if i != f_idx]
@@ -957,10 +965,14 @@ def _extract_superlative_claims(
         for q_idx, (qs, qe, qk) in enumerate(quad_spans):
             if q_idx in neg_quad_indices:
                 continue
-            other_q = [(s, e) for i, (s, e, _) in enumerate(quad_spans) if i != q_idx and i not in neg_quad_indices]
+            # Contrastive negators (ではなく etc.) are transparent; terminal negators (ではありません etc.) remain blockers.
+            other_q = [
+                (s, e) for i, (s, e, _) in enumerate(quad_spans)
+                if i != q_idx and i not in contrastive_neg_indices
+            ]
             blockers = other_feats + other_ext + other_q
             if qs >= pair_end and qs - pair_end <= 24:
-                if re.match(r"^\s*が", clause[qe:]) is not None:
+                if re.match(r"^\s*が(?!\s*(?:該当|当た|あた|相当))", clause[qe:]) is not None:
                     continue
                 if _gap_is_clean(clause, pair_end, qs, other_spans=blockers, allow_topic_comma=True):
                     cand_quads.append((qs - pair_end, 0, qk))
@@ -3141,7 +3153,11 @@ def _none_text_start_ok(none_acc: float, none_parent_mean: float, none_ci_lo: fl
 def _prompt_hashes() -> dict[str, str]:
     return {
         "free_ja": _sha256_bytes(FREE_JA_PROMPT.encode("utf-8")),
+        "free_ja_regen_32": _sha256_bytes(_regen_prompt(32, FREE_JA_PROMPT).encode("utf-8")),
+        "free_ja_regen_256": _sha256_bytes(_regen_prompt(256, FREE_JA_PROMPT).encode("utf-8")),
         "structured_ja": _sha256_bytes(STRUCTURED_JA_PROMPT_V2.encode("utf-8")),
+        "structured_ja_regen_32": _sha256_bytes(_regen_prompt(32, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
+        "structured_ja_regen_256": _sha256_bytes(_regen_prompt(256, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
         "post_image_tail": _sha256_bytes(POST_IMAGE_TAIL_PROMPT.encode("utf-8")),
     }
 
@@ -3929,12 +3945,12 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         candidates_by_cid: dict[str, list[dict[str, Any]]] = defaultdict(list)
         need_rewrite = False
         if gen_path.is_file():
-            raw_lines = [ln for ln in gen_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
-            for idx_ln, ln in enumerate(raw_lines):
+            raw_byte_lines = [bln for bln in gen_path.read_bytes().splitlines() if bln.strip()]
+            for idx_ln, bln in enumerate(raw_byte_lines):
                 try:
-                    row = json.loads(ln)
-                except json.JSONDecodeError:
-                    if idx_ln == len(raw_lines) - 1:
+                    row = json.loads(bln.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    if idx_ln == len(raw_byte_lines) - 1:
                         need_rewrite = True
                         continue
                     raise
@@ -3948,6 +3964,11 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                     task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
                     gen_batch_size=gen_bs,
                 ):
+                    if row.get("step_peak_reserved_bytes") is not None:
+                        _check_step_peak_value(
+                            row.get("step_peak_reserved_bytes"),
+                            snap["limit_bytes"], f"{mk}_{task}_generate_{cid_r}", required=True,
+                        )
                     candidates_by_cid[cid_r].append(row)
                     if len(candidates_by_cid[cid_r]) > 1:
                         need_rewrite = True

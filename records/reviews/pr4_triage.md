@@ -173,7 +173,7 @@
 
 ## Round 1 外部レビュー（`21fb8b6`、オーナーレビュー #4 対応差分）への対応記録
 
-2026-12-31 に受領した Round 1 外部レビュー2件（対象 HEAD: `21fb8b6f6e42a6129cda5c3771b21786cce5a4b1`）の全指摘（`GPT-6.3-Astra`: `4 [P2]`・`4 [P3]`、`Claude Fable 5.2`: `NO_BLOCKING_FINDINGS`・`1 [P2]`・`8 [P3]`）への対応方針を記録します。両レビューとも凍結ファイルの不変、LF 改行、`gate_verdict_allowed=false`、`eligible_for_v6=false`、および `128/128` 数値表往復 `1.000000` を確認しました。修正コミット SHA は再検証・プッシュ後に確定します。
+2026-12-31 に受領した Round 1 外部レビュー2件（対象 HEAD: `21fb8b6f6e42a6129cda5c3771b21786cce5a4b1`）の全指摘（`GPT-6.3-Astra`: `4 [P2]`・`4 [P3]`、`Claude Fable 5.2`: `NO_BLOCKING_FINDINGS`・`1 [P2]`・`8 [P3]`）への対応と検証結果を記録します。両レビューとも凍結ファイルの不変、LF 改行、`gate_verdict_allowed=false`、`eligible_for_v6=false`、および `128/128` 数値表往復 `1.000000` を確認しました。修正はコミット `5ae5087`（`5ae50872b381f9c739a6c774da9ea3bc15d9972c`）に反映され、Python 単体テスト `124/124` 件、`node tests/test_tracker.js`、`v5_study --verify`、および `colab_v5 --verify` が通過しました。
 
 - [PR 4 Review 4 R1 GPT-6.3-Astra](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:4f2308e66db7ce139066798a68da801ee05dc7a91673aa3a9a97453ac14ada86)（`4 [P2]`、`4 [P3]`）
 - [PR 4 Review 4 R1 Claude Fable 5.2](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:13bbad7162171a4afb365c8aa69fe641e5bd2040399df69203f5cbf65ed3a7b1)（`NO_BLOCKING_FINDINGS`、`1 [P2]`、`8 [P3]`）
@@ -190,6 +190,22 @@
 | `Astra [P3-4]` | `(32 - s_i) / 127` の説明に不要な「同点なし」前提が含まれていた点 | 採用 | [visual_v5_colab_pr4.md](../visual_v5_colab_pr4.md)、[posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)（逆数按分 `1/k` 下で各質問合計が `1.0` となるため同点ありでも厳密成立する旨へ修正） |
 | `Fable [P3-1]` | `colab_v5.py:3803` 行番号時点、比較方向、ドナー設計勧告配置、累積除外表記、パーサ呼称の整理 | 採用 | [visual_v5_colab_pr4.md](../visual_v5_colab_pr4.md)、[posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)（`11e202f` 時点注記、比較方向明示、勧告の `未実施の計画を示す` 移動、累積除外内訳表記、`ja_winner_recovery_v4`／`post_fix_parser_v4` 統一） |
 | `Fable [P3-2]` | CLI `--verify` で `--manifest` 省略を `default=None` + `parser.error` で明示拒否していない点（`RC 5103905016`） | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`、[experiments/vision/README.md](../../experiments/vision/README.md)（省略時の `SystemExit` テスト追加、README へ未指定時停止の注記追記） |
-| `Fable [P3-6]` | `posthoc_diagnostics.json` のグループ `v5_eval_ids` 和集合から `P_c5_v5_eval_indoor_034` が漏れていた点 | 採用 | [posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)（該当グループの `v5_eval_ids` へ追加し和集合24ID一致化） |
+| `Fable [P3-6]` | `posthoc_diagnostics.json` のグループ `v5_eval_ids` 和集合から `P_c5_v5_eval_indoor_034` が漏れていた点 | 採用 | [posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)（該当グループの `v5_eval_ids` へ追加し和集合25 ID（除外24親＋同一評価群内ペア代表保持1親 `P_c5_v5_eval_nature_078`）一致化） |
 | `Fable [P3-7]` | `experiments/vision/README.md` 132・144行の小見出しが体言止めだった点 | 採用 | [experiments/vision/README.md](../../experiments/vision/README.md)（`新規に再実行する`、`凍結済みの記録をCPUで照合する` へ修正） |
 | `Fable [P3-8]` | 本ファイルのオーナーレビュー #4 検証結果未更新および Round 1 外部レビュー記録の未追記 | 採用 | 本ファイル（コミット `21fb8b6` と実測検証結果を反映し、本節を追記） |
+
+## Round 2 差分外部レビュー（`5ae5087`）への対応記録
+
+2026-12-31 に受領した Round 2 差分外部レビュー2件（対象 HEAD: `5ae50872b381f9c739a6c774da9ea3bc15d9972c`）では、`Claude Fable 5.2` が `NO_BLOCKING_FINDINGS`（`0 [P1]`、`0 [P2]`、`3 [P3]`）、`GPT-6.3-Astra` が `0 [P1]`・`4 [P2]`・文書注記1件と報告しました。外部レビュー上限の2ラウンドに達したため追加ラウンドは実施せず、以下の修正を本差分コミットへ反映します。凍結済みファイルおよび `eligible_for_v6=false` は不変です。
+
+- [PR 4 Review 4 R2 Delta GPT-6.3-Astra](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:da7d514304356a915a1950ecca0474a901d42edb61e958b4f545bb18a81bc925)（`0 [P1]`、`4 [P2]`、文書注記1件）
+- [PR 4 Review 4 R2 Delta Claude Fable 5.2](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:launch:1ff079c1074eeee0645dcde38feea9e5a547442ea9735842fe11ab7e8b45b2ac)（`NO_BLOCKING_FINDINGS`、`0 [P1]`、`0 [P2]`、`3 [P3]`）
+
+| ID | 問題の概要 | 判定 | 対象ファイル・対応内容 |
+|---|---|---|---|
+| `Astra R2 #1`・`Fable R2 [P3-2]` | 終止否定を跨ぐ誤一致、複合名詞の「〜い／く＋が」誤遮断、対比否定直後の読点、`が該当` 誤除外（`RC 5103905006`） | 採用 | `experiments/vision/colab_v5.py`、`experiments/vision/v5_study.py`、`tests/test_vision_colab.py`、`tests/test_vision_v5.py`、[visual_v5_colab_pr4.md](../visual_v5_colab_pr4.md)、[posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)（`_CONTRASTIVE_NEG_QUAD_SUFFIX_RE`／`_TERMINAL_NEG_QUAD_SUFFIX_RE` 分離、`_ADVERSATIVE_CONNECTOR_RE` 拡張、対比否定直後読点の許容、前方 `が` 例外、`JA_SCORER_VERSION = "ja_winner_recovery_v5"`・`post_fix_parser_v5` 更新、回帰テスト5件追加） |
+| `Astra R2 #2`・`Fable R2 [P3-1]` | `messages.jsonl` 末尾の切り詰め UTF-8 バイト列で `UnicodeDecodeError` により再開不能となる点（`RC 5103905022`） | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（バイト行読込で末尾行の `UnicodeDecodeError`／`JSONDecodeError` を破棄再実行、内部破損の継続拒否、切り詰め UTF-8 回復テスト追加） |
+| `Astra R2 #3` | `messages.jsonl` で上限超過の `step_peak_reserved_bytes` が別欠落行によるバッチ再生成前に拒否されない点（`RC 5103905030`） | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（文脈一致行ごとに即座に `_check_step_peak_value(..., required=True)` を実行し、`[None, None, None, limit + 1]` 拒否テストを追加） |
+| `Astra R2 #4` | `_prompt_hashes()` に再生成プロンプト4件のハッシュが含まれず、改変時の行無効化が機能しない点（`RC 5103905027`） | 採用 | `experiments/vision/colab_v5.py`、`tests/test_vision_colab.py`（`free_ja_regen_32`、`free_ja_regen_256`、`structured_ja_regen_32`、`structured_ja_regen_256` を追加し、改変時の再生成テストを追加） |
+| `Astra R2 doc note` | 本ファイル `Fable [P3-6]` 行の「和集合24ID」表記が実測25 IDと不一致だった点 | 採用 | 本ファイル（`和集合25 ID（除外24親＋同一評価群内ペア代表保持1親 P_c5_v5_eval_nature_078）` へ訂正） |
+| `Fable R2 [P3-3]` | 本ファイル Round 1 節の確定コミット SHA・検証結果の未記入および本 Round 2 節の未追記 | 採用 | 本ファイル（`5ae50872b381f9c739a6c774da9ea3bc15d9972c` と実測通過結果を反映し、本節を追記） |

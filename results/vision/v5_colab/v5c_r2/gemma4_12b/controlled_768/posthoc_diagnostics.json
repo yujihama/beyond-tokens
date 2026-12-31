@@ -997,7 +997,7 @@
     "review_ref": "RC 5103905035",
     "code_function": "experiments/vision/colab_v5.py::build_cross_parent_donor_map",
     "actual_registered_seed": 20261230,
-    "seed_note": "colab_v5.py:3803 at 11e202f (colab_v5.py:4189 at current code) calls build_cross_parent_donor_map(target_entries) with default seed=TRAIN_SEED=20261230 (NOT 20261230+911; alt seed 20261230+911 produces histogram {\"1\": 52, \"2\": 24, \"3\": 8, \"4\": 1}).",
+    "seed_note": "colab_v5.py:3803 at 11e202f (colab_v5.py:4210 at current code) calls build_cross_parent_donor_map(target_entries) with default seed=TRAIN_SEED=20261230 (NOT 20261230+911; alt seed 20261230+911 produces histogram {\"1\": 52, \"2\": 24, \"3\": 8, \"4\": 1}).",
     "single_draw_stats": {
       "total_targets": 128,
       "unique_donors_used": 85,
@@ -1060,7 +1060,7 @@
       "future_design_recommendation_status": "unexecuted_plan"
     },
     "code_line_at_11e202f": 3803,
-    "code_line_current": 4189
+    "code_line_current": 4210
   },
   "natural_tier_column_clarification": {
     "review_ref": "RC 5103905040",
@@ -1957,8 +1957,8 @@
       }
     },
     "retroactive_message_impact": "Cannot be determined retroactively because raw generated messages.jsonl was stored on the deleted Colab runtime; Receiver B accuracy is unaffected.",
-    "post_fix_parser_v4": {
-      "scorer_version": "ja_winner_recovery_v4",
+    "post_fix_parser_v5": {
+      "scorer_version": "ja_winner_recovery_v5",
       "entries": 128,
       "mean_unique_winner_accuracy": 1.0,
       "mean_unique_winner_identifiable_rate": 1.0,
