@@ -127,16 +127,30 @@ with fitz.open(stream=data, filetype="pdf") as doc:
 
 オーナーレビュー #4 の修正後、`colab_v5.py` の `--verify` では `--manifest` の指定が必須となり（未指定時は引数エラーで停止）、`eval_parents.csv` と `v5_eval` マニフェストの `(parent_id, stratum, tier)` 完全一致および重複なし、`dev_start_check.json` の SHA-256 とメタデータ（`protocol`、`exp_id`、`model_key`、`manifest_sha256`、`task`、`gate_verdict_allowed=false`）の照合、ならびに `start_conditions_met` の厳密な bool 型検査が行われます。`extract-and-generate` と `train-and-eval` では、固定バッチ分割（各行に `actual_gen_batch_size` と `gen_batch_child_ids`、`extract_summary_*.json` に `actual_gen_batch_sizes` を記録）と中断バッチの原子再実行、日本語採点チェックポイント `s3_*.json` への `ja_arm_input_sha256`・`ja_scorer_version` 結合と `s4_*_embed_linear.pt` への `ja_embed_input_sha256` 結合、および各チェックポイント・`adapters.pt`・最終要約の保存前 VRAM 上限検査と `step_peak_reserved_bytes` の再開をまたぐ最大値集約が実施されます。`step_peak_reserved_bytes` を持たない修正前チェックポイントは再開時に再計算対象として扱われ、上限超過または不正値を持つチェックポイントは拒否されます。
 
-凍結済みの記録を上書きしないよう、新規の再現実行では作業用の `--out-dir`・`--prereg-path`（および再構築する場合は `--manifest-out`・`--audit-out`）を指定します。`dev` の `--eval-batch-size <N>` は利用環境のメモリ上限に合わせ、`v5_eval` では `4` を指定します。
+凍結済みの記録を上書きしないよう、新規の再現実行では作業用の `--out-dir`・`--prereg-path`（および再構築する場合は `--manifest-out`・`--audit-out`）を指定します。生画像キャッシュを用意するため、`colab_dataset.py` の `fetch --cache-root /content/colab_v5_images` を実行するか、取得済みの `raw_candidates.json` と `raw/` を `/content/colab_v5_images` 配下に配置します。`build --stimulus-version v2` は、既定では生画像を `~/.cache/beyond-tokens-vision-data/colab_v5/raw` から参照するため、後続コマンドの `--image-dir /content/colab_v5_images` と出力先をそろえつつ取得済み生画像を使う場合は `--cache-root /content/colab_v5_images` と `--raw-cache-root /content/colab_v5_images/raw` の双方を指定します。`dev` の `--eval-batch-size <N>` は利用環境のメモリ上限に合わせ、`v5_eval` では `4` を指定します。
 
 #### 新規に再実行する
 
 ```sh
-python -m experiments.vision.colab_dataset build --stimulus-version v2 --skip-tarballs --manifest-out /content/runs/v5_colab_v2_manifest.json --audit-out /content/runs/dataset_audit_v2.json
+python -m experiments.vision.colab_dataset fetch --cache-root /content/colab_v5_images
+python -m experiments.vision.colab_dataset build --stimulus-version v2 --cache-root /content/colab_v5_images --raw-cache-root /content/colab_v5_images/raw --source-manifest experiments/vision/v5_colab_manifest.json --manifest-out /content/runs/v5_colab_v2_manifest.json --audit-out /content/runs/dataset_audit_v2.json --skip-tarballs
 python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest /content/runs/v5_colab_v2_manifest.json --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits train dev --gen-batch-size 4 --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split dev --gen-batch-size 4 --eval-batch-size <N> --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+```
+
+`dev` 段階の完了後、`v5_eval` を開く前に研究者は作業用の事前登録票（`/content/runs/preregistration_V5_colab_repro.md`、LF 改行）へ次の項目を記入します。いずれかが欠けている場合や一致しない場合、`--verify` による照合が拒否されます。
+
+- `dev_start_check.json` の SHA-256
+- `dev_selection.json` の SHA-256
+- 凍結した `adapters_<model_key>_<task>.pt` の SHA-256
+- `dev` で選択された5つのアーム名（`best_1layer_key`、`best_decoder_arm`、`best_decoder_swapped_arm`、`best_ja_arm`、`best_ja_embed_arm`）
+- 比較数の宣言（`num_adopted_pairs=<K>`、`bonferroni_m=<3*K>`。`v5c_r2` では `num_adopted_pairs=2`、`bonferroni_m=6`）
+
+事前登録票への記入を終えた後、`v5_eval` の抽出と評価を実行します（`<K>` には宣言値と同じ `--num-adopted-pairs` を指定します）。
+
+```sh
 python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits v5_eval --prereg-path /content/runs/preregistration_V5_colab_repro.md --gen-batch-size 4 --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split v5_eval --prereg-path /content/runs/preregistration_V5_colab_repro.md --num-adopted-pairs 2 --gen-batch-size 4 --eval-batch-size 4 --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
 ```
@@ -148,5 +162,34 @@ python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_r2/ge
 ```
 
 `v5c_r1`（`v1`）の開発群記録では `gemma4_12b` と `qwen38_27b` の双方とも不採用となりました（[gemma4_12b](../../results/vision/v5_colab/v5c_r1/gemma4_12b/dev_start_check.json)、[qwen38_27b](../../results/vision/v5_colab/v5c_r1/qwen38_27b/dev_start_check.json)）。`v5c_r2`（`v2`）では `gemma4_12b` の `controlled_768` が開始条件を満たし（[dev_start_check.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/dev_start_check.json)）、凍結済み[事前登録票](../../records/preregistration_V5_colab.md)に沿って `v5_eval` の評価（[実測報告](../../records/visual_v5_colab_pr4.md)、[summary.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/summary.json)、[posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)）まで完了しましたが、V6 移行資格の条件を満たしませんでした（`eligible_for_v6=false`）。`qwen38_27b` の `v5c_r2` は80GB級GPUを確保できなかったため未評価です（`unassessed_gpu_unavailable`、[provisioning_status.json](../../results/vision/v5_colab/v5c_r2/qwen38_27b/provisioning_status.json)）。本節の各記録には `gate_verdict_allowed=false` が付与されており、単独でゲート判定を確定しません。
+
+### PR #5 ボトルネック段階比較（`v3` / `bottleneck-compare`）を再現する
+
+分割前に Wikimedia Commons API の `other versions`・博物館収蔵番号・シリーズ語幹・近接 `pageid` の重複を排除した `v3` マニフェスト[v5_colab_v3_manifest.json](v5_colab_v3_manifest.json)と監査結果[dataset_audit_v3.json](../../results/vision/v5_colab/dataset_audit_v3.json)（`gate_verdict_allowed=false`）は、`colab_dataset.py` の `fetch-v3` と `build-v3 --dedup-commons-api` で構築されます。`bottleneck-compare` サブコマンドでは、チェックポイントメタデータへの `post_image_tail_sha256` 結合（H1）、読み込み済み `messages.jsonl` および `signals/*.pt` の `step_peak_reserved_bytes` 検査（H2。欠落時は `ValueError`、不正値または上限超過時は `RuntimeError`）、`--force-diagnostic` 指定時を含む `v5_eval` での `dev_start_check.json` 必須検査（H3b）、ならびに説明否定と並列象限表現へ対応した `JA_SCORER_VERSION = "ja_winner_recovery_v6"`（F1）が適用されます。
+
+研究者は `v3` のデータセット構築、完全攪乱順列ハッシュの出力、`dev` 実行、事前登録票の記入、`v5_eval` 実行、および CPU 照合を次の順で行います（`bottleneck-compare` 実行前に `start-check` と該当分割の `extract-and-generate` を同一の `--exp-id`・`--out-dir`・`--cache-dir` で完了しておきます）。
+
+```sh
+python -m experiments.vision.colab_dataset fetch-v3 --cache-root /content/colab_v5_v3
+python -m experiments.vision.colab_dataset build-v3 --dedup-commons-api --cache-root /content/colab_v5_v3 --manifest-out /content/runs/v5_colab_v3_manifest.json --audit-out /content/runs/dataset_audit_v3.json --skip-tarballs
+python -m experiments.vision.colab_v5 --stage print-derangement-sha --manifest experiments/vision/v5_colab_v3_manifest.json --task controlled_768 --split v5_eval --derangement-seed 20261231
+python -m experiments.vision.colab_v5 --stage bottleneck-compare --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --out-dir /content/runs/v5_colab --cache-dir /content/bt_cache --task controlled_768 --split dev --eval-batch-size 4 --gen-batch-size 4 --derangement-seed 20261231 --ridge-alpha 1.0
+```
+
+`dev` 段階の完了後、`v5_eval` を開く前に研究者は作業用の事前登録票（LF 改行）へ次の項目を記入します。
+
+- `manifest_sha256`、`dev_start_check.json` の SHA-256、`dev_bottleneck_selection.json` の SHA-256
+- 凍結した `adapters_bottleneck_<model_key>_<task>.pt` および `ridge_probe_<model_key>_<task>.pt` の SHA-256
+- `derangement_seed=20261231` と `derangement_map_sha256`
+- 丸め規則（`ja_6dec_half_even_signed`）および比較数（`bonferroni_m=10`）
+- 対象8アーム名（`layer12_probe_direct_argmax`、`layer12_predicted_table_to_b`、`oracle_numeric_table_to_b`、`decoder_layer12_4x4_linear`、`structured_ja_2048`、`none_text`、`decoder_layer12_4x4_swapped`、`layer12_predicted_table_swapped`）
+
+記入後、`v5_eval` の抽出・生成（`--prereq-mode bottleneck`）、比較評価、および CPU 照合を実行します。`summary.json` の `schema_version` が `"colab_v5_bottleneck_v1"` である場合、`--verify` により `verify_bottleneck_summary` へ自動で振り分けられます。
+
+```sh
+python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits v5_eval --prereq-mode bottleneck --prereg-path /content/runs/preregistration_V5_bottleneck_repro.md --gen-batch-size 4 --derangement-seed 20261231 --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage bottleneck-compare --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --out-dir /content/runs/v5_colab --cache-dir /content/bt_cache --task controlled_768 --split v5_eval --prereg-path /content/runs/preregistration_V5_bottleneck_repro.md --eval-batch-size 4 --gen-batch-size 4 --derangement-seed 20261231 --ridge-alpha 1.0
+python -m experiments.vision.colab_v5 --verify <summary.json> --manifest experiments/vision/v5_colab_v3_manifest.json
+```
 
 [TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、および[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)を参照してください。

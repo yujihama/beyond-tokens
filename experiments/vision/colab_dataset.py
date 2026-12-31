@@ -31,10 +31,17 @@ DEFAULT_AUDIT_OUT = Path(__file__).resolve().parents[2] / "results" / "vision" /
 DEFAULT_V2_CACHE_ROOT = Path.home() / ".cache" / "beyond-tokens-vision-data" / "colab_v5_v2"
 DEFAULT_V2_MANIFEST_OUT = Path(__file__).with_name("v5_colab_v2_manifest.json")
 DEFAULT_V2_AUDIT_OUT = Path(__file__).resolve().parents[2] / "results" / "vision" / "v5_colab" / "dataset_audit_v2.json"
+DEFAULT_V3_CACHE_ROOT = Path.home() / ".cache" / "beyond-tokens-vision-data" / "colab_v5_v3"
+DEFAULT_V3_MANIFEST_OUT = Path(__file__).with_name("v5_colab_v3_manifest.json")
+DEFAULT_V3_AUDIT_OUT = Path(__file__).resolve().parents[2] / "results" / "vision" / "v5_colab" / "dataset_audit_v3.json"
+DEFAULT_V3_COMMONS_CACHE = DEFAULT_V3_CACHE_ROOT / "commons_metadata_cache.json"
 DEFAULT_SEED = 2026123004
+DEFAULT_V3_SEED = 2026123105
+DEFAULT_ADJACENT_PAGEID_GAP = 100
 
 DATASET_ID = "v5_07_wikimedia_cc0_pd_colab_v1"
 DATASET_ID_V2 = "v5_07_wikimedia_cc0_pd_colab_v2"
+DATASET_ID_V3 = "v5_07_wikimedia_cc0_pd_colab_v3"
 STIMULUS_VERSIONS = ("v1", "v2")
 IMAGE_SIDE_MAIN = 768
 IMAGE_SIDE_DEV_SMALL = 448
@@ -2693,6 +2700,2222 @@ def build_v2_from_source_manifest(
     return audit
 
 
+class _UnionFind:
+    """Path-compressed disjoint-set structure for pre-split cluster construction."""
+
+    def __init__(self, items: list[str] | tuple[str, ...] = ()) -> None:
+        self._parent: dict[str, str] = {}
+        for item in items:
+            self._parent[item] = item
+
+    def add(self, item: str) -> None:
+        if item not in self._parent:
+            self._parent[item] = item
+
+    def find(self, item: str) -> str:
+        self.add(item)
+        root = item
+        while self._parent[root] != root:
+            root = self._parent[root]
+        while self._parent[item] != root:
+            nxt = self._parent[item]
+            self._parent[item] = root
+            item = nxt
+        return root
+
+    def union(self, a: str, b: str) -> None:
+        ra = self.find(a)
+        rb = self.find(b)
+        if ra == rb:
+            return
+        if ra < rb:
+            self._parent[rb] = ra
+        else:
+            self._parent[ra] = rb
+
+
+_COMMONS_FILE_EXT_RE = re.compile(r"\.(?:jpe?g|png|tiff?|webp|gif)$", re.IGNORECASE)
+_COMMONS_FILE_PREFIX_RE = re.compile(r"^:?(?:file|image|media)\s*:\s*", re.IGNORECASE)
+_DERIVATIVE_TEMPLATES = frozenset(
+    {
+        "cropped",
+        "cropped version",
+        "extracted",
+        "extracted from",
+        "image extracted",
+        "derived from",
+        "retouched",
+        "retouched picture",
+        "superseded",
+        "superseded by",
+        "other version",
+        "other versions",
+        "vector version available",
+        "vva",
+    }
+)
+_OTHER_VERSIONS_PARAM_RE = re.compile(
+    r"\|\s*other[\s_]+versions?(?:\s*\d+)?\s*=",
+    re.IGNORECASE,
+)
+_OTHER_VERSIONS_SECTION_RE = re.compile(
+    r"==\s*other\s+versions?\s*==(.*?)(?=\n==[^=]|\Z)",
+    re.IGNORECASE | re.DOTALL,
+)
+_FILE_REF_RE = re.compile(
+    r"(?:File|Image)\s*:\s*([^|\]{}<>\n\r#]+?\.(?:jpe?g|png|tiff?|webp|gif))",
+    re.IGNORECASE,
+)
+_BARE_IMAGE_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_./:-])([^\s|\[\]{}<>=\n\r#:][^\[\]{}<>|=\n\r#]{1,220}?\.(?:jpe?g|png|tiff?|webp|gif))(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_ACCESSION_PARAM_RE = re.compile(
+    r"\|\s*(?:accession[\s_]*number|inventory[\s_]*number|inv[\s_]*no\.?|object[\s_]*number|object[\s_]*id|catalog(?:ue)?[\s_]*number)\s*=\s*([^\n|}]*)",
+    re.IGNORECASE,
+)
+_ARTWORK_TITLE_PARAM_RE = re.compile(
+    r"\|\s*title\s*=\s*([^\n|}]*(?:\{\{[^}]*\}\}[^\n|}]*)*)",
+    re.IGNORECASE,
+)
+_WIKIDATA_PARAM_RE = re.compile(r"\|\s*wikidata\s*=\s*(Q\d+)\b", re.IGNORECASE)
+_MAPPED_JSON_RE = re.compile(r"<metadata_mapped_json>\s*(\{.*?\})\s*</metadata_mapped_json>", re.DOTALL)
+_MET_ACC_RE = re.compile(
+    r"\bMET\s+(?:ap|es|eg|dt|dp|aps|dr|sc|ep|lc|tr|mm|sf|tp|wa|is)?\s*(\d{2,4}\.\d+(?:\.\d+[a-zA-Z0-9–—-]*)?(?:[a-zA-Z](?:\s*[–—-]\s*[a-zA-Z])?)?)\b",
+    re.IGNORECASE,
+)
+_MET_CAT_RE = re.compile(
+    r"\bMET\s+(DT|DP|ES|EG|APS|AP|DPB|LC|SC|TR|DR|MM|SF|EP|TP|WA|IS)\s*-?\s*(\d{2,7}[a-z]?)\b",
+    re.IGNORECASE,
+)
+_GENERIC_ACC_RE = re.compile(
+    r"\b(\d{2,4}\.\d{1,5}\.\d{1,5}(?:[a-z](?:\s*[–—-]\s*[a-z])?|\.\d+[a-z]?)?)\b",
+    re.IGNORECASE,
+)
+_ISO_DOT_DATE_RE = re.compile(r"^(?:19|20)\d{2}\.(?:0[1-9]|1[0-2])\.(?:0[1-9]|[12]\d|3[01])$")
+_MUSEUM_URL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("met_url", re.compile(r"metmuseum\.org/art/collection/search/(\d+)", re.IGNORECASE)),
+    ("cma_url", re.compile(r"clevelandart\.org/art/(\d+)", re.IGNORECASE)),
+    ("aic_url", re.compile(r"artic\.edu/artworks/(\d+)", re.IGNORECASE)),
+    ("mfa_url", re.compile(r"collections\.mfa\.org/objects/(\d+)", re.IGNORECASE)),
+    ("nga_url", re.compile(r"nga\.gov/collection/art-object-page\.(\d+)", re.IGNORECASE)),
+    ("rijks_url", re.compile(r"rijksmuseum\.nl/[^/\s]+/collection/([A-Z]{2}-[A-Z0-9-]+)", re.IGNORECASE)),
+    ("getty_url", re.compile(r"getty\.edu/art/collection/object/([A-Za-z0-9-]+)", re.IGNORECASE)),
+)
+_MUSEUM_TEMPLATES = frozenset({"artwork", "object", "art photo", "book", "painting", "photograph of artwork"})
+_MUSEUM_INDICATOR_RE = re.compile(
+    r"(artworks with known accession number|metropolitan museum|museum of art|donated to wikimedia commons as part of a project|period room|\bmet\s+(?:dt|dp|es|eg|aps|ap|\d{2}\.))",
+    re.IGNORECASE,
+)
+_GENERIC_OBJECT_NAMES = frozenset(
+    {
+        "untitled",
+        "no title",
+        "unknown",
+        "object",
+        "artwork",
+        "painting",
+        "drawing",
+        "photograph",
+        "interior",
+        "portrait",
+        "landscape",
+        "bowl",
+        "vase",
+        "plate",
+        "chair",
+        "table",
+        "fragment",
+        "figure",
+        "relief",
+        "statue",
+        "coin",
+        "bottle",
+        "cup",
+        "jar",
+        "box",
+        "lamp",
+        "ring",
+        "panel",
+        "tile",
+    }
+)
+_SERIES_MONTH_YEAR_RE = re.compile(
+    r"\b(?:january|february|march|april|may|june|july|august|september|october|november|december|"
+    r"jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\s+(?:1[89]\d{2}|20\d{2})\b",
+    re.IGNORECASE,
+)
+_SERIES_MET_TAIL_RE = re.compile(
+    r"\bmet\s+(?:(?:dt|dp|es|eg|aps|ap|dpb|lc|sc|tr|dr|mm|sf|ep|tp|wa|is)\s*-?\s*\d|\d{2,4}\.\d+).*$",
+    re.IGNORECASE,
+)
+_SERIES_DERIV_SUFFIX_RE = re.compile(
+    r"\b(?:cropped|crop|extracted|extract|retouched|edited|edit|modified|enhanced|restored|adjusted|"
+    r"rotated|resized|scaled|detail|close[\s_-]?up|closeup|zoomed|zoom|hdr|raw|copy|dup|duplicate|"
+    r"version|ver|view|shot|angle|perspective|part|pt|section|sec|fig|figure|plate|pl|img|dsc|dscf|dscn|"
+    r"pxl|sam|mg|dji|gopr|cimg|photo|pic|image|file|no|nr|num|number)\b",
+    re.IGNORECASE,
+)
+_SERIES_DIR_VIEW_RE = re.compile(
+    r"\b(?:north|south|east|west|northeast|northwest|southeast|southwest|front|back|rear|left|right|side)\s+"
+    r"(?:view|shot|angle|perspective|facade)\b",
+    re.IGNORECASE,
+)
+_SERIES_CATALOG_TOKEN_RE = re.compile(r"\b(?:[a-z]{1,4}\d{2,}[a-z0-9]*|v\d+)\b", re.IGNORECASE)
+_SERIES_LEADING_ARTICLE_RE = re.compile(r"^(?:the|a|an)\s+", re.IGNORECASE)
+_LANG_WRAPPER_RE = re.compile(r"^\{\{\s*[a-z]{2,3}(?:-[a-z0-9]+)?\s*\|\s*(?:1\s*=\s*)?(.*)\s*\}\}$", re.IGNORECASE | re.DOTALL)
+
+
+def normalize_commons_filename(name: str) -> str:
+    """Canonicalize a Wikimedia Commons File: title for link matching."""
+    if not isinstance(name, str):
+        return ""
+    s = urllib.parse.unquote(name).strip()
+    s = s.replace("\u200e", "").replace("\u200f", "").replace("\ufeff", "")
+    s = s.strip("[]{}<>\"'` ")
+    s = s.split("|", 1)[0].split("#", 1)[0].strip()
+    s = _COMMONS_FILE_PREFIX_RE.sub("", s)
+    s = s.replace("_", " ")
+    s = re.sub(r"\s+", " ", s).strip(" ,;:.-–—\"'`")
+    if not s or not _COMMONS_FILE_EXT_RE.search(s):
+        return ""
+    return s.lower()
+
+
+def _iter_wiki_templates(text: str):
+    """Yield (normalized_template_name, raw_inner_body) for balanced {{...}} templates."""
+    stack: list[int] = []
+    i = 0
+    n = len(text)
+    while i < n - 1:
+        pair = text[i : i + 2]
+        if pair == "{{":
+            stack.append(i)
+            i += 2
+            continue
+        if pair == "}}" and stack:
+            start = stack.pop()
+            inner = text[start + 2 : i]
+            pipe_idx = inner.find("|")
+            raw_name = inner if pipe_idx < 0 else inner[:pipe_idx]
+            body = "" if pipe_idx < 0 else inner[pipe_idx + 1 :]
+            tmpl_name = re.sub(r"\s+", " ", raw_name.replace("_", " ")).strip().lower()
+            if tmpl_name.startswith("template:"):
+                tmpl_name = tmpl_name[len("template:") :].strip()
+            yield tmpl_name, body
+            i += 2
+            continue
+        i += 1
+
+
+def _split_top_level_pipes(body: str) -> list[str]:
+    parts: list[str] = []
+    buf: list[str] = []
+    brace_depth = 0
+    bracket_depth = 0
+    i = 0
+    n = len(body)
+    while i < n:
+        two = body[i : i + 2]
+        if two == "{{":
+            brace_depth += 1
+            buf.append(two)
+            i += 2
+            continue
+        if two == "}}" and brace_depth > 0:
+            brace_depth -= 1
+            buf.append(two)
+            i += 2
+            continue
+        if two == "[[":
+            bracket_depth += 1
+            buf.append(two)
+            i += 2
+            continue
+        if two == "]]" and bracket_depth > 0:
+            bracket_depth -= 1
+            buf.append(two)
+            i += 2
+            continue
+        ch = body[i]
+        if ch == "|" and brace_depth == 0 and bracket_depth == 0:
+            parts.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+        i += 1
+    parts.append("".join(buf))
+    return parts
+
+
+def _extract_other_versions_values(wikitext: str) -> list[str]:
+    values: list[str] = []
+    if not wikitext:
+        return values
+    # Scan top-level templates (Information, Artwork, Photograph, etc.) for |other versions=.
+    for _, body in _iter_wiki_templates(wikitext):
+        for seg in _split_top_level_pipes(body):
+            eq_idx = seg.find("=")
+            if eq_idx < 0:
+                continue
+            key = seg[:eq_idx].strip().lower().replace("_", " ")
+            key = re.sub(r"\s+", " ", key)
+            if re.fullmatch(r"other versions?(?: \d+)?", key):
+                val = seg[eq_idx + 1 :].strip()
+                if val:
+                    values.append(val)
+    for m in _OTHER_VERSIONS_SECTION_RE.finditer(wikitext):
+        sec = m.group(1).strip()
+        if sec:
+            values.append(sec)
+    return values
+
+
+def _extract_files_from_snippet(snippet: str) -> set[str]:
+    out: set[str] = set()
+    if not snippet:
+        return out
+    for m in _FILE_REF_RE.finditer(snippet):
+        norm = normalize_commons_filename(m.group(1))
+        if norm:
+            out.add(norm)
+    for tmpl_name, body in _iter_wiki_templates(snippet):
+        if tmpl_name in _DERIVATIVE_TEMPLATES or tmpl_name in {"f", "filepath", "file"}:
+            for seg in _split_top_level_pipes(body):
+                val = seg.split("=", 1)[1].strip() if "=" in seg and re.match(r"^[a-z0-9_\s-]{1,24}=", seg.strip(), re.I) else seg.strip()
+                norm = normalize_commons_filename(val)
+                if norm:
+                    out.add(norm)
+    for m in _BARE_IMAGE_FILE_RE.finditer(snippet):
+        norm = normalize_commons_filename(m.group(1))
+        if norm:
+            out.add(norm)
+    return out
+
+
+def extract_commons_linked_files(wikitext: str, *, self_title: str = "") -> set[str]:
+    """Extract normalized Wikimedia Commons filenames linked via other-versions/derivative templates."""
+    if not wikitext:
+        return set()
+    self_norm = normalize_commons_filename(self_title) if self_title else ""
+    linked: set[str] = set()
+    for val in _extract_other_versions_values(wikitext):
+        linked.update(_extract_files_from_snippet(val))
+    for tmpl_name, body in _iter_wiki_templates(wikitext):
+        if tmpl_name in _DERIVATIVE_TEMPLATES:
+            for seg in _split_top_level_pipes(body):
+                if "=" in seg:
+                    k, v = seg.split("=", 1)
+                    if re.fullmatch(r"\s*(?:1|2|3|4|5|6|file|from|image|other|source|parent|orig|original|crop|cropped|extracted|derived|target)\s*", k, re.I):
+                        norm = normalize_commons_filename(v)
+                        if norm:
+                            linked.add(norm)
+                    else:
+                        linked.update(_extract_files_from_snippet(v))
+                else:
+                    norm = normalize_commons_filename(seg)
+                    if norm:
+                        linked.add(norm)
+                    else:
+                        linked.update(_extract_files_from_snippet(seg))
+    if self_norm:
+        linked.discard(self_norm)
+    return linked
+
+
+def _clean_wiki_text(value: str) -> str:
+    s = value.strip()
+    while True:
+        m = _LANG_WRAPPER_RE.match(s)
+        if not m:
+            break
+        s = m.group(1).strip()
+    s = _strip_html(s)
+    s = re.sub(r"\[\[(?:[^|\]]*\|)?([^\]]+)\]\]", r"\1", s)
+    s = re.sub(r"\{\{[^{}]*\}\}", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
+def _normalize_accession_token(raw: str) -> set[str]:
+    out: set[str] = set()
+    s = _clean_wiki_text(raw)
+    s = s.replace("–", "-").replace("—", "-").replace("\u2212", "-")
+    s = re.sub(r"\s+", " ", s).strip(" ,;:.")
+    if not s or len(s) < 3:
+        return out
+    low = s.lower()
+    if low in {"n/a", "none", "unknown", "null", "no", "not known", "unnumbered"}:
+        return out
+    if _ISO_DOT_DATE_RE.match(low):
+        return out
+    compact = re.sub(r"\s*-\s*", "-", low)
+    compact = re.sub(r"\s+", " ", compact)
+    out.add(f"acc:{compact}")
+    # Also attach parent accession stem when trailing sub-part letters exist (e.g. 08.201.1b -> 08.201.1, 06.1335.1a-d -> 06.1335.1).
+    m_base = re.match(r"^(\d{2,4}\.\d+\.\d+)(?:[a-z](?:-[a-z])?|\.\d+[a-z]?)$", compact)
+    if m_base:
+        out.add(f"acc_base:{m_base.group(1)}")
+    return out
+
+
+def extract_museum_accession_ids(
+    title: str,
+    wikitext: str = "",
+    extmetadata: dict[str, str] | None = None,
+) -> set[str]:
+    """Extract canonical museum accession, inventory, catalog, URL, and artwork Wikidata IDs."""
+    em = extmetadata or {}
+    ids: set[str] = set()
+
+    if em.get("AccessionNumber"):
+        ids.update(_normalize_accession_token(str(em["AccessionNumber"])))
+
+    if wikitext:
+        for m in _ACCESSION_PARAM_RE.finditer(wikitext):
+            val = m.group(1).strip()
+            if val:
+                ids.update(_normalize_accession_token(val))
+        for m in _MAPPED_JSON_RE.finditer(wikitext):
+            try:
+                mapped = json.loads(m.group(1))
+            except json.JSONDecodeError:
+                continue
+            if isinstance(mapped, dict):
+                for key in ("accession number", "accession_number", "inventory number", "object number"):
+                    v = mapped.get(key)
+                    if isinstance(v, str) and v.strip():
+                        ids.update(_normalize_accession_token(v))
+        for prefix, pat in _MUSEUM_URL_PATTERNS:
+            for m in pat.finditer(wikitext):
+                ids.add(f"{prefix}:{m.group(1).lower()}")
+        for tmpl_name, body in _iter_wiki_templates(wikitext):
+            if tmpl_name in _MUSEUM_TEMPLATES:
+                mw = _WIKIDATA_PARAM_RE.search("|" + body)
+                if mw:
+                    ids.add(f"wikidata:{mw.group(1).lower()}")
+
+    for text in (title, str(em.get("ImageDescription", "")), str(em.get("Credit", ""))):
+        if not text:
+            continue
+        for m in _MET_ACC_RE.finditer(text):
+            ids.update(_normalize_accession_token(m.group(1)))
+        for m in _MET_CAT_RE.finditer(text):
+            ids.add(f"met_cat:{m.group(1).lower()}{m.group(2).lower()}")
+        for m in _GENERIC_ACC_RE.finditer(text):
+            cand = m.group(1)
+            if not _ISO_DOT_DATE_RE.match(cand):
+                ids.update(_normalize_accession_token(cand))
+    return ids
+
+
+def _is_museum_artwork_record(title: str, wikitext: str, extmetadata: dict[str, str], acc_ids: set[str]) -> bool:
+    if acc_ids:
+        return True
+    if wikitext:
+        for tmpl_name, _ in _iter_wiki_templates(wikitext):
+            if tmpl_name in _MUSEUM_TEMPLATES:
+                return True
+    hay = " ".join(
+        [
+            title,
+            str(extmetadata.get("Categories", "")),
+            str(extmetadata.get("Credit", "")),
+        ]
+    )
+    return bool(_MUSEUM_INDICATOR_RE.search(hay))
+
+
+def extract_museum_object_names(
+    title: str,
+    wikitext: str = "",
+    extmetadata: dict[str, str] | None = None,
+) -> set[str]:
+    """Extract normalized museum object names only for museum/artwork records."""
+    em = extmetadata or {}
+    acc_ids = extract_museum_accession_ids(title, wikitext, em)
+    if not _is_museum_artwork_record(title, wikitext, em, acc_ids):
+        return set()
+    raw_names: list[str] = []
+    if em.get("ObjectName"):
+        raw_names.append(str(em["ObjectName"]))
+    if wikitext:
+        for tmpl_name, body in _iter_wiki_templates(wikitext):
+            if tmpl_name in _MUSEUM_TEMPLATES:
+                mt = _ARTWORK_TITLE_PARAM_RE.search("|" + body)
+                if mt:
+                    raw_names.append(mt.group(1))
+    out: set[str] = set()
+    for raw in raw_names:
+        cleaned = _clean_wiki_text(raw)
+        if not cleaned:
+            continue
+        cleaned = _SERIES_MET_TAIL_RE.sub(" ", cleaned)
+        cleaned = re.sub(r"\([^)]*\)", " ", cleaned)
+        cleaned = re.sub(r"[^a-z0-9]+", " ", cleaned.lower()).strip()
+        cleaned = _SERIES_LEADING_ARTICLE_RE.sub("", cleaned).strip()
+        if not cleaned or cleaned in _GENERIC_OBJECT_NAMES:
+            continue
+        if len(cleaned) >= 8:
+            out.add(f"obj:{cleaned}")
+    return out
+
+
+def normalize_series_stem(title: str) -> str:
+    """Normalize a venue, period-room, or photo-series title stem for pre-split blocking."""
+    stem = re.sub(r"^:?(?:File|Image|Media):", "", str(title), flags=re.IGNORECASE)
+    stem = re.sub(r"\.(?:jpe?g|png|tiff?|webp|gif)$", "", stem, flags=re.IGNORECASE)
+    stem = urllib.parse.unquote(stem).replace("_", " ")
+    stem = _SERIES_MET_TAIL_RE.sub(" ", stem)
+    stem_no_paren = re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", stem)
+    stem = stem_no_paren if re.search(r"[A-Za-z]{3,}", stem_no_paren) else re.sub(r"[()\[\]]", " ", stem)
+    stem = re.sub(r"\b\d{4}[-_/.]\d{1,2}[-_/.]\d{1,2}\b", " ", stem)
+    stem = re.sub(r"\b\d{1,2}[-_/.]\d{1,2}[-_/.]\d{4}\b", " ", stem)
+    stem = re.sub(r"\b\d{1,2}[:.]\d{2}(?:[:.]\d{2})?\b", " ", stem)
+    stem = _SERIES_MONTH_YEAR_RE.sub(" ", stem)
+    stem = _SERIES_DIR_VIEW_RE.sub(" ", stem)
+    stem = _SERIES_DERIV_SUFFIX_RE.sub(" ", stem)
+    stem = _SERIES_CATALOG_TOKEN_RE.sub(" ", stem)
+    stem = re.sub(r"\b[0-9a-f]{7,}\b", " ", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"\b\d+[a-z]?\b", " ", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"[^a-z0-9]+", " ", stem.lower()).strip()
+    stem = _SERIES_LEADING_ARTICLE_RE.sub("", stem).strip()
+    return stem
+
+
+_PREFIX_STOPWORDS = frozenset({"the", "a", "an", "of", "in", "at", "on", "and", "from", "with", "near", "to", "for", "by"})
+_GENERIC_PREFIX_OPENERS = frozenset({"view", "photo", "looking", "facing", "seen", "small", "large", "old", "new", "modern", "typical", "narrow", "wide"})
+
+
+def extract_series_prefix(title: str) -> str:
+    """Extract a 3-content-word venue/series prefix when long enough to identify a shared site or series."""
+    stem = normalize_series_stem(title)
+    toks = [t for t in stem.split() if t not in _PREFIX_STOPWORDS]
+    if len(toks) < 3 or toks[0] in _GENERIC_PREFIX_OPENERS:
+        return ""
+    prefix = " ".join(toks[:3])
+    return prefix if len(prefix) >= 16 else ""
+
+
+def extract_dedup_keys(
+    title: str,
+    wikitext: str = "",
+    extmetadata: dict[str, str] | None = None,
+) -> dict[str, set[str]]:
+    """Extract all non-perceptual pre-split deduplication keys for one Commons file."""
+    em = extmetadata or {}
+    fn = normalize_commons_filename(title)
+    linked = extract_commons_linked_files(wikitext, self_title=title)
+    acc = extract_museum_accession_ids(title, wikitext, em)
+    obj = extract_museum_object_names(title, wikitext, em)
+    series_stem = normalize_series_stem(title)
+    basic_stem = normalize_title_stem(title)
+    stems = set()
+    if len(series_stem) >= 4:
+        stems.add(series_stem)
+    if len(basic_stem) >= 4:
+        stems.add(basic_stem)
+    series_prefix = extract_series_prefix(title)
+    return {
+        "self_filenames": {fn} if fn else set(),
+        "linked_filenames": linked,
+        "accession_ids": acc,
+        "object_names": obj,
+        "series_stems": stems,
+        "series_prefixes": {series_prefix} if series_prefix else set(),
+    }
+
+
+def fetch_commons_metadata(
+    pageids: list[int] | set[int],
+    cache_path: Path,
+    *,
+    batch_size: int = 40,
+    sleep_sec: float = 0.15,
+    api_query_fn=None,
+) -> dict[str, dict[str, Any]]:
+    """Fetch and cache Wikimedia Commons wikitext + extmetadata for all pageids."""
+    query_fn = api_query_fn if api_query_fn is not None else _api_query
+    cache: dict[str, Any] = {"schema_version": 1, "pages": {}, "errors": []}
+    if cache_path.is_file():
+        loaded = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict) and isinstance(loaded.get("pages"), dict):
+            cache = loaded
+            cache.setdefault("errors", [])
+    pages_map: dict[str, dict[str, Any]] = cache["pages"]
+    wanted = sorted({int(pid) for pid in pageids if int(pid) > 0 and str(int(pid)) not in pages_map})
+    if not wanted:
+        return pages_map
+
+    ext_fields = "AccessionNumber|ObjectName|Artist|Credit|ImageDescription|Categories|DateTimeOriginal"
+    errors: list[dict[str, Any]] = list(cache.get("errors", []))
+    total_batches = (len(wanted) + batch_size - 1) // batch_size
+
+    def _save() -> None:
+        cache["errors"] = errors
+        cache["page_count"] = len(pages_map)
+        _write_json_lf(cache_path, cache)
+
+    for b_idx in range(total_batches):
+        chunk = wanted[b_idx * batch_size : (b_idx + 1) * batch_size]
+        if b_idx > 0 and sleep_sec > 0:
+            time.sleep(sleep_sec)
+        try:
+            data = query_fn(
+                {
+                    "action": "query",
+                    "format": "json",
+                    "formatversion": "2",
+                    "pageids": "|".join(str(p) for p in chunk),
+                    "prop": "revisions|imageinfo",
+                    "rvprop": "content",
+                    "rvslots": "main",
+                    "iiprop": "extmetadata",
+                    "iiextmetadatafilter": ext_fields,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001
+            errors.append({"batch": b_idx, "pageids": chunk, "error": repr(exc)})
+            print(f"[warn] commons metadata batch {b_idx + 1}/{total_batches} failed: {exc}", flush=True)
+            continue
+
+        returned_pages = data.get("query", {}).get("pages") or []
+        seen_in_batch: set[int] = set()
+        for page in returned_pages:
+            pid = int(page.get("pageid", -1))
+            if pid <= 0:
+                continue
+            seen_in_batch.add(pid)
+            missing = bool(page.get("missing", False))
+            revs = page.get("revisions") or []
+            wikitext = ""
+            if revs:
+                slot_main = (revs[0].get("slots") or {}).get("main") or {}
+                wikitext = str(slot_main.get("content") or revs[0].get("*") or "")
+            ii_list = page.get("imageinfo") or []
+            raw_em = (ii_list[0].get("extmetadata") or {}) if ii_list else {}
+            em_clean = {
+                k: _strip_html(v.get("value")) if isinstance(v, dict) else _strip_html(v)
+                for k, v in raw_em.items()
+            }
+            pages_map[str(pid)] = {
+                "pageid": pid,
+                "title": str(page.get("title", "")),
+                "missing": missing,
+                "wikitext": wikitext,
+                "extmetadata": em_clean,
+            }
+        for pid in chunk:
+            if pid not in seen_in_batch:
+                pages_map[str(pid)] = {
+                    "pageid": pid,
+                    "title": "",
+                    "missing": True,
+                    "wikitext": "",
+                    "extmetadata": {},
+                }
+        if (b_idx + 1) % 10 == 0 or (b_idx + 1) == total_batches:
+            print(f"[commons-meta] {b_idx + 1}/{total_batches} batches cached (total={len(pages_map)})", flush=True)
+            _save()
+    _save()
+    return pages_map
+
+
+_UNKNOWN_ARTISTS = frozenset({"", "unknown", "anonymous", "unknown artist", "anon", "n/a", "none"})
+
+
+def _normalize_artist_key(raw: str) -> str:
+    s = re.sub(r"\s+", " ", _strip_html(raw).lower()).strip(" ,;:.")
+    return "" if (not s or s in _UNKNOWN_ARTISTS) else s
+
+
+def build_dedup_clusters(
+    records: list[dict[str, Any]],
+    metadata_by_pageid: dict[str, dict[str, Any]] | None = None,
+    *,
+    adjacent_pageid_gap: int = 0,
+) -> dict[str, Any]:
+    """Build transitive pre-split deduplication clusters over Commons records.
+
+    Unions nodes sharing any of:
+      (a) Commons wikitext other-versions / Cropped / Extracted / Derived-from links
+      (b) Museum accession / inventory / catalog / URL / artwork-Wikidata IDs or museum ObjectName
+      (c) Normalized venue / period-room / series title stems and 3-content-word prefixes
+      (d) Exact wikimedia_pageid, raw_file_sha256, srgb_448_sha256, or srgb_768_sha256
+      (e) Optional uploader-batch adjacency: distinct pageids within `adjacent_pageid_gap` sharing the same non-unknown artist
+    """
+    meta_map = metadata_by_pageid or {}
+    uf = _UnionFind()
+    node_keys: dict[str, dict[str, set[str]]] = {}
+    node_artist_by_pid: dict[int, str] = {}
+    key_owners: dict[str, dict[str, list[str]]] = {
+        "other_versions": defaultdict(list),
+        "museum_accession": defaultdict(list),
+        "museum_object_name": defaultdict(list),
+        "series_stem": defaultdict(list),
+        "series_prefix": defaultdict(list),
+        "raw_file_sha256": defaultdict(list),
+        "srgb_448_sha256": defaultdict(list),
+        "srgb_768_sha256": defaultdict(list),
+    }
+
+    for rec in records:
+        pid = int(rec.get("wikimedia_pageid", rec.get("pageid", -1)))
+        node_id = f"pid:{pid}" if pid > 0 else f"rec:{rec.get('parent_id') or rec.get('title')}"
+        uf.add(node_id)
+        meta = meta_map.get(str(pid), {}) if pid > 0 else {}
+        title = str(rec.get("title") or meta.get("title") or "")
+        wikitext = str(meta.get("wikitext") or rec.get("wikitext") or "")
+        extmeta = dict(meta.get("extmetadata") or rec.get("extmetadata") or {})
+        if pid > 0:
+            art = _normalize_artist_key(str(extmeta.get("Artist") or rec.get("artist") or ""))
+            if art and pid not in node_artist_by_pid:
+                node_artist_by_pid[pid] = art
+        keys = extract_dedup_keys(title, wikitext, extmeta)
+        acc_all = set(keys["accession_ids"])
+        obj_all = set(keys["object_names"])
+        ov_all = set(keys["self_filenames"]) | set(keys["linked_filenames"])
+        stems_all = set(keys["series_stems"])
+        prefixes_all = set(keys["series_prefixes"])
+        prev = node_keys.get(node_id)
+        if prev is None:
+            prev = {
+                "other_versions": set(),
+                "museum_accession": set(),
+                "museum_object_name": set(),
+                "series_stem": set(),
+                "series_prefix": set(),
+                "raw_file_sha256": set(),
+                "srgb_448_sha256": set(),
+                "srgb_768_sha256": set(),
+            }
+            node_keys[node_id] = prev
+        for k in ov_all:
+            prev["other_versions"].add(k)
+            key_owners["other_versions"][k].append(node_id)
+        for k in acc_all:
+            prev["museum_accession"].add(k)
+            key_owners["museum_accession"][k].append(node_id)
+        for k in obj_all:
+            prev["museum_object_name"].add(k)
+            key_owners["museum_object_name"][k].append(node_id)
+        for k in stems_all:
+            prev["series_stem"].add(k)
+            key_owners["series_stem"][k].append(node_id)
+        for k in prefixes_all:
+            prev["series_prefix"].add(k)
+            key_owners["series_prefix"][k].append(node_id)
+        for sha_field in ("raw_file_sha256", "srgb_448_sha256", "srgb_768_sha256"):
+            val = rec.get(sha_field)
+            if isinstance(val, str) and val:
+                prev[sha_field].add(val)
+                key_owners[sha_field][val].append(node_id)
+
+    union_reasons: dict[str, int] = {}
+    for reason, owners_map in key_owners.items():
+        merged = 0
+        for owners in owners_map.values():
+            uniq = sorted(set(owners))
+            if len(uniq) > 1:
+                first = uniq[0]
+                for other in uniq[1:]:
+                    if uf.find(first) != uf.find(other):
+                        uf.union(first, other)
+                        merged += 1
+        union_reasons[reason] = merged
+
+    if adjacent_pageid_gap > 0:
+        adj_merged = 0
+        sorted_pids = sorted(node_artist_by_pid)
+        for i, p1 in enumerate(sorted_pids):
+            a1 = node_artist_by_pid[p1]
+            n1 = f"pid:{p1}"
+            for j in range(i + 1, len(sorted_pids)):
+                p2 = sorted_pids[j]
+                if p2 - p1 > adjacent_pageid_gap:
+                    break
+                if node_artist_by_pid[p2] == a1:
+                    n2 = f"pid:{p2}"
+                    if uf.find(n1) != uf.find(n2):
+                        uf.union(n1, n2)
+                        adj_merged += 1
+        union_reasons["adjacent_pageid_same_artist"] = adj_merged
+    else:
+        union_reasons["adjacent_pageid_same_artist"] = 0
+
+    node_to_cluster: dict[str, str] = {}
+    clusters: dict[str, list[str]] = defaultdict(list)
+    for node_id in sorted(node_keys):
+        root = uf.find(node_id)
+        node_to_cluster[node_id] = root
+        clusters[root].append(node_id)
+
+    # Separate fine-grained component maps for exact per-reason audits.
+    ov_uf = _UnionFind(sorted(node_keys))
+    for owners in key_owners["other_versions"].values():
+        uniq = sorted(set(owners))
+        for other in uniq[1:]:
+            ov_uf.union(uniq[0], other)
+    ov_comp = {nid: ov_uf.find(nid) for nid in node_keys}
+
+    return {
+        "node_to_cluster": node_to_cluster,
+        "clusters": dict(clusters),
+        "node_keys": node_keys,
+        "other_versions_component": ov_comp,
+        "union_merges_by_reason": union_reasons,
+        "multi_member_clusters": {k: v for k, v in clusters.items() if len(v) > 1},
+    }
+
+
+def load_historical_parent_records(
+    initial_manifest: Path = DEFAULT_INITIAL_MANIFEST,
+    v2_manifest: Path = DEFAULT_V2_MANIFEST_OUT,
+) -> dict[str, Any]:
+    """Load unique parent metadata records for all 800 historical parents (v5 + v5_colab_v2)."""
+    v5_data = json.loads(initial_manifest.read_text(encoding="utf-8"))
+    v2_data = json.loads(v2_manifest.read_text(encoding="utf-8"))
+    v5_by_pid: dict[int, dict[str, Any]] = {}
+    for e in v5_data["entries"]:
+        pid = int(e["wikimedia_pageid"])
+        if pid not in v5_by_pid:
+            v5_by_pid[pid] = {
+                "study": "v5_initial",
+                "split": str(e["split"]),
+                "stratum": str(e["stratum"]),
+                "parent_id": str(e["parent_id"]),
+                "wikimedia_pageid": pid,
+                "title": str(e["title"]),
+                "raw_file_sha256": str(e.get("raw_file_sha256", "")),
+                "srgb_448_sha256": str(e.get("srgb_448_sha256", "")),
+                "srgb_768_sha256": "",
+            }
+    v2_by_pid: dict[int, dict[str, Any]] = {}
+    v2_srgb448_by_pid: dict[int, str] = {}
+    for e in v2_data["entries"]:
+        if e.get("task") == "natural_448":
+            v2_srgb448_by_pid[int(e["wikimedia_pageid"])] = str(e.get("png_sha256", ""))
+    for e in v2_data["entries"]:
+        if e.get("task") != "natural_768":
+            continue
+        pid = int(e["wikimedia_pageid"])
+        v2_by_pid[pid] = {
+            "study": "v5_colab_v2",
+            "split": str(e["split"]),
+            "stratum": str(e["stratum"]),
+            "parent_id": str(e["parent_id"]),
+            "wikimedia_pageid": pid,
+            "title": str(e["title"]),
+            "raw_file_sha256": str(e.get("raw_file_sha256", "")),
+            "srgb_448_sha256": v2_srgb448_by_pid.get(pid, ""),
+            "srgb_768_sha256": str(e.get("png_sha256", "")),
+            "mirrored": bool(e.get("mirrored", False)),
+            "relpath": str(e.get("relpath", "")),
+        }
+    return {
+        "v5_records": list(v5_by_pid.values()),
+        "v2_records": list(v2_by_pid.values()),
+        "v5_pageids": set(v5_by_pid),
+        "v2_pageids": set(v2_by_pid),
+        "v5_eval_pageids": {p for p, r in v5_by_pid.items() if r["split"] == "v5_eval"},
+        "v2_eval_pageids": {p for p, r in v2_by_pid.items() if r["split"] == "v5_eval"},
+        "v2_by_pageid": v2_by_pid,
+        "all_pageids": set(v5_by_pid) | set(v2_by_pid),
+    }
+
+
+def _check_v3_candidate_cluster_eligibility(
+    pageid: int,
+    cluster_id: str,
+    cluster_roles: dict[str, set[str]],
+    *,
+    for_v5_eval: bool,
+    used_clusters: set[str],
+) -> tuple[bool, str]:
+    """Enforce pre-split historical-exclusion and single-member-per-cluster rules."""
+    if cluster_id in used_clusters:
+        return False, "cluster_already_used_in_v3"
+    roles = cluster_roles.get(cluster_id, set())
+    if for_v5_eval:
+        if "hist_v5" in roles or "hist_v2" in roles:
+            return False, "eval_linked_to_historical_800"
+        return True, "ok"
+    if "hist_v5" in roles:
+        return False, "linked_to_v5_initial"
+    if "hist_v2_eval" in roles:
+        return False, "linked_to_v2_eval"
+    return True, "ok"
+
+
+def _compute_cluster_roles(
+    node_to_cluster: dict[str, str],
+    hist: dict[str, Any],
+) -> dict[str, set[str]]:
+    roles: dict[str, set[str]] = defaultdict(set)
+    for pid in hist["v5_pageids"]:
+        nid = f"pid:{pid}"
+        if nid in node_to_cluster:
+            cid = node_to_cluster[nid]
+            roles[cid].add("hist_v5")
+            if pid in hist["v5_eval_pageids"]:
+                roles[cid].add("hist_v5_eval")
+    for pid in hist["v2_pageids"]:
+        nid = f"pid:{pid}"
+        if nid in node_to_cluster:
+            cid = node_to_cluster[nid]
+            roles[cid].add("hist_v2")
+            if pid in hist["v2_eval_pageids"]:
+                roles[cid].add("hist_v2_eval")
+            else:
+                roles[cid].add("hist_v2_non_eval")
+    return roles
+
+
+def _load_v2_natural_vectors(
+    v2_records: list[dict[str, Any]],
+    v2_cache_root: Path,
+) -> dict[str, Any]:
+    import numpy as np
+    from PIL import Image
+
+    vecs_all = []
+    norms_all = []
+    names_all = []
+    vecs_eval = []
+    norms_eval = []
+    names_eval = []
+    for rec in sorted(v2_records, key=lambda r: r["parent_id"]):
+        png_path = v2_cache_root / rec["relpath"]
+        if not png_path.is_file():
+            raise FileNotFoundError(f"Missing v2 natural_768 PNG: {png_path}")
+        with Image.open(png_path) as im:
+            v = _perceptual_vec16(im.convert("RGB"))
+        n = float(np.linalg.norm(v))
+        if n <= 0.0:
+            raise RuntimeError(f"Zero-norm v2 image vector: {png_path}")
+        vecs_all.append(v)
+        norms_all.append(n)
+        names_all.append(f"v2:{rec['parent_id']}")
+        if rec["split"] == "v5_eval":
+            vecs_eval.append(v)
+            norms_eval.append(n)
+            names_eval.append(f"v2:{rec['parent_id']}")
+    return {
+        "all_vecs": np.stack(vecs_all, axis=0),
+        "all_norms": np.asarray(norms_all, dtype=np.float64),
+        "all_names": names_all,
+        "eval_vecs": np.stack(vecs_eval, axis=0),
+        "eval_norms": np.asarray(norms_eval, dtype=np.float64),
+        "eval_names": names_eval,
+    }
+
+
+def _merge_candidate_ledgers(base_ledger_path: Path, extra_ledger_path: Path | None) -> list[dict[str, Any]]:
+    by_pid: dict[int, dict[str, Any]] = {}
+    if base_ledger_path.is_file():
+        base = json.loads(base_ledger_path.read_text(encoding="utf-8"))
+        for c in base.get("candidates", []):
+            pid = int(c["pageid"])
+            rec = dict(c)
+            rec.setdefault("source_ledger", "base_colab_v5")
+            by_pid[pid] = rec
+    if extra_ledger_path is not None and extra_ledger_path.is_file() and extra_ledger_path.resolve() != base_ledger_path.resolve():
+        extra = json.loads(extra_ledger_path.read_text(encoding="utf-8"))
+        for c in extra.get("candidates", []):
+            pid = int(c["pageid"])
+            if pid not in by_pid:
+                rec = dict(c)
+                rec.setdefault("source_ledger", "v3_fetched")
+                by_pid[pid] = rec
+    return [by_pid[p] for p in sorted(by_pid)]
+
+
+def fetch_v3_candidates(
+    cache_root: Path = DEFAULT_V3_CACHE_ROOT,
+    *,
+    base_ledger_path: Path = DEFAULT_CACHE_ROOT / "raw_candidates.json",
+    initial_manifest: Path = DEFAULT_INITIAL_MANIFEST,
+    initial_processed_dir: Path = DEFAULT_INITIAL_PROCESSED_DIR,
+    v2_manifest: Path = DEFAULT_V2_MANIFEST_OUT,
+    target_new_per_stratum: int = 160,
+    max_per_artist: int = 2,
+    iiurlwidth: int = DEFAULT_IIURLWIDTH,
+    seed: int = DEFAULT_V3_SEED,
+    sleep_sec: float = 0.15,
+) -> dict[str, Any]:
+    """Fetch fresh CC0/PD candidates into colab_v5_v3/raw strictly excluding all 800 historical parents."""
+    bans = load_initial_v5_bans(initial_manifest, initial_processed_dir)
+    hist = load_historical_parent_records(initial_manifest, v2_manifest)
+    base_candidates = _merge_candidate_ledgers(base_ledger_path, None)
+
+    raw_dir = cache_root / "raw"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    ledger_path = cache_root / "raw_candidates.json"
+
+    existing: dict[str, Any] = {}
+    if ledger_path.is_file():
+        existing = json.loads(ledger_path.read_text(encoding="utf-8"))
+    records: list[dict[str, Any]] = list(existing.get("candidates", []))
+    rejected: Counter[str] = Counter(existing.get("rejected_counts", {}))
+    query_failures: list[dict[str, str]] = list(existing.get("query_failures", []))
+
+    seen_pageids: set[int] = (
+        set(hist["all_pageids"])
+        | {int(r["pageid"]) for r in base_candidates}
+        | {int(r["pageid"]) for r in records}
+    )
+    seen_sha256: set[str] = (
+        set(bans["raw_file_sha256"])
+        | {str(r["raw_file_sha256"]) for r in hist["v2_records"] if r.get("raw_file_sha256")}
+        | {str(r["raw_file_sha256"]) for r in base_candidates if r.get("raw_file_sha256")}
+        | {str(r["raw_file_sha256"]) for r in records if r.get("raw_file_sha256")}
+    )
+    seen_stems: set[str] = set()
+    for t in [r["title"] for r in hist["v5_records"]] + [r["title"] for r in hist["v2_records"]] + [r["title"] for r in base_candidates] + [r["title"] for r in records]:
+        for s in (normalize_title_stem(t), normalize_series_stem(t)):
+            if s:
+                seen_stems.add(s)
+
+    artist_counts: Counter[str] = Counter()
+    for r in base_candidates + records:
+        an = str(r.get("artist_norm", ""))
+        if an:
+            artist_counts[f"{r['stratum']}::{an}"] += 1
+    stratum_counts: Counter[str] = Counter(r["stratum"] for r in records)
+
+    rng = random.Random(seed)
+
+    def save_ledger() -> None:
+        _write_json_lf(
+            ledger_path,
+            {
+                "dataset_id": DATASET_ID_V3,
+                "seed": seed,
+                "target_new_per_stratum": target_new_per_stratum,
+                "max_per_artist": max_per_artist,
+                "iiurlwidth": iiurlwidth,
+                "stratum_counts": dict(stratum_counts),
+                "rejected_counts": dict(rejected),
+                "query_failures": query_failures,
+                "candidates": records,
+            },
+        )
+
+    for stratum in STRATA:
+        queries = list(SEARCH_QUERIES[stratum])
+        rng.shuffle(queries)
+        offsets = {q: 0 for q in queries}
+        exhausted: set[str] = set()
+        pass_idx = 0
+        while stratum_counts[stratum] < target_new_per_stratum and len(exhausted) < len(queries) and pass_idx < 12:
+            pass_idx += 1
+            for query in queries:
+                if stratum_counts[stratum] >= target_new_per_stratum:
+                    break
+                if query in exhausted:
+                    continue
+                offset = offsets[query]
+                try:
+                    data = _api_query(
+                        {
+                            "action": "query",
+                            "format": "json",
+                            "generator": "search",
+                            "gsrsearch": query,
+                            "gsrnamespace": "6",
+                            "gsrlimit": "30",
+                            "gsroffset": str(offset),
+                            "prop": "imageinfo",
+                            "iiprop": "url|size|mime|extmetadata",
+                            "iiurlwidth": str(iiurlwidth),
+                            "iiextmetadatafilter": "LicenseShortName|LicenseUrl|Artist|Credit|Categories",
+                        }
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    query_failures.append({"stratum": stratum, "query": query, "offset": str(offset), "error": repr(exc)})
+                    exhausted.add(query)
+                    print(f"[warn] v3 fetch API failed {stratum} {query} offset={offset}: {exc}", flush=True)
+                    time.sleep(1.5)
+                    continue
+                pages = list((data.get("query", {}).get("pages") or {}).values())
+                if not pages:
+                    exhausted.add(query)
+                    continue
+                offsets[query] = offset + len(pages)
+                if "continue" not in data:
+                    exhausted.add(query)
+                pages.sort(key=lambda p: int(p.get("pageid", 0)))
+                rng.shuffle(pages)
+
+                for page in pages:
+                    if stratum_counts[stratum] >= target_new_per_stratum:
+                        break
+                    pageid = int(page.get("pageid", -1))
+                    if pageid <= 0 or pageid in seen_pageids:
+                        continue
+                    title = str(page.get("title", ""))
+                    ii_list = page.get("imageinfo") or []
+                    if not ii_list:
+                        continue
+                    ii = ii_list[0]
+                    mime = str(ii.get("mime", "")).lower()
+                    if mime not in ALLOWED_MIMES:
+                        rejected["non_photo_title"] += 1
+                        continue
+                    orig_w = int(ii.get("width", 0) or 0)
+                    orig_h = int(ii.get("height", 0) or 0)
+                    if orig_w < IMAGE_SIDE_MAIN or orig_h < IMAGE_SIDE_MAIN:
+                        rejected["too_small"] += 1
+                        continue
+                    if max(orig_w / orig_h, orig_h / orig_w) > MAX_ASPECT_RATIO:
+                        rejected["too_small"] += 1
+                        continue
+                    em = ii.get("extmetadata") or {}
+                    lic_short = _strip_html((em.get("LicenseShortName") or {}).get("value"))
+                    if lic_short != "CC0":
+                        rejected["license_mismatch"] += 1
+                        continue
+                    categories = _strip_html((em.get("Categories") or {}).get("value"))
+                    if _is_non_photo_metadata(title, categories):
+                        rejected["non_photo_title"] += 1
+                        continue
+                    stem = normalize_title_stem(title)
+                    s_stem = normalize_series_stem(title)
+                    if not stem or len(stem) < 4 or not s_stem or len(s_stem) < 4:
+                        rejected["non_photo_title"] += 1
+                        continue
+                    if stem in seen_stems or s_stem in seen_stems:
+                        rejected["series_stem_dup"] += 1
+                        continue
+                    artist = _strip_html((em.get("Artist") or {}).get("value"))
+                    artist_norm = re.sub(r"\s+", " ", artist.lower()).strip()
+                    if artist_norm and artist_counts[f"{stratum}::{artist_norm}"] >= max_per_artist:
+                        continue
+                    thumb_w = int(ii.get("thumbwidth", 0) or 0)
+                    thumb_h = int(ii.get("thumbheight", 0) or 0)
+                    thumb_url = ii.get("thumburl")
+                    orig_url = ii.get("url")
+                    if thumb_url and thumb_w >= IMAGE_SIDE_MAIN and thumb_h >= IMAGE_SIDE_MAIN:
+                        dl_url = str(thumb_url)
+                        dl_kind = f"thumb_{iiurlwidth}"
+                    elif orig_url and max(orig_w, orig_h) <= MAX_ORIG_FALLBACK_SIDE:
+                        dl_url = str(orig_url)
+                        dl_kind = "original"
+                    else:
+                        rejected["too_small"] += 1
+                        continue
+                    ext = ".png" if mime == "image/png" else ".jpg"
+                    if dl_kind.startswith("thumb_") and ".jpg" in dl_url.lower().split("?")[0]:
+                        ext = ".jpg"
+                    raw_path = raw_dir / f"{stratum}_{pageid}{ext}"
+                    try:
+                        if raw_path.is_file() and raw_path.stat().st_size > 0:
+                            raw_bytes = raw_path.read_bytes()
+                        else:
+                            time.sleep(sleep_sec)
+                            raw_bytes = _http_get_bytes(dl_url, timeout=30.0, max_retries=4)
+                            raw_path.write_bytes(raw_bytes)
+                    except Exception as exc:  # noqa: BLE001
+                        rejected["download_error"] += 1
+                        print(f"[warn] v3 download failed {pageid}: {exc}", flush=True)
+                        continue
+                    if len(raw_bytes) < 4096:
+                        rejected["download_error"] += 1
+                        raw_path.unlink(missing_ok=True)
+                        continue
+                    raw_sha = _sha256_bytes(raw_bytes)
+                    if raw_sha in seen_sha256:
+                        rejected["sha_dup"] += 1
+                        raw_path.unlink(missing_ok=True)
+                        continue
+                    rec = {
+                        "stratum": stratum,
+                        "pageid": pageid,
+                        "title": title,
+                        "title_stem": stem,
+                        "series_stem": s_stem,
+                        "license": lic_short,
+                        "license_url": _strip_html((em.get("LicenseUrl") or {}).get("value")),
+                        "artist": artist,
+                        "artist_norm": artist_norm,
+                        "credit": _strip_html((em.get("Credit") or {}).get("value")),
+                        "mime": mime,
+                        "orig_width": orig_w,
+                        "orig_height": orig_h,
+                        "download_kind": dl_kind,
+                        "download_url": dl_url,
+                        "source_url": str(ii.get("descriptionurl", f"https://commons.wikimedia.org/?curid={pageid}")),
+                        "raw_path": str(raw_path),
+                        "raw_file_sha256": raw_sha,
+                        "raw_file_bytes": len(raw_bytes),
+                        "query": query,
+                        "source_ledger": "v3_fetched",
+                    }
+                    records.append(rec)
+                    seen_pageids.add(pageid)
+                    seen_sha256.add(raw_sha)
+                    seen_stems.add(stem)
+                    seen_stems.add(s_stem)
+                    if artist_norm:
+                        artist_counts[f"{stratum}::{artist_norm}"] += 1
+                    stratum_counts[stratum] += 1
+                    if stratum_counts[stratum] % 25 == 0 or stratum_counts[stratum] == target_new_per_stratum:
+                        print(f"[fetch-v3] {stratum}: {stratum_counts[stratum]}/{target_new_per_stratum}", flush=True)
+                        save_ledger()
+        print(f"[fetch-v3] finished stratum={stratum}: {stratum_counts[stratum]}/{target_new_per_stratum}", flush=True)
+    save_ledger()
+    return {
+        "dataset_id": DATASET_ID_V3,
+        "stratum_counts": dict(stratum_counts),
+        "rejected_counts": dict(rejected),
+        "query_failures": query_failures,
+        "candidates": records,
+    }
+
+
+def build_v3_dataset(
+    cache_root: Path = DEFAULT_V3_CACHE_ROOT,
+    manifest_out: Path = DEFAULT_V3_MANIFEST_OUT,
+    audit_out: Path = DEFAULT_V3_AUDIT_OUT,
+    *,
+    base_ledger_path: Path = DEFAULT_CACHE_ROOT / "raw_candidates.json",
+    extra_ledger_path: Path | None = None,
+    initial_manifest: Path = DEFAULT_INITIAL_MANIFEST,
+    initial_processed_dir: Path = DEFAULT_INITIAL_PROCESSED_DIR,
+    v2_manifest: Path = DEFAULT_V2_MANIFEST_OUT,
+    v2_cache_root: Path = DEFAULT_V2_CACHE_ROOT,
+    commons_cache_path: Path | None = None,
+    dedup_commons_api: bool = True,
+    seed: int = DEFAULT_V3_SEED,
+    cosine_threshold: float = COSINE_SIM_MAX,
+    mean_abs_diff_threshold: float = MEAN_ABS_DIFF_MIN,
+    skip_tarballs: bool = False,
+) -> dict[str, Any]:
+    """Build pre-split deduplicated V5-07 v3 dataset (v2 stimuli) with brand-new v5_eval."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    cache_root.mkdir(parents=True, exist_ok=True)
+    if commons_cache_path is None:
+        commons_cache_path = cache_root / "commons_metadata_cache.json"
+    if extra_ledger_path is None:
+        cand_extra = cache_root / "raw_candidates.json"
+        extra_ledger_path = cand_extra if cand_extra.is_file() else None
+
+    bans = load_initial_v5_bans(initial_manifest, initial_processed_dir)
+    hist = load_historical_parent_records(initial_manifest, v2_manifest)
+    v2_vecs = _load_v2_natural_vectors(hist["v2_records"], v2_cache_root)
+    candidates = _merge_candidate_ledgers(base_ledger_path, extra_ledger_path)
+    if not candidates:
+        raise FileNotFoundError(f"No candidates found in {base_ledger_path} / {extra_ledger_path}")
+
+    all_pageids = set(hist["all_pageids"]) | {int(c["pageid"]) for c in candidates}
+    if dedup_commons_api:
+        meta_map = fetch_commons_metadata(sorted(all_pageids), commons_cache_path)
+    elif commons_cache_path.is_file():
+        loaded = json.loads(commons_cache_path.read_text(encoding="utf-8"))
+        meta_map = loaded.get("pages", {})
+    else:
+        meta_map = {}
+
+    # Build transitive pre-split deduplication graph over ALL 800 historical parents + ALL candidates.
+    graph_records: list[dict[str, Any]] = []
+    graph_records.extend(hist["v5_records"])
+    graph_records.extend(hist["v2_records"])
+    for c in candidates:
+        graph_records.append(
+            {
+                "wikimedia_pageid": int(c["pageid"]),
+                "title": str(c["title"]),
+                "raw_file_sha256": str(c.get("raw_file_sha256", "")),
+                "srgb_448_sha256": "",
+                "srgb_768_sha256": "",
+            }
+        )
+    cluster_info = build_dedup_clusters(
+        graph_records,
+        meta_map,
+        adjacent_pageid_gap=DEFAULT_ADJACENT_PAGEID_GAP,
+    )
+    node_to_cluster = cluster_info["node_to_cluster"]
+    node_keys = cluster_info["node_keys"]
+    ov_comp = cluster_info["other_versions_component"]
+    cluster_roles = _compute_cluster_roles(node_to_cluster, hist)
+
+    # Also build exact SHA ban sets for historical subsets.
+    hist_v5_raw_sha = set(bans["raw_file_sha256"])
+    hist_v2_eval_raw_sha = {r["raw_file_sha256"] for r in hist["v2_records"] if r["split"] == "v5_eval" and r.get("raw_file_sha256")}
+    hist_all_raw_sha = hist_v5_raw_sha | {r["raw_file_sha256"] for r in hist["v2_records"] if r.get("raw_file_sha256")}
+    hist_all_srgb448_sha = set(bans["srgb_448_sha256"]) | {r["srgb_448_sha256"] for r in hist["v2_records"] if r.get("srgb_448_sha256")}
+    hist_v2_eval_srgb448_sha = {r["srgb_448_sha256"] for r in hist["v2_records"] if r["split"] == "v5_eval" and r.get("srgb_448_sha256")}
+    hist_all_srgb768_sha = {r["srgb_768_sha256"] for r in hist["v2_records"] if r.get("srgb_768_sha256")}
+    hist_v2_eval_srgb768_sha = {r["srgb_768_sha256"] for r in hist["v2_records"] if r["split"] == "v5_eval" and r.get("srgb_768_sha256")}
+
+    rejected: Counter[str] = Counter()
+    rejected_examples: dict[str, list[str]] = defaultdict(list)
+
+    def note_reject(reason: str, detail: str) -> None:
+        rejected[reason] += 1
+        if len(rejected_examples[reason]) < 12:
+            rejected_examples[reason].append(detail)
+
+    used_clusters: set[str] = set()
+    used_pageids: set[int] = set()
+    used_raw_sha: set[str] = set()
+    used_srgb448_sha: set[str] = set()
+    used_srgb768_sha: set[str] = set()
+    accepted_v3_vecs: list[Any] = []
+    accepted_v3_norms: list[Any] = []
+
+    def _try_accept_candidate(cand: dict[str, Any], *, for_v5_eval: bool) -> dict[str, Any] | None:
+        pageid = int(cand["pageid"])
+        if pageid in used_pageids:
+            note_reject("dup_pageid", str(pageid))
+            return None
+        lic = str(cand.get("license", ""))
+        if lic not in ALLOWED_LICENSES:
+            note_reject("license_mismatch", f"{pageid}:{lic}")
+            return None
+        nid = f"pid:{pageid}"
+        cid = node_to_cluster[nid]
+        ok_cl, cl_reason = _check_v3_candidate_cluster_eligibility(
+            pageid, cid, cluster_roles, for_v5_eval=for_v5_eval, used_clusters=used_clusters
+        )
+        if not ok_cl:
+            note_reject(cl_reason, f"{pageid}:{cand.get('title','')[:60]}")
+            return None
+        raw_path = Path(cand["raw_path"])
+        if not raw_path.is_file():
+            note_reject("missing_raw_file", f"{pageid}:{raw_path}")
+            return None
+        raw_sha = _sha256_file(raw_path)
+        if raw_sha in used_raw_sha:
+            note_reject("dup_raw_sha", str(pageid))
+            return None
+        if for_v5_eval and raw_sha in hist_all_raw_sha:
+            note_reject("eval_hist_raw_sha", str(pageid))
+            return None
+        if (not for_v5_eval) and (raw_sha in hist_v5_raw_sha or raw_sha in hist_v2_eval_raw_sha):
+            note_reject("banned_raw_sha", str(pageid))
+            return None
+
+        try:
+            crop_sq = load_validated_srgb_rgb(
+                raw_path, side=None, min_side=IMAGE_SIDE_MAIN, max_aspect=MAX_ASPECT_RATIO, center_square=True
+            )
+        except Exception as exc:  # noqa: BLE001
+            note_reject("corrupt_icc_or_size", f"{pageid}:{type(exc).__name__}:{exc}")
+            return None
+
+        rgb_768 = crop_sq.resize((IMAGE_SIDE_MAIN, IMAGE_SIDE_MAIN), Image.Resampling.BICUBIC)
+        rgb_448 = crop_sq.resize((IMAGE_SIDE_DEV_SMALL, IMAGE_SIDE_DEV_SMALL), Image.Resampling.BICUBIC)
+        is_color, color_stats = _is_color_photo(rgb_768)
+        if not is_color:
+            note_reject("grayscale_or_tie", f"{pageid}:color={color_stats}")
+            return None
+
+        oracle_768 = preflight.quadrant_pixel_features(np.asarray(rgb_768, dtype=np.uint8))
+        oracle_448 = preflight.quadrant_pixel_features(np.asarray(rgb_448, dtype=np.uint8))
+        if any(oracle_768[f]["tie"] for f in FEATURES) or any(oracle_448[f]["tie"] for f in FEATURES):
+            note_reject("grayscale_or_tie", f"{pageid}:tie")
+            return None
+
+        buf768 = io.BytesIO()
+        rgb_768.save(buf768, format="PNG", compress_level=6)
+        sha768 = _sha256_bytes(buf768.getvalue())
+        buf448 = io.BytesIO()
+        rgb_448.save(buf448, format="PNG", compress_level=6)
+        sha448 = _sha256_bytes(buf448.getvalue())
+        if sha768 in used_srgb768_sha or sha448 in used_srgb448_sha:
+            note_reject("dup_srgb_sha", str(pageid))
+            return None
+        if for_v5_eval and (sha768 in hist_all_srgb768_sha or sha448 in hist_all_srgb448_sha):
+            note_reject("eval_hist_srgb_sha", str(pageid))
+            return None
+        if (not for_v5_eval) and (
+            sha448 in bans["srgb_448_sha256"]
+            or sha448 in hist_v2_eval_srgb448_sha
+            or sha768 in hist_v2_eval_srgb768_sha
+        ):
+            note_reject("banned_srgb_sha", str(pageid))
+            return None
+
+        vec448 = _perceptual_vec16(rgb_448)
+        norm448 = float(np.linalg.norm(vec448))
+        vec768 = _perceptual_vec16(rgb_768)
+        norm768 = float(np.linalg.norm(vec768))
+        rgb_768_mir = ImageOps.mirror(rgb_768)
+        vec768_m = _perceptual_vec16(rgb_768_mir)
+        norm768_m = float(np.linalg.norm(vec768_m))
+        if norm448 <= 0.0 or norm768 <= 0.0 or norm768_m <= 0.0:
+            note_reject("grayscale_or_tie", f"{pageid}:zero_norm")
+            return None
+
+        bank_parts_v = [bans["vecs"], v2_vecs["all_vecs"] if for_v5_eval else v2_vecs["eval_vecs"]]
+        bank_parts_n = [bans["norms"], v2_vecs["all_norms"] if for_v5_eval else v2_vecs["eval_norms"]]
+        if accepted_v3_vecs:
+            bank_parts_v.append(np.concatenate(accepted_v3_vecs, axis=0))
+            bank_parts_n.append(np.concatenate(accepted_v3_norms, axis=0))
+        all_vecs = np.concatenate(bank_parts_v, axis=0)
+        all_norms = np.concatenate(bank_parts_n, axis=0)
+        for tag, vec, nrm in (("448", vec448, norm448), ("768", vec768, norm768), ("768m", vec768_m, norm768_m)):
+            is_dup, mx_cos, mn_mad, _ = check_perceptual_duplicate(
+                vec, nrm, all_vecs, all_norms, cosine_max=cosine_threshold, mad_min=mean_abs_diff_threshold
+            )
+            if is_dup:
+                note_reject(
+                    "eval_perceptual_near_dup" if for_v5_eval else "perceptual_near_dup",
+                    f"{pageid}:{tag}:cos={mx_cos:.4f},mad={mn_mad:.2f}",
+                )
+                return None
+
+        used_clusters.add(cid)
+        used_pageids.add(pageid)
+        used_raw_sha.add(raw_sha)
+        used_srgb448_sha.add(sha448)
+        used_srgb768_sha.add(sha768)
+        accepted_v3_vecs.append(np.stack([vec768, vec768_m], axis=0))
+        accepted_v3_norms.append(np.asarray([norm768, norm768_m], dtype=np.float64))
+
+        item = dict(cand)
+        item["raw_file_sha256"] = raw_sha
+        item["title_stem"] = normalize_title_stem(str(cand["title"]))
+        item["series_stem"] = normalize_series_stem(str(cand["title"]))
+        item["dedup_cluster_id"] = cid
+        item["other_versions_component"] = ov_comp[nid]
+        item["_oracle_768_unmirrored"] = oracle_768
+        item["_color_stats"] = color_stats
+        return item
+
+    rng = random.Random(seed)
+    cands_by_pid = {int(c["pageid"]): c for c in candidates}
+    split_parents: dict[str, list[dict[str, Any]]] = {sp: [] for sp in SPLIT_PARENT_TARGETS}
+
+    # 1. Select brand-new v5_eval (128: indoor=43, street=43, nature=42) strictly outside ALL 800 historical clusters.
+    for stratum in STRATA:
+        needed = SPLIT_PARENT_TARGETS["v5_eval"][stratum]
+        pool = [
+            c
+            for c in candidates
+            if c.get("stratum") == stratum
+            and int(c["pageid"]) not in hist["all_pageids"]
+        ]
+        cc0 = sorted([c for c in pool if c.get("license") == "CC0"], key=lambda r: int(r["pageid"]))
+        other = sorted([c for c in pool if c.get("license") != "CC0"], key=lambda r: int(r["pageid"]))
+        rng.shuffle(cc0)
+        rng.shuffle(other)
+        for cand in cc0 + other:
+            if sum(1 for r in split_parents["v5_eval"] if r["stratum"] == stratum) >= needed:
+                break
+            acc = _try_accept_candidate(cand, for_v5_eval=True)
+            if acc is not None:
+                acc["split"] = "v5_eval"
+                acc["reused_from_v2_parent_id"] = None
+                acc["origin"] = "newly_fetched" if cand.get("source_ledger") == "v3_fetched" else "unused_raw_cache"
+                split_parents["v5_eval"].append(acc)
+        got = sum(1 for r in split_parents["v5_eval"] if r["stratum"] == stratum)
+        if got < needed:
+            raise RuntimeError(
+                f"Insufficient brand-new v5_eval parents for stratum={stratum}: {got}/{needed}; rejected={dict(rejected)}"
+            )
+        print(f"[select-v3] v5_eval {stratum}: {got}/{needed}", flush=True)
+
+    # 2. Reuse clean v2 train/dev/smoke parents first (priority: train -> dev -> smoke; at most 1 per cluster).
+    v2_by_pid = hist["v2_by_pageid"]
+    for sp in ("train", "dev", "smoke"):
+        reusable = sorted(
+            [r for r in hist["v2_records"] if r["split"] == sp],
+            key=lambda r: (r["stratum"], r["parent_id"]),
+        )
+        for r in reusable:
+            pid = int(r["wikimedia_pageid"])
+            stratum = r["stratum"]
+            if sum(1 for x in split_parents[sp] if x["stratum"] == stratum) >= SPLIT_PARENT_TARGETS[sp][stratum]:
+                continue
+            cand = cands_by_pid.get(pid)
+            if cand is None:
+                note_reject("v2_reuse_missing_from_ledger", f"{sp}:{pid}")
+                continue
+            acc = _try_accept_candidate(cand, for_v5_eval=False)
+            if acc is not None:
+                acc["split"] = sp
+                acc["reused_from_v2_parent_id"] = v2_by_pid[pid]["parent_id"]
+                acc["origin"] = f"reused_v2_{sp}"
+                split_parents[sp].append(acc)
+
+    # 3. Fill remaining train/dev/smoke slots from unused/newly fetched CC0 candidates.
+    filler_by_stratum: dict[str, list[dict[str, Any]]] = {}
+    for stratum in STRATA:
+        pool = [
+            c
+            for c in candidates
+            if c.get("stratum") == stratum and int(c["pageid"]) not in used_pageids and int(c["pageid"]) not in hist["all_pageids"]
+        ]
+        cc0 = sorted([c for c in pool if c.get("license") == "CC0"], key=lambda r: int(r["pageid"]))
+        other = sorted([c for c in pool if c.get("license") != "CC0"], key=lambda r: int(r["pageid"]))
+        rng.shuffle(cc0)
+        rng.shuffle(other)
+        filler_by_stratum[stratum] = cc0 + other
+
+    filler_idx = {s: 0 for s in STRATA}
+    for sp in ("train", "dev", "smoke"):
+        for stratum in STRATA:
+            needed = SPLIT_PARENT_TARGETS[sp][stratum]
+            pool = filler_by_stratum[stratum]
+            while sum(1 for x in split_parents[sp] if x["stratum"] == stratum) < needed:
+                if filler_idx[stratum] >= len(pool):
+                    got = sum(1 for x in split_parents[sp] if x["stratum"] == stratum)
+                    raise RuntimeError(
+                        f"Insufficient parents for {sp}/{stratum}: {got}/{needed}; rejected={dict(rejected)}"
+                    )
+                cand = pool[filler_idx[stratum]]
+                filler_idx[stratum] += 1
+                acc = _try_accept_candidate(cand, for_v5_eval=False)
+                if acc is not None:
+                    acc["split"] = sp
+                    acc["reused_from_v2_parent_id"] = None
+                    acc["origin"] = "newly_fetched" if cand.get("source_ledger") == "v3_fetched" else "unused_raw_cache"
+                    split_parents[sp].append(acc)
+        print(
+            f"[select-v3] {sp}: {len(split_parents[sp])}/{sum(SPLIT_PARENT_TARGETS[sp].values())} "
+            f"(origins={dict(Counter(x['origin'] for x in split_parents[sp]))})",
+            flush=True,
+        )
+
+    # Clean output image dirs under cache_root so cache strictly matches manifest.
+    for sub_name in ("natural_768", "controlled_768", "natural_448", "controlled_448"):
+        d = cache_root / sub_name
+        d.mkdir(parents=True, exist_ok=True)
+        for old in d.glob("*.png"):
+            old.unlink()
+
+    print("[build-v3] loading pinned Qwen3.8-27B and Gemma4-12B image processors (CPU)...", flush=True)
+    qwen_ip, gemma_ip = _load_pinned_image_processors()
+
+    cfg_v2 = _get_stimulus_config("v2")
+    manifest_entries: list[dict[str, Any]] = []
+    natural_768_vecs: dict[str, Any] = {}
+    used_png_sha: set[str] = set()
+    used_srgb448_sha_all: set[str] = set(bans["srgb_448_sha256"]) | hist_v2_eval_srgb448_sha
+    dev_rgb_hashes: dict[str, dict[str, str]] = {
+        "natural_768": {},
+        "controlled_768": {},
+        "natural_448": {},
+        "controlled_448": {},
+    }
+    eval_rgb_hashes: dict[str, dict[str, str]] = {
+        "natural_768": {},
+        "controlled_768": {},
+    }
+    attempt_hist: Counter[int] = Counter()
+    converged_count = 0
+    all_ctrl_iters: list[int] = []
+
+    for split_name in SPLIT_PARENT_TARGETS:
+        parents = split_parents[split_name]
+        parents.sort(key=lambda r: (r["stratum"], int(r["pageid"])))
+
+        tier_rng = random.Random(f"tiers::{seed}::{split_name}")
+        tier_by_pageid: dict[int, str] = {}
+        for stratum in STRATA:
+            st_parents = [p for p in parents if p["stratum"] == stratum]
+            tier_rng.shuffle(st_parents)
+            cursor = 0
+            for tier_name in TIER_NAMES:
+                take = SPLIT_TIER_STRATUM_TARGETS[split_name][tier_name][stratum]
+                for p in st_parents[cursor : cursor + take]:
+                    tier_by_pageid[int(p["pageid"])] = tier_name
+                cursor += take
+            assert cursor == len(st_parents)
+
+        perm_by_pageid: dict[int, dict[str, str]] = {}
+        for tier_name in TIER_NAMES:
+            tier_parents = [p for p in parents if tier_by_pageid[int(p["pageid"])] == tier_name]
+            perms = generate_latin_square_assignments(
+                len(tier_parents), seed=seed + sum(ord(ch) for ch in f"{split_name}:{tier_name}")
+            )
+            p_rng = random.Random(f"perm_order::{seed}::{split_name}::{tier_name}")
+            p_rng.shuffle(tier_parents)
+            for p, perm in zip(tier_parents, perms):
+                perm_by_pageid[int(p["pageid"])] = perm
+
+        mirror_flags = _balance_horizontal_mirrors(
+            [p["_oracle_768_unmirrored"] for p in parents],
+            seed=seed + sum(ord(ch) for ch in split_name),
+        )
+
+        for idx, parent in enumerate(parents):
+            mirrored = mirror_flags[idx]
+            pageid = int(parent["pageid"])
+            stratum = parent["stratum"]
+            tier_name = tier_by_pageid[pageid]
+            assigned_perm = perm_by_pageid[pageid]
+            parent_id = f"P_c5v3_{split_name}_{stratum}_{idx:03d}"
+            raw_path = Path(parent["raw_path"])
+
+            crop_sq = load_validated_srgb_rgb(
+                raw_path, side=None, min_side=IMAGE_SIDE_MAIN, max_aspect=MAX_ASPECT_RATIO, center_square=True
+            )
+            if mirrored:
+                crop_sq = ImageOps.mirror(crop_sq)
+            crop_sq.info.pop("icc_profile", None)
+
+            nat_768 = crop_sq.resize((IMAGE_SIDE_MAIN, IMAGE_SIDE_MAIN), Image.Resampling.BICUBIC)
+            nat_768.info.pop("icc_profile", None)
+            nat_768_rel = f"natural_768/{parent_id}_n768.png"
+            nat_768_path = cache_root / nat_768_rel
+            nat_768_sha = _save_lossless_png(nat_768, nat_768_path)
+            if nat_768_sha in used_png_sha:
+                raise RuntimeError(f"Duplicate PNG sha256 for {nat_768_rel}")
+            used_png_sha.add(nat_768_sha)
+
+            with Image.open(nat_768_path) as im_chk:
+                nat_768_arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+                natural_768_vecs[parent_id] = _perceptual_vec16(im_chk.convert("RGB"))
+            nat_768_rgb_sha = _sha256_bytes(nat_768_arr.tobytes())
+            nat_768_oracle = preflight.quadrant_pixel_features(nat_768_arr)
+            if any(nat_768_oracle[f]["tie"] for f in FEATURES):
+                raise RuntimeError(f"Unexpected tie in {nat_768_rel}")
+            nat_768_proc = _verify_image_with_processors(nat_768_path, nat_768_oracle, qwen_ip, gemma_ip)
+            if split_name == "dev":
+                dev_rgb_hashes["natural_768"][f"{parent_id}_n768"] = nat_768_rgb_sha
+            elif split_name == "v5_eval":
+                eval_rgb_hashes["natural_768"][f"{parent_id}_n768"] = nat_768_rgb_sha
+
+            ctrl_768, _, ctrl_meta = build_controlled_stimulus(
+                nat_768, assigned_perm, tier_name, parent_id, seed, stimulus_version="v2"
+            )
+            converged_count += int(bool(ctrl_meta["converged"]))
+            attempt_hist[int(ctrl_meta.get("attempt_index", 1))] += 1
+            all_ctrl_iters.append(int(ctrl_meta["iterations"]))
+            ctrl_768_rel = f"controlled_768/{parent_id}_c768.png"
+            ctrl_768_path = cache_root / ctrl_768_rel
+            ctrl_768_sha = _save_lossless_png(ctrl_768, ctrl_768_path)
+            if ctrl_768_sha in used_png_sha:
+                raise RuntimeError(f"Duplicate PNG sha256 for {ctrl_768_rel}")
+            used_png_sha.add(ctrl_768_sha)
+            with Image.open(ctrl_768_path) as im_chk:
+                ctrl_768_arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+            ctrl_768_rgb_sha = _sha256_bytes(ctrl_768_arr.tobytes())
+            ctrl_768_oracle_rt = preflight.quadrant_pixel_features(ctrl_768_arr)
+            ok_ctrl, _ = _check_controlled_oracle(ctrl_768_oracle_rt, assigned_perm, MARGIN_TIERS_V2[tier_name])
+            if not ok_ctrl:
+                raise RuntimeError(f"Post-save v3 verification failed for {ctrl_768_rel}")
+            ctrl_768_proc = _verify_image_with_processors(ctrl_768_path, ctrl_768_oracle_rt, qwen_ip, gemma_ip)
+            if split_name == "dev":
+                dev_rgb_hashes["controlled_768"][f"{parent_id}_c768"] = ctrl_768_rgb_sha
+            elif split_name == "v5_eval":
+                eval_rgb_hashes["controlled_768"][f"{parent_id}_c768"] = ctrl_768_rgb_sha
+
+            base_meta = {
+                "parent_id": parent_id,
+                "split": split_name,
+                "stratum": stratum,
+                "margin_tier": tier_name,
+                "wikimedia_pageid": pageid,
+                "title": parent["title"],
+                "title_stem": parent["title_stem"],
+                "series_stem": parent["series_stem"],
+                "series_prefix": extract_series_prefix(str(parent["title"])),
+                "dedup_cluster_id": parent["dedup_cluster_id"],
+                "other_versions_component": parent["other_versions_component"],
+                "museum_accession_ids": sorted(node_keys[f"pid:{pageid}"]["museum_accession"]),
+                "museum_object_names": sorted(node_keys[f"pid:{pageid}"]["museum_object_name"]),
+                "reused_from_v2_parent_id": parent["reused_from_v2_parent_id"],
+                "origin": parent["origin"],
+                "license": parent["license"],
+                "license_url": parent["license_url"],
+                "artist": parent["artist"],
+                "source_url": parent["source_url"],
+                "download_url": parent["download_url"],
+                "download_kind": parent["download_kind"],
+                "mime": parent["mime"],
+                "orig_width": int(parent["orig_width"]),
+                "orig_height": int(parent["orig_height"]),
+                "raw_file_sha256": parent["raw_file_sha256"],
+                "mirrored": mirrored,
+                "stimulus_version": "v2",
+                "dataset_version": "v3",
+            }
+            manifest_entries.append(
+                {
+                    **base_meta,
+                    "entry_id": f"{parent_id}_n768",
+                    "child_id": f"{parent_id}_n768",
+                    "task": "natural_768",
+                    "tier": tier_name,
+                    "image_side": IMAGE_SIDE_MAIN,
+                    "resolution": IMAGE_SIDE_MAIN,
+                    "is_controlled_edit": False,
+                    "is_derived": False,
+                    "processed_filename": f"{parent_id}_n768.png",
+                    "processed_png_relpath": nat_768_rel,
+                    "relpath": nat_768_rel,
+                    "png_sha256": nat_768_sha,
+                    "image_sha256": nat_768_sha,
+                    "srgb_768_sha256": nat_768_sha,
+                    "rgb_sha256": nat_768_rgb_sha,
+                    "edit_meta": None,
+                    "oracles": nat_768_oracle,
+                    "preprocessor_checks": {
+                        "qwen38_27b": nat_768_proc["qwen38_27b"],
+                        "gemma4_12b": nat_768_proc["gemma4_12b"],
+                    },
+                    "joint_comparable": nat_768_proc["joint_comparable"],
+                }
+            )
+            manifest_entries.append(
+                {
+                    **base_meta,
+                    "entry_id": f"{parent_id}_c768",
+                    "child_id": f"{parent_id}_c768",
+                    "task": "controlled_768",
+                    "tier": tier_name,
+                    "image_side": IMAGE_SIDE_MAIN,
+                    "resolution": IMAGE_SIDE_MAIN,
+                    "is_controlled_edit": True,
+                    "is_derived": True,
+                    "processed_filename": f"{parent_id}_c768.png",
+                    "processed_png_relpath": ctrl_768_rel,
+                    "relpath": ctrl_768_rel,
+                    "png_sha256": ctrl_768_sha,
+                    "image_sha256": ctrl_768_sha,
+                    "srgb_768_sha256": ctrl_768_sha,
+                    "rgb_sha256": ctrl_768_rgb_sha,
+                    "edit_meta": ctrl_meta,
+                    "oracles": ctrl_768_oracle_rt,
+                    "preprocessor_checks": {
+                        "qwen38_27b": ctrl_768_proc["qwen38_27b"],
+                        "gemma4_12b": ctrl_768_proc["gemma4_12b"],
+                    },
+                    "joint_comparable": ctrl_768_proc["joint_comparable"],
+                }
+            )
+
+            if split_name == "dev":
+                nat_448 = crop_sq.resize((IMAGE_SIDE_DEV_SMALL, IMAGE_SIDE_DEV_SMALL), Image.Resampling.BICUBIC)
+                nat_448.info.pop("icc_profile", None)
+                nat_448_rel = f"natural_448/{parent_id}_n448.png"
+                nat_448_path = cache_root / nat_448_rel
+                nat_448_sha = _save_lossless_png(nat_448, nat_448_path)
+                if nat_448_sha in used_srgb448_sha_all or nat_448_sha in used_png_sha:
+                    raise RuntimeError(f"Duplicate 448 PNG sha256 for {nat_448_rel}")
+                used_png_sha.add(nat_448_sha)
+                used_srgb448_sha_all.add(nat_448_sha)
+                with Image.open(nat_448_path) as im_chk:
+                    nat_448_arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+                nat_448_rgb_sha = _sha256_bytes(nat_448_arr.tobytes())
+                dev_rgb_hashes["natural_448"][f"{parent_id}_n448"] = nat_448_rgb_sha
+                nat_448_oracle = preflight.quadrant_pixel_features(nat_448_arr)
+                nat_448_proc = _verify_image_with_processors(nat_448_path, nat_448_oracle, qwen_ip, gemma_ip)
+                manifest_entries.append(
+                    {
+                        **base_meta,
+                        "entry_id": f"{parent_id}_n448",
+                        "child_id": f"{parent_id}_n448",
+                        "task": "natural_448",
+                        "tier": tier_name,
+                        "image_side": IMAGE_SIDE_DEV_SMALL,
+                        "resolution": IMAGE_SIDE_DEV_SMALL,
+                        "is_controlled_edit": False,
+                        "is_derived": True,
+                        "processed_filename": f"{parent_id}_n448.png",
+                        "processed_png_relpath": nat_448_rel,
+                        "relpath": nat_448_rel,
+                        "png_sha256": nat_448_sha,
+                        "image_sha256": nat_448_sha,
+                        "srgb_448_sha256": nat_448_sha,
+                        "rgb_sha256": nat_448_rgb_sha,
+                        "edit_meta": None,
+                        "oracles": nat_448_oracle,
+                        "vs_768_flips": {
+                            f: (nat_448_oracle[f]["argmax"] != nat_768_oracle[f]["argmax"]) for f in FEATURES
+                        },
+                        "vs_768_any_flip": any(
+                            nat_448_oracle[f]["argmax"] != nat_768_oracle[f]["argmax"] for f in FEATURES
+                        ),
+                        "preprocessor_checks": {
+                            "qwen38_27b": nat_448_proc["qwen38_27b"],
+                            "gemma4_12b": nat_448_proc["gemma4_12b"],
+                        },
+                        "joint_comparable": nat_448_proc["joint_comparable"],
+                    }
+                )
+
+                ctrl_448 = ctrl_768.resize((IMAGE_SIDE_DEV_SMALL, IMAGE_SIDE_DEV_SMALL), Image.Resampling.BICUBIC)
+                ctrl_448.info.pop("icc_profile", None)
+                ctrl_448_rel = f"controlled_448/{parent_id}_c448.png"
+                ctrl_448_path = cache_root / ctrl_448_rel
+                ctrl_448_sha = _save_lossless_png(ctrl_448, ctrl_448_path)
+                if ctrl_448_sha in used_srgb448_sha_all or ctrl_448_sha in used_png_sha:
+                    raise RuntimeError(f"Duplicate 448 PNG sha256 for {ctrl_448_rel}")
+                used_png_sha.add(ctrl_448_sha)
+                used_srgb448_sha_all.add(ctrl_448_sha)
+                with Image.open(ctrl_448_path) as im_chk:
+                    ctrl_448_arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+                ctrl_448_rgb_sha = _sha256_bytes(ctrl_448_arr.tobytes())
+                dev_rgb_hashes["controlled_448"][f"{parent_id}_c448"] = ctrl_448_rgb_sha
+                ctrl_448_oracle = preflight.quadrant_pixel_features(ctrl_448_arr)
+                ctrl_448_proc = _verify_image_with_processors(ctrl_448_path, ctrl_448_oracle, qwen_ip, gemma_ip)
+                manifest_entries.append(
+                    {
+                        **base_meta,
+                        "entry_id": f"{parent_id}_c448",
+                        "child_id": f"{parent_id}_c448",
+                        "task": "controlled_448",
+                        "tier": tier_name,
+                        "image_side": IMAGE_SIDE_DEV_SMALL,
+                        "resolution": IMAGE_SIDE_DEV_SMALL,
+                        "is_controlled_edit": True,
+                        "is_derived": True,
+                        "processed_filename": f"{parent_id}_c448.png",
+                        "processed_png_relpath": ctrl_448_rel,
+                        "relpath": ctrl_448_rel,
+                        "png_sha256": ctrl_448_sha,
+                        "image_sha256": ctrl_448_sha,
+                        "srgb_448_sha256": ctrl_448_sha,
+                        "rgb_sha256": ctrl_448_rgb_sha,
+                        "edit_meta": {
+                            "derived_from": ctrl_768_rel,
+                            "tier": tier_name,
+                            "assigned_permutation": dict(assigned_perm),
+                            "stimulus_version": "v2",
+                        },
+                        "oracles": ctrl_448_oracle,
+                        "vs_768_flips": {
+                            f: (ctrl_448_oracle[f]["argmax"] != ctrl_768_oracle_rt[f]["argmax"]) for f in FEATURES
+                        },
+                        "vs_768_any_flip": any(
+                            ctrl_448_oracle[f]["argmax"] != ctrl_768_oracle_rt[f]["argmax"] for f in FEATURES
+                        ),
+                        "preprocessor_checks": {
+                            "qwen38_27b": ctrl_448_proc["qwen38_27b"],
+                            "gemma4_12b": ctrl_448_proc["gemma4_12b"],
+                        },
+                        "joint_comparable": ctrl_448_proc["joint_comparable"],
+                    }
+                )
+
+            if (idx + 1) % 32 == 0 or (idx + 1) == len(parents):
+                print(f"[build-v3] split={split_name}: {idx + 1}/{len(parents)} parents built & verified", flush=True)
+
+    # Full post-build disjointness & cluster audit.
+    parent_nat768 = [e for e in manifest_entries if e["task"] == "natural_768"]
+    eval_nat768 = [e for e in parent_nat768 if e["split"] == "v5_eval"]
+    non_eval_nat768 = [e for e in parent_nat768 if e["split"] != "v5_eval"]
+
+    def _pair_stats_vs_bank(entries: list[dict[str, Any]], bank_vecs, bank_norms, bank_names: list[str]) -> dict[str, Any]:
+        max_cos = -1.0
+        min_mad = float("inf")
+        cos_pair: list[str] = []
+        mad_pair: list[str] = []
+        for e in entries:
+            v = natural_768_vecs[e["parent_id"]]
+            n = float(np.linalg.norm(v))
+            cos_vals = (bank_vecs @ v) / (bank_norms * n)
+            mad_vals = np.abs(bank_vecs - v[None, :]).mean(axis=1)
+            ci = int(np.argmax(cos_vals))
+            mi = int(np.argmin(mad_vals))
+            if float(cos_vals[ci]) > max_cos:
+                max_cos = float(cos_vals[ci])
+                cos_pair = [e["parent_id"], bank_names[ci]]
+            if float(mad_vals[mi]) < min_mad:
+                min_mad = float(mad_vals[mi])
+                mad_pair = [e["parent_id"], bank_names[mi]]
+        return {
+            "max_cosine": max_cos,
+            "max_cosine_pair": cos_pair,
+            "min_mad": min_mad,
+            "min_mad_pair": mad_pair,
+        }
+
+    perc_all_vs_v5 = _pair_stats_vs_bank(parent_nat768, bans["vecs"], bans["norms"], bans["names"])
+    perc_noneval_vs_v2_eval = _pair_stats_vs_bank(
+        non_eval_nat768, v2_vecs["eval_vecs"], v2_vecs["eval_norms"], v2_vecs["eval_names"]
+    )
+    perc_eval_vs_all_v2 = _pair_stats_vs_bank(
+        eval_nat768, v2_vecs["all_vecs"], v2_vecs["all_norms"], v2_vecs["all_names"]
+    )
+
+    mat = np.stack([natural_768_vecs[e["parent_id"]] for e in parent_nat768], axis=0)
+    norms = np.linalg.norm(mat, axis=1)
+    max_cos_cross = -1.0
+    min_mad_cross = float("inf")
+    max_cos_cross_pair: list[str] = []
+    min_mad_cross_pair: list[str] = []
+    for i in range(len(parent_nat768) - 1):
+        cos_row = (mat[i + 1 :] @ mat[i]) / (norms[i + 1 :] * norms[i])
+        mad_row = np.abs(mat[i + 1 :] - mat[i : i + 1]).mean(axis=1)
+        ci = int(np.argmax(cos_row))
+        mi = int(np.argmin(mad_row))
+        if float(cos_row[ci]) > max_cos_cross:
+            max_cos_cross = float(cos_row[ci])
+            max_cos_cross_pair = [parent_nat768[i]["parent_id"], parent_nat768[i + 1 + ci]["parent_id"]]
+        if float(mad_row[mi]) < min_mad_cross:
+            min_mad_cross = float(mad_row[mi])
+            min_mad_cross_pair = [parent_nat768[i]["parent_id"], parent_nat768[i + 1 + mi]["parent_id"]]
+
+    for label, stats in (
+        ("v3_all_vs_v5_initial", perc_all_vs_v5),
+        ("v3_non_eval_vs_v2_eval", perc_noneval_vs_v2_eval),
+        ("v3_eval_vs_all_v2", perc_eval_vs_all_v2),
+        ("v3_cross_parent", {"max_cosine": max_cos_cross, "min_mad": min_mad_cross}),
+    ):
+        if stats["max_cosine"] > cosine_threshold or stats["min_mad"] < mean_abs_diff_threshold:
+            raise RuntimeError(f"Perceptual near-dup check failed ({label}): {stats}")
+
+    def _key_union(entries: list[dict[str, Any]], key_name: str) -> set[str]:
+        out: set[str] = set()
+        for e in entries:
+            out.update(node_keys[f"pid:{e['wikimedia_pageid']}"][key_name])
+        return out
+
+    def _within_v3_dup_count(key_name: str) -> int:
+        seen: dict[str, int] = defaultdict(int)
+        for e in parent_nat768:
+            for val in node_keys[f"pid:{e['wikimedia_pageid']}"][key_name]:
+                seen[val] += 1
+        return sum(1 for c in seen.values() if c > 1)
+
+    within_v3_overlaps = {
+        "wikimedia_pageid": len(parent_nat768) - len({e["wikimedia_pageid"] for e in parent_nat768}),
+        "dedup_cluster_id": len(parent_nat768) - len({e["dedup_cluster_id"] for e in parent_nat768}),
+        "other_versions_component": len(parent_nat768) - len({e["other_versions_component"] for e in parent_nat768}),
+        "museum_accession": _within_v3_dup_count("museum_accession"),
+        "museum_object_name": _within_v3_dup_count("museum_object_name"),
+        "series_stem": _within_v3_dup_count("series_stem"),
+        "series_prefix": _within_v3_dup_count("series_prefix"),
+        "raw_file_sha256": len(parent_nat768) - len({e["raw_file_sha256"] for e in parent_nat768}),
+        "srgb_768_sha256": len(parent_nat768) - len({e["png_sha256"] for e in parent_nat768}),
+        "srgb_448_sha256": (
+            sum(1 for e in manifest_entries if e["image_side"] == IMAGE_SIDE_DEV_SMALL)
+            - len({e["png_sha256"] for e in manifest_entries if e["image_side"] == IMAGE_SIDE_DEV_SMALL})
+        ),
+    }
+
+    hist_eval_clusters = {node_to_cluster[f"pid:{p}"] for p in (hist["v5_eval_pageids"] | hist["v2_eval_pageids"])}
+    hist_v5_clusters = {node_to_cluster[f"pid:{p}"] for p in hist["v5_pageids"]}
+    hist_all_clusters = {node_to_cluster[f"pid:{p}"] for p in hist["all_pageids"]}
+    hist_all_ov = {ov_comp[f"pid:{p}"] for p in hist["all_pageids"]}
+    hist_eval_ov = {ov_comp[f"pid:{p}"] for p in (hist["v5_eval_pageids"] | hist["v2_eval_pageids"])}
+
+    hist_all_acc = {k for p in hist["all_pageids"] for k in node_keys[f"pid:{p}"]["museum_accession"]}
+    hist_all_obj = {k for p in hist["all_pageids"] for k in node_keys[f"pid:{p}"]["museum_object_name"]}
+    hist_all_stems = {k for p in hist["all_pageids"] for k in node_keys[f"pid:{p}"]["series_stem"]}
+    hist_all_prefixes = {k for p in hist["all_pageids"] for k in node_keys[f"pid:{p}"]["series_prefix"]}
+    hist_eval_acc = {k for p in (hist["v5_eval_pageids"] | hist["v2_eval_pageids"]) for k in node_keys[f"pid:{p}"]["museum_accession"]}
+    hist_eval_obj = {k for p in (hist["v5_eval_pageids"] | hist["v2_eval_pageids"]) for k in node_keys[f"pid:{p}"]["museum_object_name"]}
+    hist_eval_stems = {k for p in (hist["v5_eval_pageids"] | hist["v2_eval_pageids"]) for k in node_keys[f"pid:{p}"]["series_stem"]}
+    hist_eval_prefixes = {k for p in (hist["v5_eval_pageids"] | hist["v2_eval_pageids"]) for k in node_keys[f"pid:{p}"]["series_prefix"]}
+    hist_v5_ov = {ov_comp[f"pid:{p}"] for p in hist["v5_pageids"]}
+    hist_v5_acc = {k for p in hist["v5_pageids"] for k in node_keys[f"pid:{p}"]["museum_accession"]}
+    hist_v5_obj = {k for p in hist["v5_pageids"] for k in node_keys[f"pid:{p}"]["museum_object_name"]}
+    hist_v5_stems = {k for p in hist["v5_pageids"] for k in node_keys[f"pid:{p}"]["series_stem"]}
+    hist_v5_prefixes = {k for p in hist["v5_pageids"] for k in node_keys[f"pid:{p}"]["series_prefix"]}
+
+    v3_eval_overlaps_vs_hist_800 = {
+        "wikimedia_pageid": len({e["wikimedia_pageid"] for e in eval_nat768} & hist["all_pageids"]),
+        "dedup_cluster_id": len({e["dedup_cluster_id"] for e in eval_nat768} & hist_all_clusters),
+        "other_versions_component": len({e["other_versions_component"] for e in eval_nat768} & hist_all_ov),
+        "museum_accession": len(_key_union(eval_nat768, "museum_accession") & hist_all_acc),
+        "museum_object_name": len(_key_union(eval_nat768, "museum_object_name") & hist_all_obj),
+        "series_stem": len(_key_union(eval_nat768, "series_stem") & hist_all_stems),
+        "series_prefix": len(_key_union(eval_nat768, "series_prefix") & hist_all_prefixes),
+        "raw_file_sha256": len({e["raw_file_sha256"] for e in eval_nat768} & hist_all_raw_sha),
+        "srgb_768_sha256": len({e["png_sha256"] for e in eval_nat768} & hist_all_srgb768_sha),
+    }
+    v3_noneval_overlaps_vs_prior_eval = {
+        "wikimedia_pageid": len({e["wikimedia_pageid"] for e in non_eval_nat768} & (hist["v5_eval_pageids"] | hist["v2_eval_pageids"])),
+        "dedup_cluster_id": len({e["dedup_cluster_id"] for e in non_eval_nat768} & hist_eval_clusters),
+        "other_versions_component": len({e["other_versions_component"] for e in non_eval_nat768} & hist_eval_ov),
+        "museum_accession": len(_key_union(non_eval_nat768, "museum_accession") & hist_eval_acc),
+        "museum_object_name": len(_key_union(non_eval_nat768, "museum_object_name") & hist_eval_obj),
+        "series_stem": len(_key_union(non_eval_nat768, "series_stem") & hist_eval_stems),
+        "series_prefix": len(_key_union(non_eval_nat768, "series_prefix") & hist_eval_prefixes),
+        "raw_file_sha256": len({e["raw_file_sha256"] for e in non_eval_nat768} & ({r["raw_file_sha256"] for r in hist["v5_records"] if r["split"] == "v5_eval"} | hist_v2_eval_raw_sha)),
+        "srgb_768_sha256": len({e["png_sha256"] for e in non_eval_nat768} & hist_v2_eval_srgb768_sha),
+    }
+    v3_noneval_overlaps_vs_v5_initial = {
+        "wikimedia_pageid": len({e["wikimedia_pageid"] for e in non_eval_nat768} & hist["v5_pageids"]),
+        "dedup_cluster_id": len({e["dedup_cluster_id"] for e in non_eval_nat768} & hist_v5_clusters),
+        "other_versions_component": len({e["other_versions_component"] for e in non_eval_nat768} & hist_v5_ov),
+        "museum_accession": len(_key_union(non_eval_nat768, "museum_accession") & hist_v5_acc),
+        "museum_object_name": len(_key_union(non_eval_nat768, "museum_object_name") & hist_v5_obj),
+        "series_stem": len(_key_union(non_eval_nat768, "series_stem") & hist_v5_stems),
+        "series_prefix": len(_key_union(non_eval_nat768, "series_prefix") & hist_v5_prefixes),
+        "raw_file_sha256": len({e["raw_file_sha256"] for e in non_eval_nat768} & hist_v5_raw_sha),
+        "srgb_448_sha256": len(
+            {e["png_sha256"] for e in manifest_entries if e["image_side"] == IMAGE_SIDE_DEV_SMALL}
+            & bans["srgb_448_sha256"]
+        ),
+    }
+    for name, ov_map in (
+        ("within_v3", within_v3_overlaps),
+        ("v3_eval_vs_hist_800", v3_eval_overlaps_vs_hist_800),
+        ("v3_noneval_vs_prior_eval", v3_noneval_overlaps_vs_prior_eval),
+        ("v3_noneval_vs_v5_initial", v3_noneval_overlaps_vs_v5_initial),
+    ):
+        if any(v != 0 for v in ov_map.values()):
+            raise RuntimeError(f"Non-zero overlap in {name}: {ov_map}")
+
+    # Split, tier, Latin-square, and processor summaries.
+    splits_audit: dict[str, Any] = {}
+    for split_name in SPLIT_PARENT_TARGETS:
+        nat_entries = [e for e in manifest_entries if e["split"] == split_name and e["task"] == "natural_768"]
+        ctrl_entries = [e for e in manifest_entries if e["split"] == split_name and e["task"] == "controlled_768"]
+        nat_oracles = [e["oracles"] for e in nat_entries]
+        ctrl_oracles = [e["oracles"] for e in ctrl_entries]
+        ctrl_contrast = preflight.evaluate_same_image_feature_contrasts(ctrl_oracles)
+        nat_contrast = preflight.evaluate_same_image_feature_contrasts(nat_oracles)
+        ctrl_dist = _quadrant_distribution(ctrl_oracles)
+        expected_q = len(ctrl_entries) // 4
+        for feat in FEATURES:
+            for q in QUADRANTS:
+                if ctrl_dist[feat][q] != expected_q:
+                    raise RuntimeError(
+                        f"Non-uniform controlled_768 {split_name} {feat} {q}: {ctrl_dist[feat][q]} != {expected_q}"
+                    )
+        if ctrl_contrast["total_decoupled_pairs"] != 6 * len(ctrl_entries):
+            raise RuntimeError(f"Not all 6/6 feature pairs decoupled in {split_name}")
+        if ctrl_contrast["best_question_blind_accuracy"] != 0.25:
+            raise RuntimeError(f"best_question_blind_accuracy != 0.25 in {split_name}")
+        if ctrl_contrast["single_feature_shortcut_pair_accuracy"] != 0.0:
+            raise RuntimeError(f"single_feature_shortcut_pair_accuracy != 0.0 in {split_name}")
+        ctrl_prior = _evaluate_question_prior_self(ctrl_oracles)
+        if ctrl_prior["accuracy"] != 0.25:
+            raise RuntimeError(f"question_only_prior != 0.25 in {split_name}")
+
+        tier_summaries: dict[str, Any] = {}
+        for tier_name in TIER_NAMES:
+            t_entries = [e for e in ctrl_entries if e["margin_tier"] == tier_name]
+            t_oracles = [e["oracles"] for e in t_entries]
+            t_margins = {
+                feat: {
+                    "min": min(o[feat]["top1_minus_top2"] for o in t_oracles),
+                    "max": max(o[feat]["top1_minus_top2"] for o in t_oracles),
+                }
+                for feat in FEATURES
+            }
+            t_clip = [e["edit_meta"]["clip_frac"] for e in t_entries]
+            t_psnr = [e["edit_meta"]["psnr_vs_natural_db"] for e in t_entries if e["edit_meta"]["psnr_vs_natural_db"] is not None]
+            t_iters = [int(e["edit_meta"]["iterations"]) for e in t_entries]
+            tier_summaries[tier_name] = {
+                "count": len(t_entries),
+                "strata": {s: sum(1 for e in t_entries if e["stratum"] == s) for s in STRATA},
+                "quadrant_distribution": _quadrant_distribution(t_oracles),
+                "achieved_margin_ranges": t_margins,
+                "iterations_mean": sum(t_iters) / len(t_iters),
+                "iterations_max": max(t_iters),
+                "clip_frac_mean": sum(t_clip) / len(t_clip),
+                "clip_frac_max": max(t_clip),
+                "psnr_db_mean": (sum(t_psnr) / len(t_psnr)) if t_psnr else None,
+            }
+        splits_audit[split_name] = {
+            "parents": len(nat_entries),
+            "strata_parents": {s: sum(1 for e in nat_entries if e["stratum"] == s) for s in STRATA},
+            "mirrored_parents": sum(1 for e in nat_entries if e["mirrored"]),
+            "origin_counts": dict(Counter(e["origin"] for e in nat_entries)),
+            "natural_768": {
+                "quadrant_distribution": _quadrant_distribution(nat_oracles),
+                "contrast_audit": nat_contrast,
+                "question_only_prior": _evaluate_question_prior_self(nat_oracles),
+                "joint_comparable_count": sum(1 for e in nat_entries if e["joint_comparable"]),
+            },
+            "controlled_768": {
+                "quadrant_distribution": ctrl_dist,
+                "contrast_audit": ctrl_contrast,
+                "question_only_prior": ctrl_prior,
+                "joint_comparable_count": sum(1 for e in ctrl_entries if e["joint_comparable"]),
+                "tiers": tier_summaries,
+            },
+        }
+
+    dev_448_vs_768: dict[str, Any] = {}
+    for task_448 in ("natural_448", "controlled_448"):
+        t_entries = [e for e in manifest_entries if e["split"] == "dev" and e["task"] == task_448]
+        n = len(t_entries)
+        any_flip_count = sum(1 for e in t_entries if e["vs_768_any_flip"])
+        by_feat = {f: sum(1 for e in t_entries if e["vs_768_flips"][f]) for f in FEATURES}
+        dev_448_vs_768[task_448] = {
+            "images": n,
+            "any_feature_flip_count": any_flip_count,
+            "any_feature_flip_rate": any_flip_count / n,
+            "flips_by_feature": by_feat,
+            "flip_rates_by_feature": {f: c / n for f, c in by_feat.items()},
+            "ties_448": sum(1 for e in t_entries if any(e["oracles"][f]["tie"] for f in FEATURES)),
+            "joint_comparable_count": sum(1 for e in t_entries if e["joint_comparable"]),
+        }
+
+    proc_summary: dict[str, Any] = {}
+    for task_name in ("natural_768", "controlled_768", "natural_448", "controlled_448"):
+        t_entries = [e for e in manifest_entries if e["task"] == task_name]
+        n = len(t_entries)
+        proc_summary[task_name] = {
+            "images": n,
+            "joint_comparable_count": sum(1 for e in t_entries if e["joint_comparable"]),
+            "excluded_count": sum(1 for e in t_entries if not e["joint_comparable"]),
+            "qwen38_27b": {
+                "exact_uint8_match_count": sum(1 for e in t_entries if e["preprocessor_checks"]["qwen38_27b"]["exact_uint8_match"]),
+                "flip_count": sum(1 for e in t_entries if e["preprocessor_checks"]["qwen38_27b"]["any_flip"]),
+                "tie_count": sum(1 for e in t_entries if e["preprocessor_checks"]["qwen38_27b"]["any_tie"]),
+                "valid_tokens_set": sorted({e["preprocessor_checks"]["qwen38_27b"]["valid_tokens"] for e in t_entries}),
+            },
+            "gemma4_12b": {
+                "exact_uint8_match_count": sum(1 for e in t_entries if e["preprocessor_checks"]["gemma4_12b"]["exact_uint8_match"]),
+                "flip_count": sum(1 for e in t_entries if e["preprocessor_checks"]["gemma4_12b"]["any_flip"]),
+                "tie_count": sum(1 for e in t_entries if e["preprocessor_checks"]["gemma4_12b"]["any_tie"]),
+                "valid_tokens_set": sorted({e["preprocessor_checks"]["gemma4_12b"]["valid_tokens"] for e in t_entries}),
+                "padding_tokens_set": sorted({e["preprocessor_checks"]["gemma4_12b"]["padding_tokens"] for e in t_entries}),
+            },
+        }
+
+    dev_rgb_merkle = {t: canonical_rgb_merkle_sha256(d) for t, d in dev_rgb_hashes.items()}
+    v5_eval_rgb_merkle = {t: canonical_rgb_merkle_sha256(d) for t, d in eval_rgb_hashes.items()}
+    tarballs = {} if skip_tarballs else _build_tarballs(cache_root, manifest_entries)
+    license_counts = Counter(e["license"] for e in parent_nat768)
+    origin_counts_total = Counter(e["origin"] for e in parent_nat768)
+
+    def _serialize_cfg(c: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "dataset_id": c["dataset_id"],
+            "window_power": c["window_power"],
+            "detail_carrier": c["detail_carrier"],
+            "detail_weights": list(c["detail_weights"]),
+            "blur_radii_by_tier": {k: list(v) for k, v in c["blur_radii_by_tier"].items()},
+            "fallback_margin_fracs": list(c["fallback_margin_fracs"]),
+            "max_iters": c["max_iters"],
+            "det_amp_cap": c["det_amp_cap"],
+            "con_wave_cap": c["con_wave_cap"],
+            "con_damp_cap": c["con_damp_cap"],
+            "red_s_cap": c["red_s_cap"],
+            "bri_d_cap": c["bri_d_cap"],
+            "margin_tiers": {t: {f: list(b) for f, b in fm.items()} for t, fm in c["margin_tiers"].items()},
+        }
+
+    multi_member_hist = {
+        cid: members
+        for cid, members in cluster_info["multi_member_clusters"].items()
+        if any(m in {f"pid:{p}" for p in hist["all_pageids"]} for m in members)
+    }
+    raw_missing_count = sum(1 for sp in SPLIT_PARENT_TARGETS for p in split_parents[sp] if not Path(p["raw_path"]).is_file())
+
+    manifest = {
+        "schema_version": 2,
+        "dataset_id": DATASET_ID_V3,
+        "dataset_version": "v3",
+        "stimulus_version": "v2",
+        "seed": seed,
+        "image_side_main": IMAGE_SIDE_MAIN,
+        "image_side_dev_small": IMAGE_SIDE_DEV_SMALL,
+        "cache_root": str(cache_root),
+        "excluded_initial_manifest_sha256": _sha256_file(initial_manifest),
+        "excluded_v2_manifest_sha256": _sha256_file(v2_manifest),
+        "excluded_initial_parents": len(hist["v5_pageids"]),
+        "excluded_v2_eval_parents": len(hist["v2_eval_pageids"]),
+        "excluded_historical_parents_for_v5_eval": len(hist["all_pageids"]),
+        "dedup_commons_api": dedup_commons_api,
+        "pinned_processors": {
+            "qwen38_27b": {"repo": QWEN_REPO, "revision": QWEN_REVISION},
+            "gemma4_12b": {"repo": GEMMA_REPO, "revision": GEMMA_REVISION},
+        },
+        "near_duplicate_thresholds": {
+            "vector_size": [16, 16, 3],
+            "cosine_sim_max": cosine_threshold,
+            "mean_abs_rgb_diff_min": mean_abs_diff_threshold,
+        },
+        "stimulus_config": _serialize_cfg(cfg_v2),
+        "margin_tiers": {t: {f: list(b) for f, b in fm.items()} for t, fm in MARGIN_TIERS_V2.items()},
+        "split_targets": SPLIT_PARENT_TARGETS,
+        "split_tier_stratum_targets": SPLIT_TIER_STRATUM_TARGETS,
+        "dev_rgb_merkle_sha256": dev_rgb_merkle,
+        "v5_eval_rgb_merkle_sha256": v5_eval_rgb_merkle,
+        "total_parents": len(parent_nat768),
+        "total_entries": len(manifest_entries),
+        "license_counts_parents": dict(license_counts),
+        "origin_counts_parents": dict(origin_counts_total),
+        "entries": manifest_entries,
+    }
+    _write_json_lf(manifest_out, manifest)
+    manifest_sha = _sha256_file(manifest_out)
+
+    audit = {
+        "dataset_id": DATASET_ID_V3,
+        "dataset_version": "v3",
+        "stimulus_version": "v2",
+        "seed": seed,
+        "manifest_path": _repo_relative_posix(manifest_out),
+        "manifest_sha256": manifest_sha,
+        "base_raw_ledger": str(base_ledger_path),
+        "extra_raw_ledger": str(extra_ledger_path) if extra_ledger_path is not None else None,
+        "commons_metadata_cache": str(commons_cache_path),
+        "commons_metadata_pages_cached": len(meta_map),
+        "dedup_commons_api": dedup_commons_api,
+        "total_candidates_considered": len(candidates),
+        "total_parents": len(parent_nat768),
+        "total_entries": len(manifest_entries),
+        "unique_png_sha256": len(used_png_sha),
+        "raw_files_present_all_416": (raw_missing_count == 0),
+        "raw_files_missing_count": raw_missing_count,
+        "license_counts_parents": dict(license_counts),
+        "origin_counts_parents": dict(origin_counts_total),
+        "origin_counts_by_split": {sp: dict(Counter(e["origin"] for e in parent_nat768 if e["split"] == sp)) for sp in SPLIT_PARENT_TARGETS},
+        "reused_v2_train_dev_smoke_summary": {
+            "train_reused_from_v2": sum(1 for e in parent_nat768 if e["split"] == "train" and e["origin"] == "reused_v2_train"),
+            "train_new": sum(1 for e in parent_nat768 if e["split"] == "train" and e["origin"] != "reused_v2_train"),
+            "dev_reused_from_v2": sum(1 for e in parent_nat768 if e["split"] == "dev" and e["origin"] == "reused_v2_dev"),
+            "dev_new": sum(1 for e in parent_nat768 if e["split"] == "dev" and e["origin"] != "reused_v2_dev"),
+            "smoke_reused_from_v2": sum(1 for e in parent_nat768 if e["split"] == "smoke" and e["origin"] == "reused_v2_smoke"),
+            "smoke_new": sum(1 for e in parent_nat768 if e["split"] == "smoke" and e["origin"] != "reused_v2_smoke"),
+            "v5_eval_new": sum(1 for e in parent_nat768 if e["split"] == "v5_eval" and e["reused_from_v2_parent_id"] is None),
+        },
+        "rejected_counts": dict(rejected),
+        "rejected_examples": dict(rejected_examples),
+        "cluster_dedup_audit": {
+            "total_graph_nodes": len(node_to_cluster),
+            "total_clusters": len(cluster_info["clusters"]),
+            "adjacent_pageid_gap": DEFAULT_ADJACENT_PAGEID_GAP,
+            "union_merges_by_reason": cluster_info["union_merges_by_reason"],
+            "multi_member_cluster_count": len(cluster_info["multi_member_clusters"]),
+            "multi_member_historical_cluster_count": len(multi_member_hist),
+            "historical_v5_parents": len(hist["v5_pageids"]),
+            "historical_v2_parents": len(hist["v2_pageids"]),
+            "historical_total_unique_parents": len(hist["all_pageids"]),
+        },
+        "disjointness_audit": {
+            "within_v3_overlaps": within_v3_overlaps,
+            "v3_eval_overlaps_vs_historical_800": v3_eval_overlaps_vs_hist_800,
+            "v3_non_eval_overlaps_vs_prior_eval_224": v3_noneval_overlaps_vs_prior_eval,
+            "v3_non_eval_overlaps_vs_v5_initial_384": v3_noneval_overlaps_vs_v5_initial,
+            "perceptual_all_v3_vs_v5_initial": perc_all_vs_v5,
+            "perceptual_v3_non_eval_vs_v2_eval": perc_noneval_vs_v2_eval,
+            "perceptual_v3_eval_vs_all_v2": perc_eval_vs_all_v2,
+            "perceptual_within_v3_cross_parent": {
+                "max_cosine": max_cos_cross,
+                "max_cosine_pair": max_cos_cross_pair,
+                "min_mad": min_mad_cross,
+                "min_mad_pair": min_mad_cross_pair,
+            },
+        },
+        "convergence_stats": {
+            "total_parents": len(parent_nat768),
+            "converged_count": converged_count,
+            "failed_count": len(parent_nat768) - converged_count,
+            "attempt_histogram": {str(k): int(v) for k, v in sorted(attempt_hist.items())},
+            "iterations_mean": sum(all_ctrl_iters) / len(all_ctrl_iters),
+            "iterations_max": max(all_ctrl_iters),
+        },
+        "dev_rgb_merkle_sha256": dev_rgb_merkle,
+        "v5_eval_rgb_merkle_sha256": v5_eval_rgb_merkle,
+        "splits": splits_audit,
+        "dev_448_vs_768_flips": dev_448_vs_768,
+        "preprocessor_verification": proc_summary,
+        "tarballs": tarballs,
+        "gate_verdict_allowed": False,
+    }
+    _write_json_lf(audit_out, audit)
+    return audit
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -2721,8 +4944,99 @@ def main(argv: list[str] | None = None) -> None:
     p_build.add_argument("--mean-abs-diff-threshold", type=float, default=MEAN_ABS_DIFF_MIN)
     p_build.add_argument("--skip-tarballs", action="store_true")
 
+    p_fetch_v3 = sub.add_parser("fetch-v3", help="Download additional CC0 candidates into colab_v5_v3 excluding all 800 historical parents")
+    p_fetch_v3.add_argument("--cache-root", type=Path, default=DEFAULT_V3_CACHE_ROOT)
+    p_fetch_v3.add_argument("--base-ledger", type=Path, default=DEFAULT_CACHE_ROOT / "raw_candidates.json")
+    p_fetch_v3.add_argument("--initial-manifest", type=Path, default=DEFAULT_INITIAL_MANIFEST)
+    p_fetch_v3.add_argument("--initial-processed-dir", type=Path, default=DEFAULT_INITIAL_PROCESSED_DIR)
+    p_fetch_v3.add_argument("--v2-manifest", type=Path, default=DEFAULT_V2_MANIFEST_OUT)
+    p_fetch_v3.add_argument("--target-new-per-stratum", type=int, default=160)
+    p_fetch_v3.add_argument("--max-per-artist", type=int, default=2)
+    p_fetch_v3.add_argument("--iiurlwidth", type=int, default=DEFAULT_IIURLWIDTH)
+    p_fetch_v3.add_argument("--seed", type=int, default=DEFAULT_V3_SEED)
+    p_fetch_v3.add_argument("--sleep-sec", type=float, default=0.15)
+
+    p_build_v3 = sub.add_parser("build-v3", help="Build pre-split deduplicated V5-07 v3 dataset (v2 stimuli)")
+    p_build_v3.add_argument("--cache-root", type=Path, default=DEFAULT_V3_CACHE_ROOT)
+    p_build_v3.add_argument("--base-ledger", type=Path, default=DEFAULT_CACHE_ROOT / "raw_candidates.json")
+    p_build_v3.add_argument("--extra-ledger", type=Path, default=None)
+    p_build_v3.add_argument("--initial-manifest", type=Path, default=DEFAULT_INITIAL_MANIFEST)
+    p_build_v3.add_argument("--initial-processed-dir", type=Path, default=DEFAULT_INITIAL_PROCESSED_DIR)
+    p_build_v3.add_argument("--v2-manifest", type=Path, default=DEFAULT_V2_MANIFEST_OUT)
+    p_build_v3.add_argument("--v2-cache-root", type=Path, default=DEFAULT_V2_CACHE_ROOT)
+    p_build_v3.add_argument("--commons-cache", type=Path, default=None)
+    p_build_v3.add_argument("--dedup-commons-api", action=argparse.BooleanOptionalAction, default=True)
+    p_build_v3.add_argument("--manifest-out", type=Path, default=DEFAULT_V3_MANIFEST_OUT)
+    p_build_v3.add_argument("--audit-out", type=Path, default=DEFAULT_V3_AUDIT_OUT)
+    p_build_v3.add_argument("--seed", type=int, default=DEFAULT_V3_SEED)
+    p_build_v3.add_argument("--cosine-threshold", type=float, default=COSINE_SIM_MAX)
+    p_build_v3.add_argument("--mean-abs-diff-threshold", type=float, default=MEAN_ABS_DIFF_MIN)
+    p_build_v3.add_argument("--skip-tarballs", action="store_true")
+
     args = parser.parse_args(argv)
-    if args.cmd == "fetch":
+    if args.cmd == "fetch-v3":
+        ledger = fetch_v3_candidates(
+            args.cache_root,
+            base_ledger_path=args.base_ledger,
+            initial_manifest=args.initial_manifest,
+            initial_processed_dir=args.initial_processed_dir,
+            v2_manifest=args.v2_manifest,
+            target_new_per_stratum=args.target_new_per_stratum,
+            max_per_artist=args.max_per_artist,
+            iiurlwidth=args.iiurlwidth,
+            seed=args.seed,
+            sleep_sec=args.sleep_sec,
+        )
+        print(
+            json.dumps(
+                {
+                    "stratum_counts": ledger["stratum_counts"],
+                    "rejected_counts": ledger["rejected_counts"],
+                    "total_new_candidates": len(ledger["candidates"]),
+                    "query_failures": len(ledger["query_failures"]),
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+    elif args.cmd == "build-v3":
+        audit = build_v3_dataset(
+            args.cache_root,
+            args.manifest_out,
+            args.audit_out,
+            base_ledger_path=args.base_ledger,
+            extra_ledger_path=args.extra_ledger,
+            initial_manifest=args.initial_manifest,
+            initial_processed_dir=args.initial_processed_dir,
+            v2_manifest=args.v2_manifest,
+            v2_cache_root=args.v2_cache_root,
+            commons_cache_path=args.commons_cache,
+            dedup_commons_api=args.dedup_commons_api,
+            seed=args.seed,
+            cosine_threshold=args.cosine_threshold,
+            mean_abs_diff_threshold=args.mean_abs_diff_threshold,
+            skip_tarballs=args.skip_tarballs,
+        )
+        print(
+            json.dumps(
+                {
+                    "dataset_id": audit["dataset_id"],
+                    "manifest_sha256": audit["manifest_sha256"],
+                    "total_parents": audit["total_parents"],
+                    "total_entries": audit["total_entries"],
+                    "reused_v2_train_dev_smoke_summary": audit["reused_v2_train_dev_smoke_summary"],
+                    "cluster_dedup_audit": audit["cluster_dedup_audit"],
+                    "disjointness_audit": audit["disjointness_audit"],
+                    "dev_rgb_merkle_sha256": audit["dev_rgb_merkle_sha256"],
+                    "v5_eval_rgb_merkle_sha256": audit["v5_eval_rgb_merkle_sha256"],
+                    "convergence_stats": audit["convergence_stats"],
+                    "preprocessor_verification": audit["preprocessor_verification"],
+                },
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+    elif args.cmd == "fetch":
         ledger = fetch_candidates(
             args.cache_root,
             initial_manifest=args.initial_manifest,

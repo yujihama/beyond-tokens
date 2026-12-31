@@ -1099,8 +1099,8 @@ class VisionV5Tests(unittest.TestCase):
             "左上が最も赤みが強く、右下が最も明るいです。",
         ):
             comp = v5._extract_japanese_feature_claims(sent)["comparative_winners"]
-            self.assertEqual(comp["redness"], ["top_left"], sent)
-            self.assertEqual(comp["brightness"], ["bottom_right"], sent)
+            self.assertEqual(comp["redness"], [frozenset({"top_left"})], sent)
+            self.assertEqual(comp["brightness"], [frozenset({"bottom_right"})], sent)
             self.assertEqual(comp["contrast"], [], sent)
             self.assertEqual(comp["detail"], [], sent)
 
@@ -1123,19 +1123,45 @@ class VisionV5Tests(unittest.TestCase):
         self.assertEqual(wr_mix["per_feature"]["redness"]["pred_winner"], "top_left")
 
         for sent, exp in (
-            ("最も赤みが強いのは左上ではなく右下です。", {"redness": ["bottom_right"]}),
-            ("左上ではなく右下が最も赤みが強い。", {"redness": ["bottom_right"]}),
+            ("最も赤みが強いのは左上ではなく右下です。", {"redness": [frozenset({"bottom_right"})]}),
+            ("左上ではなく右下が最も赤みが強い。", {"redness": [frozenset({"bottom_right"})]}),
             ("最も赤みが強いのは左上ではありません。", {}),
-            ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": ["top_left"], "redness": ["bottom_right"]}),
-            ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": ["top_left"], "brightness": ["bottom_right"]}),
+            ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": [frozenset({"top_left"})], "redness": [frozenset({"bottom_right"})]}),
+            ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": [frozenset({"top_left"})], "brightness": [frozenset({"bottom_right"})]}),
             ("最も明るいのは左上ではありませんが右下は暗いです。", {}),
-            ("右下の近くが最も赤みが強い。", {"redness": ["bottom_right"]}),
-            ("赤みの度合いが最も強いのは右下です。", {"redness": ["bottom_right"]}),
-            ("最も明るい領域は画面の右上が該当します。", {"brightness": ["top_right"]}),
-            ("最も赤みが強いのは左上ではなく、右下です。", {"redness": ["bottom_right"]}),
+            ("右下の近くが最も赤みが強い。", {"redness": [frozenset({"bottom_right"})]}),
+            ("赤みの度合いが最も強いのは右下です。", {"redness": [frozenset({"bottom_right"})]}),
+            ("最も明るい領域は画面の右上が該当します。", {"brightness": [frozenset({"top_right"})]}),
+            ("最も赤みが強いのは左上ではなく、右下です。", {"redness": [frozenset({"bottom_right"})]}),
         ):
             comp_r = v5._extract_japanese_feature_claims(sent)["comparative_winners"]
             self.assertEqual({k: v for k, v in comp_r.items() if v}, exp, sent)
+
+        # F1: coordinated ties, repeated contradictory superlatives, and explanatory/partial negation (ja_winner_recovery_v6).
+        self.assertEqual(v5.JA_SCORER_VERSION, "ja_winner_recovery_v6")
+        for sent, exp_status, exp_pred in (
+            ("最も明るいのは左上と右下です。", "tied_winner", None),
+            ("左上と右下が最も明るい。", "tied_winner", None),
+            ("左上が最も明るい。右下が最も明るい。", "contradictory_winner", None),
+            ("左上が最も明るいわけではありません。", "missing_winner", None),
+            ("左上が最も明るいとは言えません。", "missing_winner", None),
+            ("最も明るいのは左上と右下ではありません。", "missing_winner", None),
+            ("左上ではなく右下が最も明るい。", "unique_winner", "bottom_right"),
+        ):
+            wr_f1 = v5.audit_japanese_text_winner_recovery(sent, pos_o)
+            self.assertEqual(wr_f1["per_feature"]["brightness"]["status"], exp_status, sent)
+            self.assertEqual(wr_f1["per_feature"]["brightness"]["pred_winner"], exp_pred, sent)
+        self.assertEqual(v5.audit_japanese_text_facts("最も明るいのは左上と右下です。", pos_o)["comparative_claims"], 0)
+        wr_tie_match = v5.audit_japanese_text_winner_recovery(
+            "最も明るいのは左上と右下です。\n### 左上\n- 明るさ: 0.8\n### 右上\n- 明るさ: 0.2\n### 左下\n- 明るさ: 0.2\n### 右下\n- 明るさ: 0.8",
+            pos_o,
+        )
+        self.assertEqual(wr_tie_match["per_feature"]["brightness"]["status"], "tied_winner")
+        wr_tie_mismatch = v5.audit_japanese_text_winner_recovery(
+            "最も明るいのは左上と右下です。\n### 左上\n- 明るさ: 0.8\n### 右上\n- 明るさ: 0.8\n### 左下\n- 明るさ: 0.2\n### 右下\n- 明るさ: 0.2",
+            pos_o,
+        )
+        self.assertEqual(wr_tie_mismatch["per_feature"]["brightness"]["status"], "contradictory_winner")
 
     def test_sender_vs_receiver_body_token_lengths(self):
         model_dir = v5.DEFAULT_MODEL_DIRS["4b"]

@@ -430,8 +430,8 @@ class TestSignedRednessWinnerQuantProbeAndV6(unittest.TestCase):
             "左上が最も赤みが強く、右下が最も明るいです。",
         ):
             sup, _ = cv5._extract_feature_claims_from_text(sent)
-            self.assertEqual(sup["redness"], ["top_left"], sent)
-            self.assertEqual(sup["brightness"], ["bottom_right"], sent)
+            self.assertEqual(sup["redness"], [frozenset({"top_left"})], sent)
+            self.assertEqual(sup["brightness"], [frozenset({"bottom_right"})], sent)
             self.assertEqual(sup["contrast"], [], sent)
             self.assertEqual(sup["detail"], [], sent)
 
@@ -457,19 +457,45 @@ class TestSignedRednessWinnerQuantProbeAndV6(unittest.TestCase):
 
         # Round 1 & 2 (Astra P2-1 / R2 #1 / Fable R2 P3-2): negated quadrants, adversatives, and topic/predicate nuances.
         for sent, exp in (
-            ("最も赤みが強いのは左上ではなく右下です。", {"redness": ["bottom_right"]}),
-            ("左上ではなく右下が最も赤みが強い。", {"redness": ["bottom_right"]}),
+            ("最も赤みが強いのは左上ではなく右下です。", {"redness": [frozenset({"bottom_right"})]}),
+            ("左上ではなく右下が最も赤みが強い。", {"redness": [frozenset({"bottom_right"})]}),
             ("最も赤みが強いのは左上ではありません。", {}),
-            ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": ["top_left"], "redness": ["bottom_right"]}),
-            ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": ["top_left"], "brightness": ["bottom_right"]}),
+            ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": [frozenset({"top_left"})], "redness": [frozenset({"bottom_right"})]}),
+            ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": [frozenset({"top_left"})], "brightness": [frozenset({"bottom_right"})]}),
             ("最も明るいのは左上ではありませんが右下は暗いです。", {}),
-            ("右下の近くが最も赤みが強い。", {"redness": ["bottom_right"]}),
-            ("赤みの度合いが最も強いのは右下です。", {"redness": ["bottom_right"]}),
-            ("最も明るい領域は画面の右上が該当します。", {"brightness": ["top_right"]}),
-            ("最も赤みが強いのは左上ではなく、右下です。", {"redness": ["bottom_right"]}),
+            ("右下の近くが最も赤みが強い。", {"redness": [frozenset({"bottom_right"})]}),
+            ("赤みの度合いが最も強いのは右下です。", {"redness": [frozenset({"bottom_right"})]}),
+            ("最も明るい領域は画面の右上が該当します。", {"brightness": [frozenset({"top_right"})]}),
+            ("最も赤みが強いのは左上ではなく、右下です。", {"redness": [frozenset({"bottom_right"})]}),
         ):
             sup_r, _ = cv5._extract_feature_claims_from_text(sent)
             self.assertEqual({k: v for k, v in sup_r.items() if v}, exp, sent)
+
+        # F1: coordinated ties, repeated contradictory superlatives, and explanatory/partial negation (ja_winner_recovery_v6).
+        self.assertEqual(cv5.JA_SCORER_VERSION, "ja_winner_recovery_v6")
+        for sent, exp_status, exp_pred in (
+            ("最も明るいのは左上と右下です。", "tied_winner", None),
+            ("左上と右下が最も明るい。", "tied_winner", None),
+            ("左上が最も明るい。右下が最も明るい。", "contradictory_winner", None),
+            ("左上が最も明るいわけではありません。", "missing_winner", None),
+            ("左上が最も明るいとは言えません。", "missing_winner", None),
+            ("最も明るいのは左上と右下ではありません。", "missing_winner", None),
+            ("左上ではなく右下が最も明るい。", "unique_winner", "bottom_right"),
+        ):
+            wr_f1 = cv5.audit_japanese_text_winner_recovery(sent, oracle)
+            self.assertEqual(wr_f1["per_feature"]["brightness"]["status"], exp_status, sent)
+            self.assertEqual(wr_f1["per_feature"]["brightness"]["pred_winner"], exp_pred, sent)
+        self.assertEqual(cv5.audit_japanese_text_facts("最も明るいのは左上と右下です。", oracle)["comparative_claims"], 0)
+        wr_tie_match = cv5.audit_japanese_text_winner_recovery(
+            "最も明るいのは左上と右下です。\n### 左上\n- 明るさ: 0.8\n### 右上\n- 明るさ: 0.2\n### 左下\n- 明るさ: 0.2\n### 右下\n- 明るさ: 0.8",
+            oracle,
+        )
+        self.assertEqual(wr_tie_match["per_feature"]["brightness"]["status"], "tied_winner")
+        wr_tie_mismatch = cv5.audit_japanese_text_winner_recovery(
+            "最も明るいのは左上と右下です。\n### 左上\n- 明るさ: 0.8\n### 右上\n- 明るさ: 0.8\n### 左下\n- 明るさ: 0.2\n### 右下\n- 明るさ: 0.2",
+            oracle,
+        )
+        self.assertEqual(wr_tie_mismatch["per_feature"]["brightness"]["status"], "contradictory_winner")
 
     def test_quant_packet_exact_bytes_and_probe(self):
         rng = np.random.default_rng(7)
@@ -1054,7 +1080,12 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                 "manifest_sha256": m_sha, "model_key": "gemma4_12b", "task": "controlled_768",
                 "adapters_sha256": good_sha,
                 "best_1layer_key": "decoder_layer12_4x4", "best_decoder_arm": "decoder_1layer_4x4_linear",
+                "best_decoder_swapped_arm": "decoder_1layer_4x4_swapped",
                 "best_ja_arm": "structured_ja_2048", "best_ja_embed_arm": "structured_ja_256_embed_linear",
+                "arm_summaries_dev": {
+                    "free_ja_256_embed_linear": {"accuracy": 0.30},
+                    "structured_ja_256_embed_linear": {"accuracy": 0.40},
+                },
             }
             ds_sha = cv5._write_json_lf(out_dir / "dev_selection.json", dev_sel)
             stale_p = root / "stale.pt"
@@ -1062,8 +1093,25 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
             stale_sha = cv5._sha256_file(stale_p)
             pr_p = root / "prereg.md"
             sc_p = out_model / "dev_start_check.json"
+            arm_lines = (
+                "decoder_layer12_4x4\n"
+                "decoder_1layer_4x4_linear\n"
+                "decoder_1layer_4x4_swapped\n"
+                "structured_ja_2048\n"
+                "structured_ja_256_embed_linear\n"
+                "num_adopted_pairs=1\n"
+                "bonferroni_m=3\n"
+            )
 
-            def _write_sc(adopted_val, *, exp_id="v5c_r2", model_key="gemma4_12b", manifest_sha256=m_sha, include_sha=True):
+            def _write_sc(
+                adopted_val,
+                *,
+                exp_id="v5c_r2",
+                model_key="gemma4_12b",
+                manifest_sha256=m_sha,
+                include_sha=True,
+                include_arms_and_bonf=True,
+            ):
                 sc_sha = cv5._write_json_lf(sc_p, {
                     "protocol": cv5.START_CHECK_PROTOCOL,
                     "gate_verdict_allowed": False,
@@ -1073,7 +1121,8 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                     "tasks": {"controlled_768": {"task": "controlled_768", "gate_verdict_allowed": False, "adopted": adopted_val}},
                 })
                 extra = f"sc={sc_sha}\n" if include_sha else ""
-                pr_p.write_bytes(f"ds={ds_sha}\nadapters={good_sha}\nstale={stale_sha}\n{extra}".encode("utf-8"))
+                tail = arm_lines if include_arms_and_bonf else ""
+                pr_p.write_bytes(f"ds={ds_sha}\nadapters={good_sha}\nstale={stale_sha}\n{extra}{tail}".encode("utf-8"))
                 return sc_sha
 
             _write_sc(True)
@@ -1119,6 +1168,54 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                 exp_id="v5c_r2",
             )
             self.assertEqual(ok["adapters_sha"], good_sha)
+            # H3b (a): hash-only prereg markdown missing selected arm names or num_adopted_pairs/bonferroni_m rejected
+            _write_sc(True, include_arms_and_bonf=False)
+            with self.assertRaisesRegex(ValueError, "missing from preregistration"):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                    exp_id="v5c_r2",
+                )
+            sc_h3 = _write_sc(True)
+            pr_p.write_bytes((f"sc={sc_h3}\nds={ds_sha}\nadapters={good_sha}\n" + "\n".join(arm_lines.splitlines()[:-2]) + "\n").encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "num_adopted_pairs"):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                    exp_id="v5c_r2",
+                )
+            # When num_adopted_pairs=None (extract-and-generate default), arm names pass without num_adopted_pairs/bonferroni_m.
+            ok_no_m = cv5._check_v5_eval_prereqs(
+                out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                exp_id="v5c_r2", num_adopted_pairs=None,
+            )
+            self.assertEqual(ok_no_m["adapters_sha"], good_sha)
+            # H3b (b): force_diagnostic=True with missing dev_start_check.json still rejected
+            sc_p.unlink()
+            with self.assertRaises(RuntimeError):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                    exp_id="v5c_r2", force_diagnostic=True,
+                )
+            # H3b (c): best_ja_embed_arm inconsistency against arm_summaries_dev rejected
+            bad_ds = dict(dev_sel, arm_summaries_dev={
+                "free_ja_256_embed_linear": {"accuracy": 0.60},
+                "structured_ja_256_embed_linear": {"accuracy": 0.40},
+            })
+            bad_ds_sha = cv5._write_json_lf(out_dir / "dev_selection.json", bad_ds)
+            sc_h3b = _write_sc(True)
+            pr_p.write_bytes(f"sc={sc_h3b}\nds={bad_ds_sha}\nadapters={good_sha}\n{arm_lines}".encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "best_ja_embed_arm mismatch"):
+                cv5._check_v5_eval_prereqs(
+                    out_dir=out_dir, exp_out_model_dir=out_model, adapter_path=adapter_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768", prereg_path_arg=pr_p,
+                    exp_id="v5c_r2",
+                )
+            # Restore clean dev_selection.json + prereg.md
+            cv5._write_json_lf(out_dir / "dev_selection.json", dev_sel)
+            _write_sc(True)
             # 4) Missing adapters.pt rejected
             with self.assertRaises(FileNotFoundError):
                 cv5._check_v5_eval_prereqs(
@@ -1197,7 +1294,7 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                 "exp_id": "v5c_r2", "model_key": "gemma4_12b", "manifest_sha256": m2_sha,
                 "tasks": {"controlled_768": {"task": "controlled_768", "gate_verdict_allowed": False, "adopted": True}},
             })
-            pr_p.write_bytes(f"sc={sc2_sha}\nds={ds_sha3}\nadapters={dev_sel['adapters_sha256']}\n".encode("utf-8"))
+            pr_p.write_bytes(f"sc={sc2_sha}\nds={ds_sha3}\nadapters={dev_sel['adapters_sha256']}\n{arm_lines}".encode("utf-8"))
             esig_now = cv5.env_signature()
             (gen_dir / "messages.jsonl").write_text(
                 "\n".join(
@@ -1415,7 +1512,7 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
             spec = dict(cat, capture_layers_1based=[12, 24, 36, 48], hidden_size=8,
                         post_image_tail_token_ids=tail_ids,
                         grid_specs={"768": {"grid_hw": [2, 2], "valid_image_tokens": 4, "padding_image_tokens": 0, "cuts_4x4": [0, 1, 2], "cuts_2x2": [0, 1, 2]}})
-            snap = {"limit_bytes": 32_000_000_000, "total_vram_bytes": 40_000_000_000, "sha256": cat["sha256"]}
+            snap = {"limit_bytes": 40_000_000_000 * 85 // 100, "total_vram_bytes": 40_000_000_000, "sha256": cat["sha256"]}
             esig = cv5.env_signature()
             ph = cv5._prompt_hashes()
             cache_root = root / "cache" / "v5c_r9" / "gemma4_12b" / "controlled_768"
@@ -1638,7 +1735,7 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
 
             # Bumping JA_SCORER_VERSION invalidates and recomputes s3_* while reusing s1/s2.
             s1_mtime2 = (ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns
-            with patch.object(cv5, "QUANT_DIMS", (32,)), patch.object(cv5, "JA_SCORER_VERSION", "ja_winner_recovery_v6"):
+            with patch.object(cv5, "QUANT_DIMS", (32,)), patch.object(cv5, "JA_SCORER_VERSION", "ja_winner_recovery_v7"):
                 _run_tr(vram_val=24_000_000_000)
             self.assertEqual((ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns, s1_mtime2)
             self.assertEqual(sum(1 for c in eval_calls if c.startswith("txt_送信者")), len(cv5.JA_ARM_NAMES))
@@ -1674,9 +1771,81 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
             self.assertNotEqual(s3_hdr_after, s3_hdr_before)
             self.assertEqual(sum(1 for c in eval_calls if c.startswith("txt_説明ヘッダー")), len(cv5.JA_ARM_NAMES))
 
-            # Re-run clean under default header before step_peak tests.
+            # Re-run clean under default header before step_peak / H1 / H2 tests.
             with patch.object(cv5, "QUANT_DIMS", (32,)):
                 _run_tr(vram_val=24_000_000_000)
+
+            # H1: changing POST_IMAGE_TAIL_PROMPT + regenerating signals & messages prompt_hashes invalidates s2_post_image_tail_4x4.pt.
+            s2_pit_path = ckpt_dir / "s2_post_image_tail_4x4.pt"
+            s2_pit_obj = torch.load(s2_pit_path, map_location="cpu", weights_only=True)
+            for r in s2_pit_obj["linear"]:
+                r["score"] = 0.0
+            torch.save(s2_pit_obj, s2_pit_path)
+            orig_gen_for_h1 = (gen_dir / "messages.jsonl").read_bytes()
+            with patch.object(cv5, "POST_IMAGE_TAIL_PROMPT", "別プロンプトで各領域の特徴を把握してください。"):
+                new_ph = cv5._prompt_hashes()
+                new_pit_sha = new_ph["post_image_tail"]
+                self.assertNotEqual(new_pit_sha, ph["post_image_tail"])
+                rows_h1 = [json.loads(ln) for ln in orig_gen_for_h1.decode("utf-8").splitlines() if ln.strip()]
+                for r in rows_h1:
+                    r["prompt_hashes"] = new_ph
+                cv5._write_jsonl_lf_atomic(gen_dir / "messages.jsonl", rows_h1)
+                for e in train_entries + dev_entries:
+                    sp_p = sig_dir / f"{e['child_id']}.pt"
+                    so = torch.load(sp_p, map_location="cpu", weights_only=True)
+                    so["_meta_match"]["prompt_sha256"] = new_pit_sha
+                    torch.save(so, sp_p)
+                with patch.object(cv5, "QUANT_DIMS", (32,)):
+                    res_h1 = _run_tr(vram_val=24_000_000_000)
+                self.assertEqual(res_h1["arm_summaries_dev"]["post_image_tail_4x4_linear"]["accuracy"], 0.5)
+                s2_pit_after = torch.load(s2_pit_path, map_location="cpu", weights_only=True)
+                self.assertEqual(s2_pit_after["ckpt_meta"]["post_image_tail_sha256"], new_pit_sha)
+            # Restore original prompt_sha256 on signals & messages.jsonl and refresh cache.
+            (gen_dir / "messages.jsonl").write_bytes(orig_gen_for_h1)
+            for e in train_entries + dev_entries:
+                sp_p = sig_dir / f"{e['child_id']}.pt"
+                so = torch.load(sp_p, map_location="cpu", weights_only=True)
+                so["_meta_match"]["prompt_sha256"] = ph["post_image_tail"]
+                torch.save(so, sp_p)
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                _run_tr(vram_val=24_000_000_000)
+
+            # H2: direct train-and-eval resume rejects missing (ValueError) and over-limit (RuntimeError)
+            # step_peak_reserved_bytes for BOTH messages.jsonl and signals/*.pt.
+            orig_gen_bytes = (gen_dir / "messages.jsonl").read_bytes()
+            rows_good = [json.loads(ln) for ln in orig_gen_bytes.decode("utf-8").splitlines() if ln.strip()]
+            # (a) messages.jsonl missing step_peak_reserved_bytes
+            rows_miss = [dict(r) for r in rows_good]
+            rows_miss[0].pop("step_peak_reserved_bytes", None)
+            cv5._write_jsonl_lf_atomic(gen_dir / "messages.jsonl", rows_miss)
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                with self.assertRaisesRegex(ValueError, "regenerate messages.jsonl"):
+                    _run_tr(vram_val=24_000_000_000)
+            # (b) messages.jsonl limit_bytes + 1
+            rows_over = [dict(r) for r in rows_good]
+            rows_over[0]["step_peak_reserved_bytes"] = snap["limit_bytes"] + 1
+            cv5._write_jsonl_lf_atomic(gen_dir / "messages.jsonl", rows_over)
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                with self.assertRaises(RuntimeError):
+                    _run_tr(vram_val=24_000_000_000)
+            (gen_dir / "messages.jsonl").write_bytes(orig_gen_bytes)
+            # (c) signal .pt missing step_peak_reserved_bytes
+            sig_chk_p = sig_dir / f"{train_entries[0]['child_id']}.pt"
+            sig_chk_orig = sig_chk_p.read_bytes()
+            sig_miss = torch.load(sig_chk_p, map_location="cpu", weights_only=True)
+            sig_miss["_extract_meta"].pop("step_peak_reserved_bytes", None)
+            torch.save(sig_miss, sig_chk_p)
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                with self.assertRaisesRegex(ValueError, "regenerate signals"):
+                    _run_tr(vram_val=24_000_000_000)
+            # (d) signal .pt limit_bytes + 1
+            sig_over = torch.load(sig_chk_p, map_location="cpu", weights_only=True)
+            sig_over["_extract_meta"]["step_peak_reserved_bytes"] = snap["limit_bytes"] + 1
+            torch.save(sig_over, sig_chk_p)
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                with self.assertRaises(RuntimeError):
+                    _run_tr(vram_val=24_000_000_000)
+            sig_chk_p.write_bytes(sig_chk_orig)
 
             # Round 1 (Astra P2-4 / Fable P3-4): missing step_peak_reserved_bytes recomputes cleanly in s1 and s3.
             s1_path = ckpt_dir / "s1_decoder_layer12_4x4.pt"
@@ -1822,6 +1991,401 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
                      patch("torch.cuda.empty_cache"):
                     cv5._run_extract_and_generate(fake_args_ext)
                 self.assertEqual(seen_batch_lens, [4, 4, 4, 4, 4, 4, 4, 4])
+
+
+class TestBottleneckCompareHarness(unittest.TestCase):
+    def test_derangement_ridge_table_formatting_and_cli_helpers(self) -> None:
+        # 128-image 43/43/42 cross-parent, cross-stratum bijective derangement.
+        strata = (["indoor"] * 43) + (["street"] * 43) + (["nature"] * 42)
+        entries = [
+            {"child_id": f"E_{i:03d}_c0", "parent_id": f"E_{i:03d}", "split": "v5_eval", "stratum": st}
+            for i, st in enumerate(strata)
+        ]
+        d1 = cv5.build_cross_parent_derangement_map(entries, seed=cv5.DERANGEMENT_SEED)
+        d2 = cv5.build_cross_parent_derangement_map(entries, seed=cv5.DERANGEMENT_SEED)
+        self.assertEqual(d1, d2)
+        ids = {e["child_id"] for e in entries}
+        parent_of = {e["child_id"]: e["parent_id"] for e in entries}
+        stratum_of = {e["child_id"]: e["stratum"] for e in entries}
+        self.assertEqual(set(d1.keys()), ids)
+        self.assertEqual(set(d1.values()), ids)
+        for cid, dcid in d1.items():
+            self.assertNotEqual(cid, dcid)
+            self.assertNotEqual(parent_of[cid], parent_of[dcid])
+            self.assertNotEqual(stratum_of[cid], stratum_of[dcid])
+
+        with self.assertRaises(RuntimeError):
+            cv5.build_cross_parent_derangement_map([
+                {"child_id": "a", "parent_id": "P", "stratum": "s"},
+                {"child_id": "b", "parent_id": "P", "stratum": "s"},
+                {"child_id": "c", "parent_id": "Q", "stratum": "s"},
+            ])
+
+        # Ridge predictor matches fit_and_eval_linear_probe and table formatter does not clamp.
+        rng = np.random.default_rng(19)
+        y = rng.uniform(-0.8, 0.8, size=(32, 16))
+        w = rng.normal(size=(16, 12))
+        x = y @ w
+        tr_e = []
+        sig_m = {}
+        for i in range(32):
+            orac = {}
+            for fi, f in enumerate(cv5.FEATURES):
+                vals = {q: float(y[i, fi * 4 + qi]) for qi, q in enumerate(cv5.QUADRANTS)}
+                orac[f] = {"values": vals, "argmax": max(cv5.QUADRANTS, key=lambda q: vals[q]), "tie": False, "top1_minus_top2": 0.1}
+            cid = f"T_{i:02d}_c0"
+            tr_e.append({"child_id": cid, "parent_id": f"T_{i:02d}", "stratum": "indoor", "oracles": orac})
+            sig_m[cid] = x[i].reshape(1, 12)
+        pred_obj = cv5.fit_train_ridge_predictor(
+            {e["child_id"]: sig_m[e["child_id"]] for e in tr_e[:24]}, tr_e[:24], ridge_alpha=0.1,
+        )
+        preds = cv5.predict_ridge_values(pred_obj, {e["child_id"]: sig_m[e["child_id"]] for e in tr_e[24:]})
+        _, r_met = cv5._summarize_ridge_records_and_metrics(preds, tr_e[24:])
+        probe_ref = cv5.fit_and_eval_linear_probe(x[:24], tr_e[:24], x[24:], tr_e[24:], ridge_alpha=0.1)
+        self.assertAlmostEqual(r_met["overall_argmax_accuracy"], probe_ref["overall_argmax_accuracy"], places=12)
+        self.assertAlmostEqual(
+            r_met["overall_mae"],
+            sum(probe_ref["per_feature_mae"].values()) / len(cv5.FEATURES),
+            places=12,
+        )
+        # No clamping: > 1.0 and < -1.0 preserved, half-even 6-decimal formatting.
+        raw_vals = {f: {q: (1.2345675 if q == "top_left" else (-1.25 if q == "bottom_right" else 0.0)) for q in cv5.QUADRANTS} for f in cv5.FEATURES}
+        txt, rnd = cv5.build_numeric_table_text_from_values(raw_vals)
+        self.assertIn("+1.234568", txt)
+        self.assertIn("-1.250000", txt)
+        self.assertEqual(rnd["redness"]["top_left"], 1.234568)
+        self.assertEqual(rnd["redness"]["bottom_right"], -1.25)
+
+        script = cv5.build_colab_payload_script(
+            stage="bottleneck-compare", model_key="gemma4_12b", model_dir="/m",
+            manifest="/man.json", image_dir="/img", split="dev", derangement_seed=1234,
+        )
+        self.assertIn("bottleneck-compare", script)
+        self.assertIn("--derangement-seed", script)
+        self.assertIn('"1234"', script)
+        ext_bn_script = cv5.build_colab_payload_script(
+            stage="extract-and-generate", model_key="gemma4_12b", model_dir="/m",
+            manifest="/man.json", image_dir="/img", splits=("v5_eval",),
+            prereq_mode="bottleneck", derangement_seed=1234,
+        )
+        self.assertIn("--prereq-mode", ext_bn_script)
+        self.assertIn('"bottleneck"', ext_bn_script)
+        self.assertIn("--derangement-seed", ext_bn_script)
+        self.assertIn('"1234"', ext_bn_script)
+
+    def test_bottleneck_compare_end_to_end_cpu_and_verify(self) -> None:
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        class _FakeTok:
+            def decode(self, ids, skip_special_tokens=True):
+                return "".join(chr(int(i)) for i in ids)
+
+            def encode(self, text, add_special_tokens=False):
+                return [ord(ch) for ch in text]
+
+        class _FakeProc:
+            def __init__(self):
+                self.tokenizer = _FakeTok()
+
+        def _mk_entries(split, count, base_idx):
+            strata = ("indoor", "street", "nature")
+            out = []
+            for i in range(count):
+                q_cycle = cv5.QUADRANTS[(base_idx + i) % 4]
+                orac = _make_oracle({f: cv5.QUADRANTS[(base_idx + i + fi) % 4] for fi, f in enumerate(cv5.FEATURES)})
+                out.append({
+                    "child_id": f"{split[0].upper()}_{i:02d}_c0",
+                    "parent_id": f"{split[0].upper()}_{i:02d}",
+                    "split": split,
+                    "stratum": strata[i % 3],
+                    "tier": cv5.TIERS[i % 3],
+                    "task": "controlled_768",
+                    "resolution": 768,
+                    "image_sha256": f"{base_idx + i + 1:064x}",
+                    "oracles": orac,
+                })
+            return out
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            train_e = _mk_entries("train", 6, 0)
+            dev_e = _mk_entries("dev", 6, 10)
+            eval_e = _mk_entries("v5_eval", 6, 20)
+            man_p = root / "man.json"
+            m_sha = cv5._write_json_lf(man_p, {"splits": {"train": train_e, "dev": dev_e, "v5_eval": eval_e}})
+            cat = cv5.load_models_catalog()["gemma4_12b"]
+            tail_ids = [int(x) for x in cat["post_image_tail_token_ids"]]
+            spec = dict(cat, capture_layers_1based=[12, 24, 36, 48], hidden_size=8, post_image_tail_token_ids=tail_ids)
+            snap = {"limit_bytes": 40_000_000_000 * 85 // 100, "total_vram_bytes": 40_000_000_000, "sha256": cat["sha256"]}
+            esig = cv5.env_signature()
+            ph = cv5._prompt_hashes()
+
+            exp_id = "v5c_bn_test"
+            out_model = root / "out" / exp_id / "gemma4_12b"
+            out_task = out_model / "controlled_768"
+            cache_root = root / "cache" / exp_id / "gemma4_12b" / "controlled_768"
+            sig_dir = cache_root / "signals"
+            gen_dir = cache_root / "generations"
+            sig_dir.mkdir(parents=True)
+            gen_dir.mkdir(parents=True)
+
+            sc_sha = cv5._write_json_lf(out_model / "dev_start_check.json", {
+                "protocol": cv5.START_CHECK_PROTOCOL, "gate_verdict_allowed": False,
+                "exp_id": exp_id, "model_key": "gemma4_12b", "manifest_sha256": m_sha,
+                "tasks": {"controlled_768": {"task": "controlled_768", "gate_verdict_allowed": False, "adopted": True}},
+            })
+
+            rng = np.random.default_rng(11)
+            for idx, e in enumerate(train_e + dev_e + eval_e):
+                meta_m = {
+                    "child_id": e["child_id"], "parent_id": e["parent_id"], "task": "controlled_768",
+                    "image_sha256": e["image_sha256"], "model_key": "gemma4_12b", "revision": cat["revision"],
+                    "layer_indices_1based": [12, 24, 36, 48], "tail_extraction_mode": "prompt_matched_v2",
+                    "pre_norm_hook": True, "prompt_sha256": ph["post_image_tail"], "env_sig": esig,
+                }
+                sigs = {
+                    "vision_input_4x4": torch.from_numpy(rng.normal(size=(16, 8)).astype(np.float32)).to(torch.bfloat16),
+                    "decoder_layer12_4x4": torch.from_numpy(rng.normal(size=(16, 8)).astype(np.float32)).to(torch.bfloat16),
+                }
+                torch.save(
+                    {"_meta_match": meta_m, "_extract_meta": {"tail_token_ids": tail_ids, "step_peak_reserved_bytes": 1_000}, **sigs},
+                    sig_dir / f"{e['child_id']}.pt",
+                )
+
+            def _mk_gen_rec(txt):
+                tids = [ord(c) for c in txt]
+                return {"prompt_tokens": 2, "generated_tokens": len(tids), "token_ids": tids, "text": txt, "stop_reason": "eos", "sender_forward_calls": 1}
+
+            gen_rows = [
+                {
+                    "gen_format_version": cv5.GEN_FORMAT_VERSION, "gen_batch_size": 1, "actual_gen_batch_size": 1,
+                    "gen_batch_index": i, "gen_batch_child_ids": [e["child_id"]], "step_peak_reserved_bytes": 2_000,
+                    "manifest_sha256": m_sha, "env_sig": esig, "prompt_hashes": ph,
+                    "child_id": e["child_id"], "parent_id": e["parent_id"], "split": e["split"], "task": "controlled_768",
+                    "image_sha256": e["image_sha256"], "model_key": "gemma4_12b", "revision": cat["revision"],
+                    "free_ja": _mk_gen_rec("自由説明"),
+                    "structured_ja": _mk_gen_rec("最も明るいのは左上です。"),
+                }
+                for i, e in enumerate(train_e + dev_e + eval_e)
+            ]
+            cv5._write_jsonl_lf_atomic(gen_dir / "messages.jsonl", gen_rows)
+
+            def _fake_eval_recs(subset, *, include_shift_details=False):
+                out = []
+                for e in subset:
+                    for f in cv5.FEATURES:
+                        gold = e["oracles"][f]["argmax"]
+                        vec = [1.0 if cv5.QUADRANTS[j] == gold else 0.0 for j in range(4)]
+                        shift_logits = [vec[p:] + vec[:p] for p in range(4)]
+                        deb = cv5.score_cyclic_shifts(
+                            shift_logits, gold, shift_top1_valid=[True] * 4,
+                            include_shift_details=include_shift_details,
+                        )
+                        out.append({
+                            "child_id": e["child_id"], "parent_id": e["parent_id"], "stratum": e["stratum"],
+                            "tier": e.get("tier"), "feature": f, "gold_quadrant": gold,
+                            "full_vocab_top1_is_valid": True, "full_vocab_valid_mass": 0.99,
+                            **deb,
+                        })
+                return out
+
+            class _FakeBundle:
+                def __init__(self, in_d):
+                    self.in_d = in_d
+
+            common_patches = (
+                patch.object(cv5, "_load_colab_model", return_value=(object(), _FakeProc(), snap, spec)),
+                patch.object(cv5, "_check_answer_tokens", return_value=[1, 2, 3, 4]),
+                patch.object(cv5, "_eos_token_ids", return_value=[99]),
+                patch.object(cv5, "_select_slot_token_id", return_value=5),
+                patch.object(cv5, "train_linear_adapter", side_effect=lambda *a, **k: (_FakeBundle(8), {"epochs_run": 1})),
+                patch.object(cv5, "_serialize_bundle", side_effect=lambda b: {"in_d": b.in_d}),
+                patch.object(cv5, "_deserialize_bundle", side_effect=lambda sb, device="cuda": _FakeBundle(sb["in_d"])),
+                patch.object(cv5, "_apply_adapter_map", side_effect=lambda b, smap, **k: {cid: torch.zeros(16, 8, dtype=torch.bfloat16) for cid in smap}),
+                patch.object(cv5, "_eval_receiver_embeds", side_effect=lambda m, p, s, sl, ns, sub, em, batch_size=4, include_shift_details=False: _fake_eval_recs(sub, include_shift_details=include_shift_details)),
+                patch.object(cv5, "_eval_text_prompts_records", side_effect=lambda m, p, s, sub, pref, batch_size=1, include_shift_details=False: (_fake_eval_recs(sub, include_shift_details=include_shift_details), [20] * (len(sub) * 16))),
+                patch.object(cv5, "_check_vram", return_value=20_000_000_000),
+                patch("torch.cuda.empty_cache"),
+            )
+
+            # 1) dev run
+            args_dev = SimpleNamespace(
+                exp_id=exp_id, model_key="gemma4_12b", model_dir=str(root / "m"), models_json=cv5.DEFAULT_MODELS_JSON,
+                manifest=man_p, out_dir=root / "out", cache_dir=root / "cache",
+                task="controlled_768", split="dev", prereg_path=None, force_diagnostic=False,
+                skip_shard_hash=True, eval_batch_size=4, gen_batch_size=1,
+                derangement_seed=cv5.DERANGEMENT_SEED, ridge_alpha=1.0,
+            )
+            with common_patches[0], common_patches[1], common_patches[2], common_patches[3], \
+                 common_patches[4], common_patches[5], common_patches[6], common_patches[7], \
+                 common_patches[8], common_patches[9], common_patches[10], common_patches[11]:
+                dev_doc = cv5._run_bottleneck_compare(args_dev)
+            self.assertFalse(dev_doc["gate_verdict_allowed"])
+            dev_sel_p = out_task / "dev_bottleneck_selection.json"
+            self.assertTrue(dev_sel_p.is_file())
+            dev_sel_sha = cv5._sha256_file(dev_sel_p)
+
+            # 2) print-derangement-sha pure CPU CLI
+            der_info = cv5.main([
+                "--stage", "print-derangement-sha", "--manifest", str(man_p),
+                "--task", "controlled_768", "--split", "v5_eval",
+            ], return_result=True)
+            der_sha = der_info["derangement_map_sha256"]
+
+            # 3) Write prereg markdown binding all frozen hashes/parameters
+            pr_p = root / "prereg_bn.md"
+            pr_lines = [
+                f"manifest_sha256={m_sha}",
+                f"dev_start_check_sha256={sc_sha}",
+                f"dev_bottleneck_selection_sha256={dev_sel_sha}",
+                f"adapters_sha256={dev_doc['adapters_sha256']}",
+                f"ridge_probe_sha256={dev_doc['ridge_probe_sha256']}",
+                f"derangement_seed={cv5.DERANGEMENT_SEED}",
+                f"derangement_map_sha256={der_sha}",
+                f"rounding_rule={cv5.BOTTLENECK_ROUNDING_RULE}",
+                f"bonferroni_m={cv5.BOTTLENECK_BONFERRONI_M}",
+                *cv5.BOTTLENECK_PRIMARY_ARMS,
+            ]
+            pr_p.write_bytes(("\n".join(pr_lines) + "\n").encode("utf-8"))
+
+            # 4) Reject missing dev_start_check.json even with force_diagnostic=True
+            sc_backup = (out_model / "dev_start_check.json").read_bytes()
+            (out_model / "dev_start_check.json").unlink()
+            with self.assertRaises(RuntimeError):
+                cv5._check_bottleneck_eval_prereqs(
+                    out_dir=out_task, exp_out_model_dir=out_model,
+                    adapter_path=cache_root / "adapters_bottleneck_gemma4_12b_controlled_768.pt",
+                    ridge_path=cache_root / "ridge_probe_gemma4_12b_controlled_768.pt",
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768",
+                    prereg_path_arg=pr_p, derangement_seed=cv5.DERANGEMENT_SEED,
+                    derangement_map_sha256=der_sha, exp_id=exp_id, force_diagnostic=True,
+                )
+            (out_model / "dev_start_check.json").write_bytes(sc_backup)
+
+            # 4b) extract-and-generate --splits v5_eval --prereq-mode bottleneck rejects incomplete prereg before loading model
+            bad_pr_p = root / "prereg_bn_incomplete.md"
+            bad_pr_p.write_bytes(("\n".join(pr_lines[:-3]) + "\n").encode("utf-8"))
+            with patch.object(cv5, "_load_colab_model", side_effect=AssertionError("must not load model")):
+                with self.assertRaisesRegex(ValueError, "missing from preregistration"):
+                    cv5.main([
+                        "--stage", "extract-and-generate", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p), "--image-dir", str(root / "img"),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--task", "controlled_768", "--splits", "v5_eval",
+                        "--prereq-mode", "bottleneck", "--prereg-path", str(bad_pr_p),
+                    ], return_result=True)
+
+            # 4c) extract-and-generate --splits v5_eval --prereq-mode bottleneck passes with complete prereg
+            with common_patches[0], common_patches[2], common_patches[10], common_patches[11]:
+                ext_ev_res = cv5.main([
+                    "--stage", "extract-and-generate", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                    "--model-dir", str(root / "m"), "--manifest", str(man_p), "--image-dir", str(root / "img"),
+                    "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                    "--task", "controlled_768", "--splits", "v5_eval",
+                    "--prereq-mode", "bottleneck", "--prereg-path", str(pr_p), "--skip-shard-hash",
+                ], return_result=True)
+            self.assertEqual(ext_ev_res["splits"], ["v5_eval"])
+            self.assertEqual(ext_ev_res["prereg_sha256"], cv5._sha256_file(pr_p))
+
+            # 5) v5_eval run + auto-dispatched verify_colab_summary
+            args_ev = SimpleNamespace(**dict(vars(args_dev), split="v5_eval", prereg_path=pr_p))
+            with common_patches[0], common_patches[1], common_patches[2], common_patches[3], \
+                 common_patches[4], common_patches[5], common_patches[6], common_patches[7], \
+                 common_patches[8], common_patches[9], common_patches[10], common_patches[11]:
+                ev_sum = cv5._run_bottleneck_compare(args_ev)
+            self.assertEqual(ev_sum["schema_version"], cv5.BOTTLENECK_SCHEMA_VERSION)
+            self.assertFalse(ev_sum["gate_verdict_allowed"])
+            self.assertEqual(len(ev_sum["bootstrap"]["differences"]), 10)
+            sum_p = out_task / "summary.json"
+            v_res = cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            self.assertTrue(v_res["verified"])
+            self.assertEqual(v_res["schema_version"], cv5.BOTTLENECK_SCHEMA_VERSION)
+            self.assertEqual(v_res["m_bonferroni"], 10)
+
+            # 6) Check pure LF on all outputs
+            for fname in ("summary.json", "eval_parents.csv", "message_stats.json", "transmitted_messages_eval.json", "dev_bottleneck_selection.json"):
+                self.assertNotIn(b"\r", (out_task / fname).read_bytes(), fname)
+
+            # 7) Tamper checks: rounding flip count mismatch & wire_utf8_bytes mismatch & wrong derangement_map_sha256
+            orig_sum_bytes = sum_p.read_bytes()
+            bad_s1 = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s1["stage_drop_diagnostics"]["rounding_argmax_changed_questions"] += 1
+            cv5._write_json_lf(sum_p, bad_s1)
+            with self.assertRaisesRegex(ValueError, "rounding_argmax_changed_questions"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            trans_p = out_task / "transmitted_messages_eval.json"
+            orig_tr_bytes = trans_p.read_bytes()
+            bad_tr = json.loads(orig_tr_bytes.decode("utf-8"))
+            bad_tr["images"][0]["structured_ja_2048"]["wire_utf8_bytes"] += 1
+            new_tr_sha = cv5._write_json_lf(trans_p, bad_tr)
+            bad_s2 = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s2["transmitted_messages_sha256"] = new_tr_sha
+            cv5._write_json_lf(sum_p, bad_s2)
+            with self.assertRaisesRegex(ValueError, "wire_utf8_bytes"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            trans_p.write_bytes(orig_tr_bytes)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            bad_s3 = json.loads(orig_sum_bytes.decode("utf-8"))
+            bad_s3["derangement_map_sha256"] = "0" * 64
+            cv5._write_json_lf(sum_p, bad_s3)
+            with self.assertRaisesRegex(ValueError, "derangement_map_sha256"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            sum_p.write_bytes(orig_sum_bytes)
+
+            # 8) H2 on bottleneck-compare: missing step_peak_reserved_bytes in signal cache rejected
+            sig0_p = sig_dir / f"{eval_e[0]['child_id']}.pt"
+            sig0_obj = torch.load(sig0_p, map_location="cpu", weights_only=True)
+            sig0_obj["_extract_meta"].pop("step_peak_reserved_bytes", None)
+            torch.save(sig0_obj, sig0_p)
+            with common_patches[0], common_patches[1], common_patches[2], common_patches[3], \
+                 common_patches[10], common_patches[11]:
+                with self.assertRaisesRegex(ValueError, "regenerate signals"):
+                    cv5._run_bottleneck_compare(args_ev)
+
+    def test_load_png_verified_cross_os_rgb_sha_fallback(self) -> None:
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            arr = np.arange(32 * 32 * 3, dtype=np.uint8).reshape(32, 32, 3)
+            img = Image.fromarray(arr, mode="RGB")
+            p_fast = root / "fast.png"
+            p_max = root / "max.png"
+            p_mod = root / "mod.png"
+            img.save(p_fast, format="PNG", compress_level=1)
+            img.save(p_max, format="PNG", compress_level=9)
+            sha_fast = cv5._sha256_file(p_fast)
+            sha_max = cv5._sha256_file(p_max)
+            self.assertNotEqual(sha_fast, sha_max)
+            rgb_sha = cv5._sha256_bytes(img.tobytes())
+
+            entry_rgb = {
+                "child_id": "C_001_c0", "task": "controlled_768", "resolution": 32,
+                "image_filename": "max.png", "image_sha256": sha_fast, "rgb_sha256": rgb_sha,
+            }
+            loaded = cv5._load_png_verified(root, entry_rgb)
+            self.assertEqual(cv5._sha256_bytes(loaded.tobytes()), rgb_sha)
+
+            # Missing rgb_sha256 must reject file_sha != image_sha256.
+            entry_no_rgb = dict(entry_rgb, rgb_sha256=None)
+            with self.assertRaisesRegex(ValueError, "Image SHA-256 mismatch"):
+                cv5._load_png_verified(root, entry_no_rgb)
+
+            # Single-pixel modification must fail even when rgb_sha256 is set.
+            arr_mod = arr.copy()
+            arr_mod[0, 0, 0] ^= 1
+            Image.fromarray(arr_mod, mode="RGB").save(p_mod, format="PNG", compress_level=9)
+            entry_mod = dict(entry_rgb, image_filename="mod.png")
+            with self.assertRaisesRegex(ValueError, "RGB SHA-256 mismatch"):
+                cv5._load_png_verified(root, entry_mod)
+            # Even if file_sha matches image_sha256, mismatched rgb_sha256 is rejected.
+            entry_mod_filematch = dict(entry_mod, image_sha256=cv5._sha256_file(p_mod))
+            with self.assertRaisesRegex(ValueError, "RGB SHA-256 mismatch"):
+                cv5._load_png_verified(root, entry_mod_filematch)
 
 
 if __name__ == "__main__":
