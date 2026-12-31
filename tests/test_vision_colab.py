@@ -1685,8 +1685,10 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
 
             def _run_tr(vram_val=24_000_000_000, vram_side_effect=None):
                 eval_calls.clear()
+                orig_sched = cv5._receiver_input_schedule_signature
                 vpatch = patch.object(cv5, "_check_vram", side_effect=vram_side_effect) if vram_side_effect else patch.object(cv5, "_check_vram", return_value=vram_val)
                 with patch.object(cv5, "_load_colab_model", return_value=(object(), _FakeProc(), snap, spec)), \
+                     patch.object(cv5, "_receiver_input_schedule_signature", side_effect=lambda *a, **k: orig_sched(*a, allow_stub_tokenizer=True, **k)), \
                      patch.object(cv5, "_check_answer_tokens", return_value=[1, 2, 3, 4]), \
                      patch.object(cv5, "_eos_token_ids", return_value=[99]), \
                      patch.object(cv5, "_select_slot_token_id", return_value=5), \
@@ -2217,6 +2219,7 @@ class TestBottleneckCompareHarness(unittest.TestCase):
                 def __init__(self, in_d):
                     self.in_d = in_d
 
+            orig_sched_bn = cv5._receiver_input_schedule_signature
             common_patches = (
                 patch.object(cv5, "_load_colab_model", return_value=(object(), _FakeProc(), snap, spec)),
                 patch.object(cv5, "_check_answer_tokens", return_value=[1, 2, 3, 4]),
@@ -2230,6 +2233,7 @@ class TestBottleneckCompareHarness(unittest.TestCase):
                 patch.object(cv5, "_eval_text_prompts_records", side_effect=lambda m, p, s, sub, pref, batch_size=1, include_shift_details=False: (_fake_eval_recs(sub, include_shift_details=include_shift_details), [20] * (len(sub) * 16))),
                 patch.object(cv5, "_check_vram", return_value=20_000_000_000),
                 patch("torch.cuda.empty_cache"),
+                patch.object(cv5, "_receiver_input_schedule_signature", side_effect=lambda *a, **k: orig_sched_bn(*a, allow_stub_tokenizer=True, **k)),
             )
 
             # 1) dev run
@@ -2242,7 +2246,8 @@ class TestBottleneckCompareHarness(unittest.TestCase):
             )
             with common_patches[0], common_patches[1], common_patches[2], common_patches[3], \
                  common_patches[4], common_patches[5], common_patches[6], common_patches[7], \
-                 common_patches[8], common_patches[9], common_patches[10], common_patches[11]:
+                 common_patches[8], common_patches[9], common_patches[10], common_patches[11], \
+                 common_patches[12]:
                 dev_doc = cv5._run_bottleneck_compare(args_dev)
             self.assertFalse(dev_doc["gate_verdict_allowed"])
             dev_sel_p = out_task / "dev_bottleneck_selection.json"
@@ -2319,7 +2324,25 @@ class TestBottleneckCompareHarness(unittest.TestCase):
                     ], return_result=True)
 
             # 4c) extract-and-generate --splits v5_eval --prereq-mode bottleneck passes with complete prereg
-            with common_patches[0], common_patches[2], common_patches[10], common_patches[11]:
+            def _fake_extract_bn(m, p, b, li, gs):
+                return (
+                    {
+                        "vision_input_4x4": torch.from_numpy(rng.normal(size=(16, 8)).astype(np.float32)).to(torch.bfloat16),
+                        "decoder_layer12_4x4": torch.from_numpy(rng.normal(size=(16, 8)).astype(np.float32)).to(torch.bfloat16),
+                    },
+                    {"tail_token_ids": tail_ids},
+                )
+
+            def _fake_gen_bn(m, p, rgb, prompt, max_new, eos_ids, *, sender_forward_calls=1):
+                txt = "最も明るいのは左上です。"
+                tids = [ord(c) for c in txt]
+                return {"prompt_tokens": 2, "generated_tokens": len(tids), "token_ids": tids, "text": txt, "stop_reason": "eos", "sender_forward_calls": sender_forward_calls}
+
+            with common_patches[0], common_patches[2], common_patches[10], common_patches[11], \
+                 patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"), \
+                 patch.object(cv5, "_encode_image_batch", return_value={}), \
+                 patch.object(cv5, "extract_sender_signals", side_effect=_fake_extract_bn), \
+                 patch.object(cv5, "_generate_one_greedy_nocache", side_effect=_fake_gen_bn):
                 ext_ev_res = cv5.main([
                     "--stage", "extract-and-generate", "--exp-id", exp_id, "--model-key", "gemma4_12b",
                     "--model-dir", str(root / "m"), "--manifest", str(man_p), "--image-dir", str(root / "img"),
@@ -2334,7 +2357,8 @@ class TestBottleneckCompareHarness(unittest.TestCase):
             args_ev = SimpleNamespace(**dict(vars(args_dev), split="v5_eval", prereg_path=pr_p))
             with common_patches[0], common_patches[1], common_patches[2], common_patches[3], \
                  common_patches[4], common_patches[5], common_patches[6], common_patches[7], \
-                 common_patches[8], common_patches[9], common_patches[10], common_patches[11]:
+                 common_patches[8], common_patches[9], common_patches[10], common_patches[11], \
+                 common_patches[12]:
                 ev_sum = cv5._run_bottleneck_compare(args_ev)
             self.assertEqual(ev_sum["schema_version"], cv5.BOTTLENECK_SCHEMA_VERSION)
             self.assertFalse(ev_sum["gate_verdict_allowed"])
@@ -3021,7 +3045,7 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
             with patch.object(cv5, "_load_colab_model", return_value=(model, proc, snap, spec)), \
                  patch.object(cv5, "_check_answer_tokens", return_value=[20, 21, 22, 23]), \
                  patch.object(cv5, "_select_slot_token_id", return_value=10), \
-                 patch.object(cv5, "evaluate_self_embed_table_equivalence", return_value=([], [], bad_s1, [], [])), \
+                 patch.object(cv5, "evaluate_self_embed_table_equivalence", return_value=([], [], [], bad_s1, [], [])), \
                  patch.object(cv5, "train_pred16_continuous_slot_mapper", side_effect=AssertionError("must not train")), \
                  patch.object(cv5, "_check_vram", return_value=20_000_000_000), \
                  patch("torch.cuda.empty_cache"):
@@ -3053,6 +3077,11 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
             self.assertIsNotNone(dev_doc["mapper_train_metas"]["mlp16_rms"]["slot_scale_stats"])
             self.assertIsNone(dev_doc["mapper_train_metas"]["linear16"]["slot_scale_stats"])
             self.assertIn(dev_doc["best_continuous_arm"], ("pred16_linear_slots_to_b", "pred16_mlp_slots_to_b"))
+            self.assertEqual(dev_doc["recv_batch_size"], 2)
+            self.assertEqual(
+                dev_doc["best_continuous_arm_role"],
+                "diagnostic_selection_summary_only_both_arms_in_8_comparisons",
+            )
 
             # 4) Build prereg and run --signals-only on v5_eval (missing eval_batch_size rejected first)
             rspec = cv5._receiver_input_arm_spec_for_spec(spec, "gemma4_12b")
@@ -3119,8 +3148,19 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
             self.assertEqual(ev_sum["schema_version"], cv5.RECEIVER_INPUT_SCHEMA_VERSION)
             self.assertTrue(ev_sum["posthoc_24perm_assignment"]["posthoc_not_receiver_b_score"])
             self.assertEqual(len(ev_sum["bootstrap"]["differences"]), 8)
+            self.assertEqual(ev_sum["step1_self_embed_equivalence_eval"], ev_sum["step1_self_embed_equivalence"])
+            self.assertEqual(ev_sum["recv_batch_size"], 2)
+            self.assertEqual(
+                ev_sum["best_continuous_arm_role"],
+                "diagnostic_selection_summary_only_both_arms_in_8_comparisons",
+            )
+            self.assertNotIn("pred16_split_ids_to_b", ev_sum["arms"])
             for fname in ("summary.json", "eval_parents.csv", "receiver_input_eval_details.json", "dev_receiver_input_selection.json", "extract_summary_v5_eval.json"):
                 self.assertNotIn(b"\r", (out_task / fname).read_bytes(), fname)
+            det_check = json.loads((out_task / "receiver_input_eval_details.json").read_text(encoding="utf-8"))
+            self.assertIn("pred16_split_ids_to_b", det_check["images"][0]["per_question"]["redness"])
+            self.assertIn("shift_logits", det_check["images"][0]["per_question"]["redness"]["pred16_split_ids_to_b"])
+            self.assertIn("shift_logits", det_check["images"][0]["per_question"]["redness"]["pred16_text_to_b"])
             sum_p = out_task / "summary.json"
             v_res = cv5.verify_colab_summary(sum_p, manifest_path=man_p)
             self.assertTrue(v_res["verified"])
@@ -3141,6 +3181,72 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
             det_p.write_bytes(orig_det)
             sum_p.write_bytes(orig_sum)
 
+            # Astra P1-2 (1): tampered Step 1 count = 2 * total_q, rate = 2.0 rejected
+            bad_s1_sum = json.loads(orig_sum.decode("utf-8"))
+            tq_ev = bad_s1_sum["step1_self_embed_equivalence_eval"]["total_questions"]
+            for s1k in ("step1_self_embed_equivalence", "step1_self_embed_equivalence_eval"):
+                bad_s1_sum[s1k]["question_level_debiased_answer_agreement_count"] = 2 * tq_ev
+                bad_s1_sum[s1k]["question_level_debiased_answer_agreement_rate"] = 2.0
+            cv5._write_json_lf(sum_p, bad_s1_sum)
+            with self.assertRaisesRegex(ValueError, "question_level_debiased_answer_agreement"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            sum_p.write_bytes(orig_sum)
+
+            # Astra P1-2 (2) + Fable P2-2: tampered pred16_split_ids_to_b winner vs shift_logits & self_embeds rejected
+            bad_det_sp = json.loads(orig_det.decode("utf-8"))
+            fq0 = bad_det_sp["images"][0]["per_question"]["redness"]
+            gold0 = fq0["gold_quadrant"]
+            sp0 = fq0["pred16_split_ids_to_b"]
+            se_w = fq0["pred16_self_embeds_to_b"]["avg_logit_winners"][0]
+            alt_w = next(q for q in cv5.QUADRANTS if q != se_w)
+            sp0["avg_logit_winners"] = [alt_w]
+            sp0["pred_quadrant"] = alt_w
+            sp0["tied"] = False
+            sp0["score"] = 1.0 if alt_w == gold0 else 0.0
+            bad_sum_sp = json.loads(orig_sum.decode("utf-8"))
+            bad_sum_sp["details_sha256"] = cv5._write_json_lf(det_p, bad_det_sp)
+            cv5._write_json_lf(sum_p, bad_sum_sp)
+            with self.assertRaisesRegex(ValueError, "mismatch against shift_logits"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            det_p.write_bytes(orig_det)
+            sum_p.write_bytes(orig_sum)
+
+            # Fable P2-2: tampering shift_logits directly (even while keeping winners/score untouched) rejected
+            bad_det_sl = json.loads(orig_det.decode("utf-8"))
+            sl0 = bad_det_sl["images"][0]["per_question"]["redness"]["pred16_text_to_b"]["shift_logits"]
+            orig_w0 = bad_det_sl["images"][0]["per_question"]["redness"]["pred16_text_to_b"]["avg_logit_winners"][0]
+            alt_qi = next(i for i, q in enumerate(cv5.QUADRANTS) if q != orig_w0)
+            for p_i in range(4):
+                sl0[p_i] = [100.0 if j == ((alt_qi - p_i) % 4) else -100.0 for j in range(4)]
+            bad_sum_sl = json.loads(orig_sum.decode("utf-8"))
+            bad_sum_sl["details_sha256"] = cv5._write_json_lf(det_p, bad_det_sl)
+            cv5._write_json_lf(sum_p, bad_sum_sl)
+            with self.assertRaisesRegex(ValueError, "mismatch against shift_logits"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            det_p.write_bytes(orig_det)
+            sum_p.write_bytes(orig_sum)
+
+            # Astra P1-2 (2) full self-consistent flip on pred16_split_ids_to_b -> recomputed agreement count mismatch
+            bad_det_sc = json.loads(orig_det.decode("utf-8"))
+            fq0_sc = bad_det_sc["images"][0]["per_question"]["redness"]
+            gold0_sc = fq0_sc["gold_quadrant"]
+            se_w_sc = fq0_sc["pred16_self_embeds_to_b"]["avg_logit_winners"][0]
+            alt_qi_sc = next(i for i, q in enumerate(cv5.QUADRANTS) if q != se_w_sc)
+            alt_sl_sc = [[100.0 if j == ((alt_qi_sc - p_i) % 4) else -100.0 for j in range(4)] for p_i in range(4)]
+            re_sp = cv5.score_cyclic_shifts(alt_sl_sc, gold0_sc, shift_top1_valid=[True] * 4, include_shift_details=True)
+            fq0_sc["pred16_split_ids_to_b"] = {
+                "score": float(re_sp["score"]), "pred_quadrant": re_sp["pred_quadrant"], "tied": bool(re_sp["tied"]),
+                "avg_logit_winners": list(re_sp["avg_logit_winners"]),
+                **{sk: re_sp[sk] for sk in ("shift_preds", "shift_winners", "shift_letters", "shift_letter_winners", "shift_scores", "shift_logits", "shift_top1_valid")},
+            }
+            bad_sum_sc2 = json.loads(orig_sum.decode("utf-8"))
+            bad_sum_sc2["details_sha256"] = cv5._write_json_lf(det_p, bad_det_sc)
+            cv5._write_json_lf(sum_p, bad_sum_sc2)
+            with self.assertRaisesRegex(ValueError, "shift_level_answer_agreement_count mismatch"):
+                cv5.verify_colab_summary(sum_p, manifest_path=man_p)
+            det_p.write_bytes(orig_det)
+            sum_p.write_bytes(orig_sum)
+
             ex_p = out_task / "extract_summary_v5_eval.json"
             orig_ex = ex_p.read_bytes()
             bad_ex = json.loads(orig_ex.decode("utf-8"))
@@ -3149,6 +3255,49 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "prereg_sha256"):
                 cv5.verify_colab_summary(sum_p, manifest_path=man_p)
             ex_p.write_bytes(orig_ex)
+
+            # Astra P1-1: re-running extract-and-generate --splits v5_eval under modified prereg B rejected
+            pr_b = root / "prereg_ri_b.md"
+            pr_b.write_bytes(pr_p.read_bytes() + b"\n# modified prereg B\n")
+            with patch.object(cv5, "_load_colab_model", side_effect=AssertionError("must not load model")):
+                with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                    cv5.main([
+                        "--stage", "extract-and-generate", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p), "--image-dir", str(root / "img"),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--task", "controlled_768", "--splits", "v5_eval",
+                        "--prereq-mode", "receiver-input", "--signals-only", "--prereg-path", str(pr_b), "--skip-shard-hash",
+                    ], return_result=True)
+            # Even if extract_summary_v5_eval.json is deleted, signal .pt prereg_sha256 blocks reuse
+            ex_p.unlink()
+            with patch.object(cv5, "_load_colab_model", return_value=(model, proc, snap, spec)), \
+                 patch.object(cv5, "_load_png_verified", side_effect=AssertionError("must not re-extract")), \
+                 patch.object(cv5, "_check_vram", return_value=20_000_000_000), \
+                 patch("torch.cuda.empty_cache"):
+                with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                    cv5.main([
+                        "--stage", "extract-and-generate", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p), "--image-dir", str(root / "img"),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--task", "controlled_768", "--splits", "v5_eval",
+                        "--prereq-mode", "receiver-input", "--signals-only", "--prereg-path", str(pr_b), "--skip-shard-hash",
+                    ], return_result=True)
+            ex_p.write_bytes(orig_ex)
+
+            # Astra P2-5: malformed eval_batch_size=4.5 and -2 rejected
+            for bad_val in ("4.5", "-2"):
+                pr_bad_ebs = root / f"prereg_bad_{bad_val}.md"
+                bad_lines = [f"eval_batch_size={bad_val}" if ln.startswith("eval_batch_size=") else ln for ln in pr_lines]
+                pr_bad_ebs.write_bytes(("\n".join(bad_lines) + "\n").encode("utf-8"))
+                with self.assertRaisesRegex(ValueError, "Malformed positive integer declaration"):
+                    cv5._check_receiver_input_eval_prereqs(
+                        out_dir=out_task, exp_out_model_dir=out_model,
+                        mapper_path=root / "cache" / exp_id / "gemma4_12b" / "controlled_768" / "continuous_mappers_gemma4_12b_controlled_768.pt",
+                        ridge_path=root / "cache" / exp_id / "gemma4_12b" / "controlled_768" / "ridge_probe_gemma4_12b_controlled_768.pt",
+                        manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768",
+                        prereg_path_arg=pr_bad_ebs, derangement_seed=cv5.DERANGEMENT_SEED,
+                        derangement_map_sha256=der_sha, exp_id=exp_id, expected_dev_n_images=len(dev_e),
+                    )
 
             # Payload script checks
             s_sig = cv5.build_colab_payload_script(
@@ -3189,6 +3338,253 @@ class TestPR5ReviewFixesAndPR6ReceiverInput(unittest.TestCase):
                 self.assertIn("decoder_layer12_4x4_linear", d_pr5["distributions"])
                 self.assertIn("by_feature", d_pr5["distributions"]["decoder_layer12_4x4_linear"])
                 self.assertIn("overall", d_pr5["distributions"]["decoder_layer12_4x4_linear"])
+
+    def test_astra_r1_layer_ratio_prereg_parser_gen_cache_and_prompt_sigs(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            cat_q = cv5.load_models_catalog()["qwen38_27b"]
+            # Astra P2-4 + Fable P2-1: enforce 4 * layers[0] == num_hidden_layers and strict ascending order
+            for bad_spec in (
+                {"num_hidden_layers": 64, "capture_layers_1based": [12, 32, 48, 64]},
+                {"capture_layers_1based": [16, 32, 48, 64]},
+                {"num_hidden_layers": True, "capture_layers_1based": [16, 32, 48, 64]},
+                {"num_hidden_layers": 64, "capture_layers_1based": [16, 16, 48, 64]},
+                {"num_hidden_layers": 64, "capture_layers_1based": [16, 48, 32, 64]},
+                {"num_hidden_layers": 64, "capture_layers_1based": [32, 16, 48, 64]},
+            ):
+                with self.assertRaises(ValueError):
+                    cv5._bottleneck_arm_spec_for_spec(bad_spec, "bad_m")
+
+            # Fable P2-4: allow_stub_tokenizer defaults to False across all 3 functions
+            tiny_m, _, _, _, _ = _make_tiny_gemma4()
+            with self.assertRaisesRegex(ValueError, "allow_stub_tokenizer"):
+                cv5._receiver_input_schedule_signature(tiny_m, None, 10, 16)
+            self.assertEqual(len(cv5._receiver_input_schedule_signature(tiny_m, None, 10, 16, allow_stub_tokenizer=True)), 64)
+            with self.assertRaisesRegex(ValueError, "allow_stub_tokenizer"):
+                cv5.evaluate_self_embed_table_equivalence(tiny_m, None, [20, 21, 22, 23], 10, [], {})
+            with self.assertRaisesRegex(ValueError, "allow_stub_tokenizer"):
+                cv5.train_pred16_continuous_slot_mapper(tiny_m, None, [20, 21, 22, 23], 10, "linear16", [], [], {}, {})
+
+            train_e = self._mk_split_entries("train", 2, 0)
+            dev_e = self._mk_split_entries("dev", 2, 10)
+            eval_e = self._mk_split_entries("v5_eval", 2, 20)
+            man_p = root / "man.json"
+            m_sha = cv5._write_json_lf(man_p, {"splits": {"train": train_e, "dev": dev_e, "v5_eval": eval_e}})
+            bad_cat_p = root / "bad_ratio_models.json"
+            cv5._write_json_lf(bad_cat_p, {"qwen38_27b": dict(cat_q, num_hidden_layers=64, capture_layers_1based=[12, 32, 48, 64])})
+            with patch.object(cv5, "_load_colab_model", side_effect=AssertionError("must not load model")):
+                with self.assertRaises(ValueError):
+                    cv5.main([
+                        "--stage", "extract-and-generate", "--model-key", "qwen38_27b",
+                        "--model-dir", str(root / "m"), "--models-json", str(bad_cat_p),
+                        "--manifest", str(man_p), "--image-dir", str(root / "img"),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--splits", "train", "dev", "--prereq-mode", "bottleneck",
+                    ], return_result=True)
+
+            # Astra P2-5: malformed positive int declarations rejected
+            for bad_tok in ("4.5", "-2", "0", "abc"):
+                with self.assertRaisesRegex(ValueError, "Malformed positive integer declaration"):
+                    cv5._parse_prereg_positive_int_decls(f"eval_batch_size={bad_tok}\n", "eval_batch_size")
+            self.assertEqual(cv5._parse_prereg_positive_int_decls("eval_batch_size=4\n", "eval_batch_size"), {4})
+
+            # Astra P1-1: v5_eval messages.jsonl row bound to different prereg_sha256 rejected
+            esig = cv5.env_signature()
+            ph = cv5._prompt_hashes()
+            row_a = {
+                "gen_format_version": cv5.GEN_FORMAT_VERSION, "manifest_sha256": m_sha,
+                "model_key": "gemma4_12b", "revision": "rev", "task": "controlled_768",
+                "prompt_hashes": ph, "env_sig": esig, "gen_batch_size": 1,
+                "child_id": eval_e[0]["child_id"], "image_sha256": eval_e[0]["image_sha256"],
+                "prereg_sha256": "a" * 64,
+            }
+            with self.assertRaisesRegex(ValueError, "prereg_sha256"):
+                cv5._gen_row_matches_context(
+                    row_a, manifest_sha=m_sha, model_key="gemma4_12b", revision="rev",
+                    task="controlled_768", prompt_hashes=ph, esig=esig,
+                    expected_entry=eval_e[0], gen_batch_size=1, expected_prereg_sha="b" * 64,
+                )
+
+            # Astra P2-6: start_check_tasks.json invalidated when question template changes; legacy doc accepted
+            cat_g = cv5.load_models_catalog()["gemma4_12b"]
+            spec_g = dict(cat_g, capture_layers_1based=[12, 24, 36, 48], hidden_size=32)
+            snap_g = {"limit_bytes": 40_000_000_000 * 85 // 100, "total_vram_bytes": 40_000_000_000, "sha256": cat_g["sha256"]}
+            proc = self._make_stub_chat_proc()
+
+            class _FakeGenModel:
+                def generate(self, **kw):
+                    return torch.zeros((1, 5), dtype=torch.long)
+
+            sc_calls = {"n": 0}
+
+            def _fake_eval_sc(m, p, syms, entries, tdir, *, task_name, diagnostic_only):
+                sc_calls["n"] += 1
+                return {"task": task_name, "gate_verdict_allowed": False, "adopted": True, "accuracy": 1.0}
+
+            def _run_sc():
+                with patch.object(cv5, "_load_colab_model", return_value=(_FakeGenModel(), proc, snap_g, spec_g)), \
+                     patch.object(cv5, "_check_answer_tokens", return_value=[20, 21, 22, 23]), \
+                     patch.object(cv5, "_eos_token_ids", return_value=[1]), \
+                     patch.object(cv5, "_eval_start_check_task", side_effect=_fake_eval_sc), \
+                     patch.object(cv5, "_load_png_verified", return_value="img"), \
+                     patch.object(cv5, "_encode_image_batch", return_value={"input_ids": torch.zeros((1, 3), dtype=torch.long)}), \
+                     patch.object(cv5, "reset_model_state"), \
+                     patch.object(cv5, "_check_vram", return_value=10_000), \
+                     patch("torch.cuda.reset_peak_memory_stats"), \
+                     patch("torch.cuda.empty_cache"):
+                    return cv5.main([
+                        "--stage", "start-check", "--exp-id", "sc_exp", "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p), "--image-dir", str(root / "img"),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"), "--skip-shard-hash",
+                    ], return_result=True)
+
+            sc1 = _run_sc()
+            self.assertEqual(sc_calls["n"], 1)
+            self.assertIn("start_check_prompt_sha256", sc1)
+            sc2 = _run_sc()
+            self.assertEqual(sc_calls["n"], 1)
+            self.assertEqual(sc1["start_check_prompt_sha256"], sc2["start_check_prompt_sha256"])
+            with patch.dict(cv5.FEATURE_JA, {"redness": "赤さ（変更後）"}):
+                sc3 = _run_sc()
+            self.assertEqual(sc_calls["n"], 2)
+            self.assertNotEqual(sc3["start_check_prompt_sha256"], sc1["start_check_prompt_sha256"])
+            ck_sc = json.loads((root / "cache" / "sc_exp" / "gemma4_12b" / "start_check_tasks.json").read_text(encoding="utf-8"))
+            self.assertEqual(ck_sc["start_check_prompt_sha256"], sc3["start_check_prompt_sha256"])
+
+            legacy_sc = {
+                "protocol": cv5.START_CHECK_PROTOCOL, "gate_verdict_allowed": False,
+                "exp_id": "sc_exp", "model_key": "gemma4_12b", "manifest_sha256": m_sha,
+                "tasks": {"controlled_768": {"task": "controlled_768", "gate_verdict_allowed": False, "adopted": True}},
+            }
+            self.assertTrue(cv5._validate_start_check_doc(
+                legacy_sc, sc_sha="0" * 64, exp_id="sc_exp", model_key="gemma4_12b",
+                manifest_sha=m_sha, task="controlled_768", prereg_text=None, require_adopted_true=True,
+            ))
+
+    def test_astra_r1_continuous_mapper_ckpt_and_ridge_bindings(self) -> None:
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            train_e = self._mk_split_entries("train", 4, 0)
+            dev_e = self._mk_split_entries("dev", 2, 10)
+            eval_e = self._mk_split_entries("v5_eval", 2, 20)
+            man_p = root / "man_p13.json"
+            m_sha = cv5._write_json_lf(man_p, {"splits": {"train": train_e, "dev": dev_e, "v5_eval": eval_e}})
+            cat = cv5.load_models_catalog()["gemma4_12b"]
+            tail_ids = [int(x) for x in cat["post_image_tail_token_ids"]]
+            model, _, _, _, _ = _make_tiny_gemma4()
+            spec = dict(cat, capture_layers_1based=[12, 24, 36, 48], hidden_size=32, post_image_tail_token_ids=tail_ids)
+            snap = {"limit_bytes": 40_000_000_000 * 85 // 100, "total_vram_bytes": 40_000_000_000, "sha256": cat["sha256"]}
+            proc = self._make_stub_chat_proc()
+            exp_id = "v5c_p13"
+            out_model = root / "out" / exp_id / "gemma4_12b"
+            out_task = out_model / "controlled_768"
+            out_task.mkdir(parents=True)
+            sc_sha = cv5._write_json_lf(out_model / "dev_start_check.json", {
+                "protocol": cv5.START_CHECK_PROTOCOL, "gate_verdict_allowed": False,
+                "exp_id": exp_id, "model_key": "gemma4_12b", "manifest_sha256": m_sha,
+                "tasks": {"controlled_768": {"task": "controlled_768", "gate_verdict_allowed": False, "adopted": True}},
+            })
+            esig = cv5.env_signature()
+            ph = cv5._prompt_hashes()
+            sig_dir = root / "cache" / exp_id / "gemma4_12b" / "controlled_768" / "signals"
+            sig_dir.mkdir(parents=True)
+            rng = np.random.default_rng(77)
+            for e in train_e + dev_e + eval_e:
+                torch.save({
+                    "_meta_match": {
+                        "child_id": e["child_id"], "parent_id": e["parent_id"], "task": "controlled_768",
+                        "image_sha256": e["image_sha256"], "model_key": "gemma4_12b", "revision": cat["revision"],
+                        "layer_indices_1based": [12, 24, 36, 48], "tail_extraction_mode": "prompt_matched_v2",
+                        "pre_norm_hook": True, "prompt_sha256": ph["post_image_tail"], "env_sig": esig,
+                    },
+                    "_extract_meta": {"tail_token_ids": tail_ids, "step_peak_reserved_bytes": 1_000},
+                    "vision_input_4x4": torch.from_numpy(rng.normal(size=(16, 32)).astype(np.float32)),
+                    "decoder_layer12_4x4": torch.from_numpy(rng.normal(size=(16, 32)).astype(np.float32)),
+                }, sig_dir / f"{e['child_id']}.pt")
+
+            train_calls = {"n": 0}
+            orig_train_mapper = cv5.train_pred16_continuous_slot_mapper
+            orig_vec16 = cv5.rounded_values_to_vec16
+            orig_oof = cv5.compute_train_oof_rounded_pred16
+
+            def _counting_train(*a, **k):
+                train_calls["n"] += 1
+                return orig_train_mapper(*a, **dict(k, max_epochs=1, patience=1, micro_batch=4, eff_batch=4))
+
+            def _run_dev(vec_fn=orig_vec16, oof_fn=orig_oof):
+                train_calls["n"] = 0
+                with patch.object(cv5, "_load_colab_model", return_value=(model, proc, snap, spec)), \
+                     patch.object(cv5, "_check_answer_tokens", return_value=[20, 21, 22, 23]), \
+                     patch.object(cv5, "_select_slot_token_id", return_value=10), \
+                     patch.object(cv5, "train_pred16_continuous_slot_mapper", side_effect=_counting_train), \
+                     patch.object(cv5, "rounded_values_to_vec16", side_effect=vec_fn), \
+                     patch.object(cv5, "compute_train_oof_rounded_pred16", side_effect=oof_fn), \
+                     patch.object(cv5, "_check_vram", return_value=20_000_000_000), \
+                     patch("torch.cuda.empty_cache"):
+                    return cv5.main([
+                        "--stage", "receiver-input-eval", "--exp-id", exp_id, "--model-key", "gemma4_12b",
+                        "--model-dir", str(root / "m"), "--manifest", str(man_p),
+                        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"),
+                        "--task", "controlled_768", "--split", "dev", "--eval-batch-size", "2", "--skip-shard-hash",
+                    ], return_result=True)
+
+            d1 = _run_dev()
+            self.assertEqual(train_calls["n"], 2)
+            # Warm rerun: same ridge/vec16/OOF -> 0 retrains (if torch.save bytes match)
+            d2 = _run_dev()
+            self.assertEqual(train_calls["n"], 0)
+            self.assertEqual(d1["train_oof_pred16_sha256"], d2["train_oof_pred16_sha256"])
+
+            # Mutate pred_vec16_map -> invalidates ri_cont_* checkpoint reuse
+            _run_dev(vec_fn=lambda rv: [v + 0.001 for v in orig_vec16(rv)])
+            self.assertEqual(train_calls["n"], 2)
+
+            # Mutate OOF vec16 -> invalidates ri_cont_* checkpoint reuse
+            def _shift_oof(*a, **k):
+                vm, meta = orig_oof(*a, **k)
+                return {cid: [v + 0.002 for v in vec] for cid, vec in vm.items()}, meta
+
+            d4 = _run_dev(oof_fn=_shift_oof)
+            self.assertEqual(train_calls["n"], 2)
+            cache_root = root / "cache" / exp_id / "gemma4_12b" / "controlled_768"
+            mapper_p = cache_root / "continuous_mappers_gemma4_12b_controlled_768.pt"
+            ridge_p = cache_root / "ridge_probe_gemma4_12b_controlled_768.pt"
+            mp_obj = torch.load(mapper_p, map_location="cpu", weights_only=True)
+            self.assertEqual(mp_obj["ridge_probe_sha256"], d4["ridge_probe_sha256"])
+            self.assertEqual(mp_obj["train_oof_pred16_sha256"], d4["train_oof_pred16_sha256"])
+
+            # Tampered ridge_probe_sha256 inside continuous_mappers_*.pt rejected by _check_receiver_input_eval_prereqs
+            mp_obj["ridge_probe_sha256"] = "0" * 64
+            torch.save(mp_obj, mapper_p)
+            new_mp_sha = cv5._sha256_file(mapper_p)
+            d4["continuous_mappers_sha256"] = new_mp_sha
+            dev_sel_sha = cv5._write_json_lf(out_task / "dev_receiver_input_selection.json", d4)
+            rspec = cv5._receiver_input_arm_spec_for_spec(spec, "gemma4_12b")
+            der_sha = cv5._canonical_json_sha(cv5.build_cross_parent_derangement_map(eval_e, seed=cv5.DERANGEMENT_SEED))
+            pr_p = root / "prereg_p13.md"
+            pr_p.write_bytes(("\n".join([
+                f"manifest_sha256={m_sha}", f"dev_start_check_sha256={sc_sha}",
+                f"dev_receiver_input_selection_sha256={dev_sel_sha}",
+                f"continuous_mappers_sha256={new_mp_sha}", f"ridge_probe_sha256={d4['ridge_probe_sha256']}",
+                f"derangement_seed={cv5.DERANGEMENT_SEED}", f"derangement_map_sha256={der_sha}",
+                f"rounding_rule={cv5.BOTTLENECK_ROUNDING_RULE}", f"bonferroni_m={cv5.RECEIVER_INPUT_BONFERRONI_M}",
+                "ridge_alpha=1.0", "eval_batch_size=2",
+                f"best_continuous_arm={d4['best_continuous_arm']}",
+                f"best_continuous_swapped_arm={d4['best_continuous_swapped_arm']}",
+                *rspec["primary_arms"],
+            ]) + "\n").encode("utf-8"))
+            with self.assertRaisesRegex(ValueError, "ridge_probe_sha256 mismatch"):
+                cv5._check_receiver_input_eval_prereqs(
+                    out_dir=out_task, exp_out_model_dir=out_model,
+                    mapper_path=mapper_p, ridge_path=ridge_p,
+                    manifest_sha=m_sha, model_key="gemma4_12b", task="controlled_768",
+                    prereg_path_arg=pr_p, derangement_seed=cv5.DERANGEMENT_SEED,
+                    derangement_map_sha256=der_sha, exp_id=exp_id, expected_dev_n_images=len(dev_e),
+                )
 
 
 if __name__ == "__main__":

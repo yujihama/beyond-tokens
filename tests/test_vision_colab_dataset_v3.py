@@ -604,9 +604,152 @@ class TestCommonsMetadataCacheAndMerkle(unittest.TestCase):
                     [42], bad_cache_path, sleep_sec=0.0, api_query_fn=unverified_api, strict=True
                 )
             bad_saved = json.loads(bad_cache_path.read_text(encoding="utf-8"))
-            self.assertEqual(bad_saved["schema_version"], 2)
+            self.assertEqual(bad_saved["schema_version"], 1)
             self.assertFalse(bad_saved["pages"]["42"]["has_revisions_content"])
             self.assertFalse(bad_saved["pages"]["42"]["has_imageinfo_extmetadata"])
+
+            # Mixed cache (1 verified + 1 unverified legacy entry) keeps schema_version=1 on save (strict=False).
+            mixed_cache_path = Path(tmp) / "mixed.json"
+            mixed_cache_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "pages": {
+                            "99": {
+                                "pageid": 99,
+                                "title": "File:LegacyOther.jpg",
+                                "missing": False,
+                                "wikitext": "",
+                                "extmetadata": {},
+                            }
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cd.fetch_commons_metadata(
+                [42], mixed_cache_path, sleep_sec=0.0, api_query_fn=valid_empty_api, strict=False
+            )
+            mixed_saved = json.loads(mixed_cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(mixed_saved["schema_version"], 1)
+            self.assertTrue(mixed_saved["pages"]["42"]["has_revisions_content"])
+            self.assertTrue(mixed_saved["pages"]["42"]["has_imageinfo_extmetadata"])
+
+    def test_single_sided_empty_legacy_and_non_bool_flags_rejected(self) -> None:
+        cases = [
+            (
+                "missing_extmetadata_flag_empty_em",
+                {
+                    "pageid": 51,
+                    "title": "File:OnlyWiki.jpg",
+                    "missing": False,
+                    "wikitext": "{{Information|description=hello}}",
+                    "extmetadata": {},
+                },
+                51,
+                "missing_imageinfo_extmetadata",
+                lambda p: {
+                    "query": {
+                        "pages": [
+                            {
+                                "pageid": 51,
+                                "title": "File:OnlyWiki.jpg",
+                                "revisions": [{"slots": {"main": {"content": "{{Information|description=hello}}"}}}],
+                                "imageinfo": [{}],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "missing_revisions_flag_empty_wikitext",
+                {
+                    "pageid": 52,
+                    "title": "File:OnlyEM.jpg",
+                    "missing": False,
+                    "wikitext": "",
+                    "extmetadata": {"Artist": "A"},
+                },
+                52,
+                "missing_revisions_content",
+                lambda p: {
+                    "query": {
+                        "pages": [
+                            {
+                                "pageid": 52,
+                                "title": "File:OnlyEM.jpg",
+                                "revisions": [{}],
+                                "imageinfo": [{"extmetadata": {"Artist": {"value": "A"}}}],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, entry, pid, expected_err, bad_api in cases:
+                self.assertTrue(cd._is_unverified_empty_commons_entry(entry), name)
+                self.assertEqual(
+                    cd._validate_complete_commons_metadata([pid], {str(pid): entry}),
+                    [(pid, "unverified_empty_legacy_entry")],
+                )
+                calls: list[str] = []
+
+                def counting_bad_api(params: dict[str, str], _fn=bad_api, _calls=calls) -> dict[str, object]:
+                    _calls.append(params["pageids"])
+                    return _fn(params)
+
+                cache_path = Path(tmp) / f"{name}.json"
+                cache_path.write_text(
+                    json.dumps({"schema_version": 1, "pages": {str(pid): entry}}) + "\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(RuntimeError, f"{pid}.*{expected_err}"):
+                    cd.fetch_commons_metadata(
+                        [pid], cache_path, sleep_sec=0.0, api_query_fn=counting_bad_api, strict=True
+                    )
+                self.assertEqual(calls, [str(pid)], name)
+
+            # New-format entry with True flags and empty wikitext/extmetadata hits cache without re-fetch.
+            valid_empty_entry = {
+                "pageid": 53,
+                "title": "File:VerifiedEmpty.jpg",
+                "missing": False,
+                "has_revisions_content": True,
+                "has_imageinfo_extmetadata": True,
+                "wikitext": "",
+                "extmetadata": {},
+            }
+            self.assertFalse(cd._is_unverified_empty_commons_entry(valid_empty_entry))
+            valid_calls: list[str] = []
+            valid_cache = Path(tmp) / "verified_empty.json"
+            valid_cache.write_text(
+                json.dumps({"schema_version": 2, "pages": {"53": valid_empty_entry}}) + "\n",
+                encoding="utf-8",
+            )
+            cd.fetch_commons_metadata(
+                [53],
+                valid_cache,
+                sleep_sec=0.0,
+                api_query_fn=lambda p: (valid_calls.append(p["pageids"]), {})[1],
+                strict=True,
+            )
+            self.assertEqual(valid_calls, [])
+
+            # Non-bool values (None, "yes") must be rejected and trigger re-fetch.
+            for bad_val in (None, "yes"):
+                bad_entry = {
+                    **valid_empty_entry,
+                    "pageid": 54,
+                    "has_revisions_content": bad_val,
+                }
+                self.assertTrue(cd._is_unverified_empty_commons_entry(bad_entry))
+                self.assertEqual(
+                    cd._validate_complete_commons_metadata([54], {"54": bad_entry}),
+                    [(54, "unverified_empty_legacy_entry")],
+                )
 
 
 class TestReconstructFromManifest(unittest.TestCase):
@@ -906,6 +1049,81 @@ class TestReconstructFromManifest(unittest.TestCase):
             self.assertEqual(cli_res["reused_entries"], 6)
             self.assertEqual(cli_res["verified_merkle_roots"]["dev_rgb_merkle_sha256"], manifest["dev_rgb_merkle_sha256"])
             self.assertEqual(cli_res["verified_merkle_roots"]["v5_eval_rgb_merkle_sha256"], manifest["v5_eval_rgb_merkle_sha256"])
+
+    def test_reconstruct_full_scan_handles_multiple_non_pageid_filenames(self) -> None:
+        import contextlib
+        import io
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_dir, _ = self._build_two_parent_fixture(root)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            renamed_raw = root / "arbitrary_raw"
+            renamed_raw.mkdir()
+            shutil.copy2(next(raw_dir.glob("90001_*")), renamed_raw / "custom_alpha.bin")
+            shutil.copy2(next(raw_dir.glob("90002_*")), renamed_raw / "custom_beta.bin")
+            shutil.rmtree(raw_dir)
+
+            out_root = root / "recon_arbitrary"
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                cd.main(
+                    [
+                        "reconstruct-from-manifest",
+                        "--manifest",
+                        str(manifest_path),
+                        "--cache-root",
+                        str(out_root),
+                        "--raw-cache-dirs",
+                        str(renamed_raw),
+                        "--no-fetch-missing-raw",
+                    ]
+                )
+            cli_res = json.loads(stdout_buf.getvalue())
+            self.assertEqual(cli_res["total_requested"], 6)
+            self.assertEqual(cli_res["rebuilt_entries"], 6)
+            self.assertEqual(cli_res["reused_entries"], 0)
+            self.assertEqual(cli_res["downloaded_raw_files"], 0)
+            self.assertEqual(cli_res["verified_merkle_roots"]["dev_rgb_merkle_sha256"], manifest["dev_rgb_merkle_sha256"])
+            self.assertEqual(cli_res["verified_merkle_roots"]["v5_eval_rgb_merkle_sha256"], manifest["v5_eval_rgb_merkle_sha256"])
+
+    def test_reconstruct_rejects_path_traversal_and_unverified_merkle_on_full_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_dir, _ = self._build_two_parent_fixture(root)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            for bad_rel in ("../escape.png", "", str(root / "abs.png")):
+                bad_m = json.loads(json.dumps(manifest))
+                bad_m["entries"][0]["relpath"] = bad_rel
+                bad_m_path = root / "bad_rel_manifest.json"
+                cd._write_json_lf(bad_m_path, bad_m)
+                with self.assertRaises(ValueError, msg=bad_rel):
+                    cd.reconstruct_from_manifest(
+                        bad_m_path,
+                        root / "recon_escape",
+                        raw_cache_dirs=[raw_dir],
+                        fetch_missing_raw=False,
+                        sleep_sec=0.0,
+                    )
+
+            # Unfiltered reconstruction raises RuntimeError if a manifest Merkle root has zero matching entries.
+            missing_task_m = json.loads(json.dumps(manifest))
+            missing_task_m["entries"] = [
+                e for e in missing_task_m["entries"] if not (e["split"] == "dev" and e["task"] == "natural_448")
+            ]
+            missing_task_path = root / "missing_task_manifest.json"
+            cd._write_json_lf(missing_task_path, missing_task_m)
+            with self.assertRaisesRegex(RuntimeError, "Unfiltered reconstruction skipped Merkle verification"):
+                cd.reconstruct_from_manifest(
+                    missing_task_path,
+                    root / "recon_missing_task",
+                    raw_cache_dirs=[raw_dir],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
 
 
 if __name__ == "__main__":

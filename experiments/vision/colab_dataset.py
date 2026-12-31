@@ -3229,11 +3229,15 @@ def extract_dedup_keys(
 
 def _is_unverified_empty_commons_entry(entry: Mapping[str, Any]) -> bool:
     """Return True if a Commons metadata cache entry lacks proof of fetched revisions/extmetadata."""
-    if entry.get("has_revisions_content") is False or entry.get("has_imageinfo_extmetadata") is False:
+    if "has_revisions_content" in entry:
+        if entry.get("has_revisions_content") is not True:
+            return True
+    elif entry.get("wikitext") == "":
         return True
-    if ("has_revisions_content" not in entry or "has_imageinfo_extmetadata" not in entry) and (
-        entry.get("wikitext") == "" and entry.get("extmetadata") == {}
-    ):
+    if "has_imageinfo_extmetadata" in entry:
+        if entry.get("has_imageinfo_extmetadata") is not True:
+            return True
+    elif entry.get("extmetadata") == {}:
         return True
     return False
 
@@ -3319,7 +3323,11 @@ def fetch_commons_metadata(
     total_batches = (len(wanted) + batch_size - 1) // batch_size
 
     def _save() -> None:
-        cache["schema_version"] = 2
+        has_unverified = any(
+            (not isinstance(v, Mapping)) or _is_unverified_empty_commons_entry(v)
+            for v in pages_map.values()
+        )
+        cache["schema_version"] = 1 if has_unverified else 2
         cache["errors"] = errors
         cache["page_count"] = len(pages_map)
         _write_json_lf(cache_path, cache)
@@ -5135,6 +5143,28 @@ def reconstruct_from_manifest(
     image_side_dev_small = int(manifest.get("image_side_dev_small", IMAGE_SIDE_DEV_SMALL))
 
     all_entries: list[dict[str, Any]] = list(manifest["entries"])
+    cache_root_resolved = cache_root.resolve()
+
+    def _safe_cache_output_path(relpath_val: Any) -> Path:
+        if not isinstance(relpath_val, str) or not relpath_val.strip():
+            raise ValueError(f"Invalid empty relpath in manifest: {relpath_val!r}")
+        rel_p = Path(relpath_val)
+        if rel_p.is_absolute() or rel_p.drive or rel_p.root:
+            raise ValueError(f"Absolute relpath not allowed in manifest: {relpath_val!r}")
+        resolved = (cache_root / rel_p).resolve()
+        try:
+            resolved.relative_to(cache_root_resolved)
+        except ValueError as exc:
+            raise ValueError(
+                f"Manifest relpath escapes cache_root ({cache_root_resolved}): {relpath_val!r}"
+            ) from exc
+        if resolved == cache_root_resolved:
+            raise ValueError(f"Manifest relpath must point to a file inside cache_root: {relpath_val!r}")
+        return resolved
+
+    for e in all_entries:
+        _safe_cache_output_path(e.get("relpath"))
+
     split_filter = set(splits) if splits else None
     task_filter = set(tasks) if tasks else None
     selected = [
@@ -5189,7 +5219,6 @@ def reconstruct_from_manifest(
         if cached is not None and cached.is_file() and _sha256_file(cached) == expected_sha:
             return cached, mismatched
         if not full_scan_done:
-            full_scan_done = True
             for d in search_dirs:
                 if not d.is_dir():
                     continue
@@ -5198,9 +5227,8 @@ def reconstruct_from_manifest(
                         continue
                     checked.add(cand)
                     got_sha = _sha256_file(cand)
-                    scanned_sha_to_path[got_sha] = cand
-                    if got_sha == expected_sha:
-                        return cand, mismatched
+                    scanned_sha_to_path.setdefault(got_sha, cand)
+            full_scan_done = True
         cached = scanned_sha_to_path.get(expected_sha)
         if cached is not None and cached.is_file() and _sha256_file(cached) == expected_sha:
             return cached, mismatched
@@ -5230,7 +5258,7 @@ def reconstruct_from_manifest(
         p_entries = selected_by_parent[parent_id]
         reuse_checks: list[tuple[dict[str, Any], bool, str]] = []
         for e in p_entries:
-            out_path = cache_root / str(e["relpath"])
+            out_path = _safe_cache_output_path(e["relpath"])
             ok, rgb_sha = _read_and_check_png(out_path, e)
             reuse_checks.append((e, ok, rgb_sha))
         if all(ok for _, ok, _ in reuse_checks):
@@ -5334,7 +5362,7 @@ def reconstruct_from_manifest(
             task = str(e["task"])
             split = str(e["split"])
             child_id = str(e["child_id"])
-            out_path = cache_root / str(e["relpath"])
+            out_path = _safe_cache_output_path(e["relpath"])
             _save_lossless_png(rendered[task], out_path)
             with Image.open(out_path) as im_chk:
                 arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
@@ -5374,6 +5402,11 @@ def reconstruct_from_manifest(
                         f"got {actual_root} != expected {expected_root}"
                     )
                 verified_merkle_roots.setdefault(merkle_field, {})[task_name] = actual_root
+            elif split_filter is None and task_filter is None:
+                raise RuntimeError(
+                    f"Unfiltered reconstruction skipped Merkle verification for {merkle_field}[{task_name}]: "
+                    f"got {len(got_map)}/{len(full_ids)} entries"
+                )
 
     return {
         "manifest_sha256": manifest_sha256,

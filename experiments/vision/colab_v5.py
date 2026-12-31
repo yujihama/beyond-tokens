@@ -3169,7 +3169,17 @@ def _bottleneck_arm_spec_for_spec(spec: Mapping[str, Any], model_key: str) -> di
         raise ValueError(
             f"Invalid capture_layers_1based for model_key={model_key!r}: {layers!r}"
         )
+    if not all(layers[i] < layers[i + 1] for i in range(len(layers) - 1)):
+        raise ValueError(
+            f"capture_layers_1based must be strictly ascending for model_key={model_key!r}: {layers!r}"
+        )
     l_q = int(layers[0])
+    num_hidden = spec.get("num_hidden_layers")
+    if type(num_hidden) is not int or num_hidden < 1 or 4 * l_q != num_hidden:
+        raise ValueError(
+            f"capture_layers_1based[0] ({l_q}) must equal num_hidden_layers / 4 "
+            f"for model_key={model_key!r}: num_hidden_layers={num_hidden!r}"
+        )
     ref_sig_key = f"decoder_layer{l_q}_4x4"
     probe_direct_arm = f"layer{l_q}_probe_direct_argmax"
     probe_rounded_arm = f"layer{l_q}_probe_rounded_6dec_argmax"
@@ -3648,6 +3658,18 @@ def _prompt_hashes() -> dict[str, str]:
     }
 
 
+def _parse_prereg_positive_int_decls(prereg_text: str, key: str) -> set[int]:
+    pat = rf"(?<![0-9A-Za-z_]){re.escape(key)}\s*[=:]\s*([+-]?[0-9]+(?:\.[0-9]+)?|[+-]?\.[0-9]+|[A-Za-z_][0-9A-Za-z_]*)"
+    vals: set[int] = set()
+    for raw_tok in re.findall(pat, prereg_text):
+        if not re.fullmatch(r"[1-9][0-9]*", raw_tok):
+            raise ValueError(
+                f"Malformed positive integer declaration for {key!r} in preregistration markdown: {raw_tok!r}"
+            )
+        vals.add(int(raw_tok))
+    return vals
+
+
 def _gen_row_matches_context(
     row: Mapping[str, Any],
     *,
@@ -3659,6 +3681,8 @@ def _gen_row_matches_context(
     esig: Mapping[str, str],
     expected_entry: Mapping[str, Any] | None = None,
     gen_batch_size: int | None = None,
+    expected_prereg_sha: str | None = None,
+    force_diagnostic: bool = False,
 ) -> bool:
     if (row.get("gen_format_version") != GEN_FORMAT_VERSION
             or row.get("manifest_sha256") != manifest_sha
@@ -3677,6 +3701,17 @@ def _gen_row_matches_context(
         if row.get("child_id") != expected_entry["child_id"]:
             return False
         if row.get("image_sha256") != expected_entry["image_sha256"]:
+            return False
+    if expected_prereg_sha is not None:
+        got_pr = row.get("prereg_sha256")
+        if got_pr is not None and got_pr != expected_prereg_sha:
+            if not force_diagnostic:
+                raise ValueError(
+                    f"v5_eval messages.jsonl row {row.get('child_id')!r} bound to different prereg_sha256: "
+                    f"{got_pr!r} != {expected_prereg_sha!r}"
+                )
+            return False
+        if got_pr != expected_prereg_sha:
             return False
     return True
 
@@ -3887,6 +3922,8 @@ def _signal_obj_matches_context(
     expected_tail_ids: Sequence[int],
     post_image_tail_sha: str,
     esig: Mapping[str, str] | None = None,
+    expected_prereg_sha: str | None = None,
+    force_diagnostic: bool = False,
 ) -> tuple[bool, str]:
     meta_m = obj.get("_meta_match")
     if not isinstance(meta_m, Mapping):
@@ -3908,6 +3945,17 @@ def _signal_obj_matches_context(
             return False, f"_meta_match[{k}]={meta_m.get(k)!r} != {exp!r}"
     if esig is not None and meta_m.get("env_sig") != dict(esig):
         return False, f"_meta_match[env_sig]={meta_m.get('env_sig')!r} != {dict(esig)!r}"
+    if expected_prereg_sha is not None:
+        got_pr = meta_m.get("prereg_sha256")
+        if got_pr is not None and got_pr != expected_prereg_sha:
+            if not force_diagnostic:
+                raise ValueError(
+                    f"v5_eval signal cache for {entry['child_id']!r} bound to different prereg_sha256: "
+                    f"{got_pr!r} != {expected_prereg_sha!r}"
+                )
+            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
+        if got_pr != expected_prereg_sha:
+            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
     ext_meta = obj.get("_extract_meta")
     if not isinstance(ext_meta, Mapping):
         return False, "missing _extract_meta"
@@ -3997,6 +4045,31 @@ def _compute_resolution_flip_stats(entries_768: Sequence[Mapping[str, Any]], ent
     }
 
 
+def _start_check_prompt_signature(processor=None) -> str:
+    tok = getattr(processor, "tokenizer", processor) if processor is not None else None
+    payload: dict[str, Any] = {
+        "question_bank": _receiver_question_bank_signature(),
+        "answer_instruction": ANSWER_INSTRUCTION,
+        "ja_sender_header": JA_SENDER_HEADER,
+    }
+    if processor is not None and hasattr(tok, "apply_chat_template") and hasattr(tok, "encode"):
+        rows: list[list[Any]] = []
+        for feat in FEATURES:
+            for shift in range(4):
+                qt, _ = build_feature_question(feat, shift)
+                for pfx in ("", JA_SENDER_HEADER):
+                    if hasattr(processor, "apply_chat_template"):
+                        rendered = render_chat(processor, [{"role": "user", "content": pfx + qt}], add_generation_prompt=True)
+                    else:
+                        rendered = tok.apply_chat_template(
+                            [{"role": "user", "content": pfx + qt}],
+                            tokenize=False, add_generation_prompt=True, enable_thinking=False,
+                        )
+                    rows.append([feat, shift, pfx, [int(x) for x in tok.encode(rendered, add_special_tokens=False)]])
+        payload["tokenized_prompts"] = rows
+    return _canonical_json_sha(payload)
+
+
 def _run_start_check(args) -> dict[str, Any]:
     import torch
 
@@ -4014,6 +4087,7 @@ def _run_start_check(args) -> dict[str, Any]:
         verify_shard_hashes=not args.skip_shard_hash,
     )
     esig = env_signature()
+    start_check_prompt_sha = _start_check_prompt_signature(processor)
     cache_root = Path(args.cache_dir) / args.exp_id / mk
     cache_root.mkdir(parents=True, exist_ok=True)
     ckpt_path = cache_root / "start_check_tasks.json"
@@ -4022,7 +4096,8 @@ def _run_start_check(args) -> dict[str, Any]:
         ck = json.loads(ckpt_path.read_text(encoding="utf-8"))
         if (ck.get("manifest_sha256") == manifest_sha
                 and ck.get("revision") == spec["revision"]
-                and ck.get("env_sig") == esig):
+                and ck.get("env_sig") == esig
+                and ck.get("start_check_prompt_sha256") == start_check_prompt_sha):
             cached_tasks = dict(ck.get("tasks", {}))
     try:
         sym_ids = _check_answer_tokens(processor, spec)
@@ -4044,7 +4119,8 @@ def _run_start_check(args) -> dict[str, Any]:
             cached_tasks[tname] = task_results[tname]
             _write_json_lf(ckpt_path, {
                 "manifest_sha256": manifest_sha, "revision": spec["revision"],
-                "env_sig": esig, "tasks": cached_tasks,
+                "env_sig": esig, "start_check_prompt_sha256": start_check_prompt_sha,
+                "tasks": cached_tasks,
             })
 
         legacy_diag = None
@@ -4066,7 +4142,8 @@ def _run_start_check(args) -> dict[str, Any]:
                 cached_tasks["legacy_448"] = legacy_diag
                 _write_json_lf(ckpt_path, {
                     "manifest_sha256": manifest_sha, "revision": spec["revision"],
-                    "env_sig": esig, "tasks": cached_tasks,
+                    "env_sig": esig, "start_check_prompt_sha256": start_check_prompt_sha,
+                    "tasks": cached_tasks,
                 })
 
         # VRAM probe: 1 x 8192-token generation (cache=None)
@@ -4108,6 +4185,7 @@ def _run_start_check(args) -> dict[str, Any]:
         "revision": spec["revision"],
         "manifest_sha256": manifest_sha,
         "env_sig": esig,
+        "start_check_prompt_sha256": start_check_prompt_sha,
         "legacy_448_diagnostic": legacy_diag,
         "tasks": task_results,
         "resolution_448_vs_768_dev": res_flips,
@@ -4374,6 +4452,7 @@ def _receiver_input_schedule_signature(
     *,
     prefix_text: str | None = None,
     suffix_text: str | None = None,
+    allow_stub_tokenizer: bool = False,
 ) -> str:
     defaults = list(_build_slot_receiver_ids.__defaults__ or ())
     kwdefaults = sorted((_build_slot_receiver_ids.__kwdefaults__ or {}).items())
@@ -4384,6 +4463,11 @@ def _receiver_input_schedule_signature(
         and hasattr(tok, "encode")
         and hasattr(model, "config")
     )
+    if not can_tokenize and not allow_stub_tokenizer:
+        raise ValueError(
+            "Tokenizer with apply_chat_template and encode (and model.config) is required "
+            "for _receiver_input_schedule_signature (set allow_stub_tokenizer=True only for tiny unit tests)"
+        )
     payload: dict[str, Any] = {
         "slot_token_id": int(slot_token_id),
         "n_slots": int(n_slots),
@@ -4445,6 +4529,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
     out_dir = Path(args.out_dir) / args.exp_id / mk / task
     cache_root = Path(args.cache_dir) / args.exp_id / mk / task
     prereg_sha = None
+    force_diag = bool(getattr(args, "force_diagnostic", False))
     if "v5_eval" in target_splits:
         if prereq_mode == "bottleneck":
             gen_bs_pre = int(getattr(args, "gen_batch_size", 1))
@@ -4467,12 +4552,13 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 gen_batch_size=None if signals_only else gen_bs_pre,
                 eval_batch_size=None,
                 exp_id=args.exp_id,
-                force_diagnostic=bool(getattr(args, "force_diagnostic", False)),
+                force_diagnostic=force_diag,
                 models_json_path=args.models_json,
                 require_extract_summary=False,
             )
         elif prereq_mode == "receiver-input":
             eval_entries_all = sorted([e for e in entries if e["split"] == "v5_eval"], key=lambda x: x["child_id"])
+            dev_entries_count = sum(1 for e in entries if e["split"] == "dev")
             d_seed = int(getattr(args, "derangement_seed", DERANGEMENT_SEED))
             d_sha = _canonical_json_sha(build_cross_parent_derangement_map(eval_entries_all, seed=d_seed))
             prereq = _check_receiver_input_eval_prereqs(
@@ -4488,9 +4574,10 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 derangement_map_sha256=d_sha,
                 eval_batch_size=None,
                 exp_id=args.exp_id,
-                force_diagnostic=bool(getattr(args, "force_diagnostic", False)),
+                force_diagnostic=force_diag,
                 models_json_path=args.models_json,
                 require_extract_summary=False,
+                expected_dev_n_images=dev_entries_count,
             )
         elif prereq_mode == "standard":
             prereq = _check_v5_eval_prereqs(
@@ -4502,12 +4589,25 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 task=task,
                 prereg_path_arg=args.prereg_path,
                 exp_id=args.exp_id,
-                force_diagnostic=bool(getattr(args, "force_diagnostic", False)),
+                force_diagnostic=force_diag,
                 num_adopted_pairs=getattr(args, "num_adopted_pairs", None),
             )
         else:
             raise ValueError(f"Unsupported prereq_mode: {prereq_mode!r}")
         prereg_sha = prereq["prereg_sha"]
+        if not force_diag:
+            seen_ex: set[Path] = set()
+            for cand_ex in (out_dir / f"extract_summary_{'_'.join(target_splits)}.json", out_dir / "extract_summary_v5_eval.json"):
+                if cand_ex in seen_ex or not cand_ex.is_file():
+                    continue
+                seen_ex.add(cand_ex)
+                prev_doc, _ = _read_json_no_cr(cand_ex, label=str(cand_ex))
+                prev_pr = prev_doc.get("prereg_sha256")
+                if prev_pr not in (None, prereg_sha):
+                    raise ValueError(
+                        f"Existing {cand_ex.name} bound to different prereg_sha256: "
+                        f"{prev_pr!r} != {prereg_sha!r}"
+                    )
 
     model, processor, snap, spec = _load_colab_model(
         mk, Path(args.model_dir), models_json_path=args.models_json,
@@ -4542,6 +4642,9 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 "pre_norm_hook": True, "prompt_sha256": prompt_hashes["post_image_tail"],
                 "env_sig": esig,
             }
+            exp_sig_pr = prereg_sha if (e["split"] == "v5_eval" and prereg_sha is not None) else None
+            if exp_sig_pr is not None:
+                exp_meta["prereg_sha256"] = exp_sig_pr
             need = not pt_path.is_file()
             if not need:
                 obj = torch.load(pt_path, map_location="cpu", weights_only=True)
@@ -4549,6 +4652,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                     obj, entry=e, model_key=mk, revision=spec["revision"], task=task,
                     layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
                     post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
+                    expected_prereg_sha=exp_sig_pr, force_diagnostic=force_diag,
                 )
                 if not ok_sig:
                     need = True
@@ -4611,10 +4715,12 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                     if exp_e is None:
                         unrelated_rows.append(row)
                         continue
+                    exp_gen_pr = prereg_sha if (exp_e["split"] == "v5_eval" and prereg_sha is not None) else None
                     if _gen_row_matches_context(
                         row, manifest_sha=manifest_sha, model_key=mk, revision=spec["revision"],
                         task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
-                        gen_batch_size=gen_bs,
+                        gen_batch_size=gen_bs, expected_prereg_sha=exp_gen_pr,
+                        force_diagnostic=force_diag,
                     ):
                         if row.get("step_peak_reserved_bytes") is not None:
                             _check_step_peak_value(
@@ -4625,7 +4731,8 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         if len(candidates_by_cid[cid_r]) > 1:
                             need_rewrite = True
                     else:
-                        unrelated_rows.append(row)
+                        if row.get("gen_batch_size") != gen_bs and exp_gen_pr is None:
+                            unrelated_rows.append(row)
                         need_rewrite = True
 
             existing: dict[str, dict[str, Any]] = {}
@@ -4706,7 +4813,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 loaded_gen_peaks.append(gen_step_peak)
                 for b, e in enumerate(chunk):
                     cid = e["child_id"]
-                    existing[cid] = {
+                    row_out = {
                         "gen_format_version": GEN_FORMAT_VERSION,
                         "gen_batch_size": gen_bs,
                         "actual_gen_batch_size": len(chunk),
@@ -4722,6 +4829,9 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         "free_ja_regen_32": fr32s[b], "free_ja_regen_256": fr256s[b],
                         "structured_ja_regen_32": st32s[b], "structured_ja_regen_256": st256s[b],
                     }
+                    if e["split"] == "v5_eval" and prereg_sha is not None:
+                        row_out["prereg_sha256"] = prereg_sha
+                    existing[cid] = row_out
                     done_count += 1
                 _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
                 if gen_bs > 1 or done_count % 16 == 0 or done_count == len(sel_entries):
@@ -6080,7 +6190,7 @@ def _check_bottleneck_eval_prereqs(
         raise ValueError(
             f"CLI ridge_alpha ({ridge_alpha}) does not match frozen ridge cache ({saved_ridge_alpha})"
         )
-    declared_gen_bs = {int(x) for x in re.findall(r"\bgen_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_gen_bs = _parse_prereg_positive_int_decls(prereg_text, "gen_batch_size")
     if len(declared_gen_bs) != 1 or next(iter(declared_gen_bs)) < 1:
         raise ValueError(
             f"gen_batch_size must be uniquely declared (>=1) in preregistration markdown: {sorted(declared_gen_bs)!r}"
@@ -6089,7 +6199,7 @@ def _check_bottleneck_eval_prereqs(
         raise ValueError(
             f"gen_batch_size ({gen_batch_size}) does not match preregistration markdown declarations: {sorted(declared_gen_bs)!r}"
         )
-    declared_eval_bs = {int(x) for x in re.findall(r"\beval_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_eval_bs = _parse_prereg_positive_int_decls(prereg_text, "eval_batch_size")
     if len(declared_eval_bs) != 1 or next(iter(declared_eval_bs)) < 1:
         raise ValueError(
             f"eval_batch_size must be uniquely declared (>=1) in preregistration markdown: {sorted(declared_eval_bs)!r}"
@@ -6101,7 +6211,7 @@ def _check_bottleneck_eval_prereqs(
 
     if manifest_sha not in prereg_text:
         raise ValueError("manifest_sha256 missing from preregistration markdown")
-    declared_seed = {int(x) for x in re.findall(r"\bderangement_seed\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_seed = _parse_prereg_positive_int_decls(prereg_text, "derangement_seed")
     if declared_seed != {int(derangement_seed)}:
         raise ValueError(
             f"derangement_seed ({derangement_seed}) does not match preregistration markdown declarations: {sorted(declared_seed)!r}"
@@ -6110,7 +6220,10 @@ def _check_bottleneck_eval_prereqs(
         raise ValueError("derangement_map_sha256 missing from preregistration markdown")
     if BOTTLENECK_ROUNDING_RULE not in prereg_text:
         raise ValueError(f"Rounding rule ({BOTTLENECK_ROUNDING_RULE!r}) missing from preregistration markdown")
-    declared_m = {int(x) for x in re.findall(r"\b(?:bonferroni_m|m_bonferroni)\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_m = (
+        _parse_prereg_positive_int_decls(prereg_text, "bonferroni_m")
+        | _parse_prereg_positive_int_decls(prereg_text, "m_bonferroni")
+    )
     if declared_m != {BOTTLENECK_BONFERRONI_M}:
         raise ValueError(
             f"bonferroni_m ({BOTTLENECK_BONFERRONI_M}) does not match preregistration markdown declarations: {sorted(declared_m)!r}"
@@ -6805,7 +6918,7 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
                 }
                 if an not in (probe_direct_arm, probe_rounded_arm) and rr.get("avg_logit_winners") is not None:
                     q_entry["avg_logit_winners"] = list(rr["avg_logit_winners"])
-                for sk in ("shift_preds", "shift_winners", "shift_letters", "shift_letter_winners", "shift_scores", "shift_top1_valid"):
+                for sk in ("shift_preds", "shift_winners", "shift_letters", "shift_letter_winners", "shift_scores", "shift_logits", "shift_top1_valid"):
                     if sk in rr:
                         q_entry[sk] = rr[sk]
                 fq[an] = q_entry
@@ -6982,7 +7095,8 @@ def evaluate_self_embed_table_equivalence(
     batch_size: int = 4,
     device: str | None = None,
     include_shift_details: bool = True,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], list[int], list[int]]:
+    allow_stub_tokenizer: bool = False,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], list[int], list[int]]:
     """Step 1: compare split input_ids vs placeholder + emb_layer(body_ids) slice injection, and unsplit text."""
     import torch
 
@@ -6992,6 +7106,11 @@ def evaluate_self_embed_table_equivalence(
     ordered = sorted(entries, key=lambda x: x["child_id"])
     tok = getattr(processor, "tokenizer", processor) if processor is not None else None
     use_real_tok = processor is not None and hasattr(tok, "apply_chat_template") and hasattr(tok, "encode")
+    if not use_real_tok and not allow_stub_tokenizer:
+        raise ValueError(
+            "Tokenizer with apply_chat_template and encode is required for "
+            "evaluate_self_embed_table_equivalence (set allow_stub_tokenizer=True only for tiny unit tests)"
+        )
     if use_real_tok:
         pad_id = tok.pad_token_id if type(tok.pad_token_id) is int else (tok.eos_token_id or 0)
     else:
@@ -7185,7 +7304,97 @@ def evaluate_self_embed_table_equivalence(
             "it does not judge 16-vector compression or continuous slot representation capacity."
         ),
     }
-    return self_records, unsplit_records, report, unsplit_total_lens, self_embed_total_lens
+    return split_records, self_records, unsplit_records, report, unsplit_total_lens, self_embed_total_lens
+
+
+def _validate_step1_equivalence_report(
+    report: Mapping[str, Any],
+    *,
+    expected_n_images: int,
+    label: str,
+) -> dict[str, Any]:
+    if not isinstance(report, Mapping):
+        raise ValueError(f"{label} must be an object")
+    if type(expected_n_images) is not int or expected_n_images < 1:
+        raise ValueError(f"{label} invalid expected_n_images: {expected_n_images!r}")
+    total_images = report.get("total_images")
+    total_q = report.get("total_questions")
+    total_shifts = report.get("total_shifts")
+    exp_q = expected_n_images * len(FEATURES)
+    exp_s = exp_q * 4
+    if type(total_images) is not int or total_images != expected_n_images:
+        raise ValueError(f"{label}.total_images mismatch: {total_images!r} vs {expected_n_images!r}")
+    if type(total_q) is not int or total_q != exp_q:
+        raise ValueError(f"{label}.total_questions mismatch: {total_q!r} vs {exp_q!r}")
+    if type(total_shifts) is not int or total_shifts != exp_s:
+        raise ValueError(f"{label}.total_shifts mismatch: {total_shifts!r} vs {exp_s!r}")
+
+    def _chk_rate(count_key: str, rate_key: str, denom: int) -> tuple[int, float]:
+        cnt = report.get(count_key)
+        if type(cnt) is not int or not (0 <= cnt <= denom):
+            raise ValueError(f"{label}.{count_key} must be int in [0, {denom}], got {cnt!r}")
+        rt = report.get(rate_key)
+        if isinstance(rt, bool) or not isinstance(rt, (int, float)) or not math.isfinite(float(rt)):
+            raise ValueError(f"{label}.{rate_key} must be a finite float in [0.0, 1.0], got {rt!r}")
+        rt_f = float(rt)
+        if not (0.0 <= rt_f <= 1.0):
+            raise ValueError(f"{label}.{rate_key} out of [0.0, 1.0]: {rt_f!r}")
+        exp_rt = cnt / denom
+        if not math.isclose(rt_f, exp_rt, rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(f"{label}.{rate_key} mismatch: {rt_f!r} vs {exp_rt!r}")
+        return cnt, rt_f
+
+    bpe_cnt, bpe_rt = _chk_rate("bpe_token_identical_shifts", "bpe_token_identical_rate", exp_s)
+    sh_cnt, sh_rt = _chk_rate("shift_level_answer_agreement_count", "shift_level_answer_agreement_rate", exp_s)
+    q_cnt, q_rt = _chk_rate(
+        "question_level_debiased_answer_agreement_count",
+        "question_level_debiased_answer_agreement_rate",
+        exp_q,
+    )
+    un_cnt, un_rt = _chk_rate(
+        "unsplit_vs_self_embeds_question_agreement_count",
+        "unsplit_vs_self_embeds_question_agreement_rate",
+        exp_q,
+    )
+
+    max_diff = report.get("split_ids_vs_self_embeds_max_abs_logit_diff")
+    mean_diff = report.get("split_ids_vs_self_embeds_mean_abs_logit_diff")
+    for dk, dv in (
+        ("split_ids_vs_self_embeds_max_abs_logit_diff", max_diff),
+        ("split_ids_vs_self_embeds_mean_abs_logit_diff", mean_diff),
+    ):
+        if isinstance(dv, bool) or not isinstance(dv, (int, float)) or not math.isfinite(float(dv)):
+            raise ValueError(f"{label}.{dk} must be a finite number, got {dv!r}")
+    max_diff_f, mean_diff_f = float(max_diff), float(mean_diff)
+    if not (0.0 <= mean_diff_f <= max_diff_f):
+        raise ValueError(f"{label} invalid logit diff bounds: mean={mean_diff_f!r}, max={max_diff_f!r}")
+
+    accs: dict[str, float] = {}
+    for ak in ("split_input_ids_accuracy", "self_inputs_embeds_accuracy", "unsplit_pred16_text_accuracy"):
+        av = report.get(ak)
+        if isinstance(av, bool) or not isinstance(av, (int, float)) or not math.isfinite(float(av)):
+            raise ValueError(f"{label}.{ak} must be a finite number in [0.0, 1.0], got {av!r}")
+        av_f = float(av)
+        if not (0.0 <= av_f <= 1.0):
+            raise ValueError(f"{label}.{ak} out of [0.0, 1.0]: {av_f!r}")
+        accs[ak] = av_f
+
+    return {
+        "total_images": total_images,
+        "total_questions": total_q,
+        "total_shifts": total_shifts,
+        "bpe_token_identical_shifts": bpe_cnt,
+        "bpe_token_identical_rate": bpe_rt,
+        "shift_level_answer_agreement_count": sh_cnt,
+        "shift_level_answer_agreement_rate": sh_rt,
+        "question_level_debiased_answer_agreement_count": q_cnt,
+        "question_level_debiased_answer_agreement_rate": q_rt,
+        "unsplit_vs_self_embeds_question_agreement_count": un_cnt,
+        "unsplit_vs_self_embeds_question_agreement_rate": un_rt,
+        "split_ids_vs_self_embeds_max_abs_logit_diff": max_diff_f,
+        "split_ids_vs_self_embeds_mean_abs_logit_diff": mean_diff_f,
+        **accs,
+    }
 
 
 def compute_train_oof_rounded_pred16(
@@ -7317,6 +7526,7 @@ def train_pred16_continuous_slot_mapper(
     patience: int = 6,
     seed: int = TRAIN_SEED,
     device: str | None = None,
+    allow_stub_tokenizer: bool = False,
 ) -> tuple[tuple[Any, Any, Any, str], dict[str, Any]]:
     """Train continuous 16-dim -> [16, D] slot mapper across all 4 cyclic shifts with AdamW + cosine LR."""
     import torch
@@ -7324,6 +7534,13 @@ def train_pred16_continuous_slot_mapper(
 
     if arch not in ("linear16", "mlp16_rms"):
         raise ValueError(f"Unsupported arch: {arch!r}")
+    tok = getattr(processor, "tokenizer", processor) if processor is not None else None
+    use_real_tok = processor is not None and hasattr(tok, "apply_chat_template") and hasattr(tok, "encode")
+    if not use_real_tok and not allow_stub_tokenizer:
+        raise ValueError(
+            "Tokenizer with apply_chat_template and encode is required for "
+            "train_pred16_continuous_slot_mapper (set allow_stub_tokenizer=True only for tiny unit tests)"
+        )
     eff_device = _infer_device(model) if device is None else device
     torch.manual_seed(seed)
     cfg = model.config
@@ -7608,6 +7825,7 @@ def _check_receiver_input_eval_prereqs(
     models_json_path: Path | None = None,
     rspec: Mapping[str, Any] | None = None,
     require_extract_summary: bool = False,
+    expected_dev_n_images: int | None = None,
 ) -> dict[str, Any]:
     import torch
 
@@ -7668,12 +7886,28 @@ def _check_receiver_input_eval_prereqs(
     s1 = dev_sel.get("step1_self_embed_equivalence")
     if not isinstance(s1, Mapping):
         raise ValueError("dev_receiver_input_selection.json missing step1_self_embed_equivalence")
-    s1_sh = s1.get("shift_level_answer_agreement_rate")
-    s1_q = s1.get("question_level_debiased_answer_agreement_rate")
-    if (
-        isinstance(s1_sh, bool) or not isinstance(s1_sh, (int, float)) or float(s1_sh) < RECEIVER_INPUT_STEP1_MIN_AGREEMENT
-        or isinstance(s1_q, bool) or not isinstance(s1_q, (int, float)) or float(s1_q) < RECEIVER_INPUT_STEP1_MIN_AGREEMENT
+    exp_s1_n = expected_dev_n_images if expected_dev_n_images is not None else s1.get("total_images")
+    if type(exp_s1_n) is not int or exp_s1_n < 1:
+        raise ValueError(f"dev_receiver_input_selection.step1_self_embed_equivalence invalid total_images: {exp_s1_n!r}")
+    s1_val = _validate_step1_equivalence_report(
+        s1, expected_n_images=exp_s1_n, label="dev_receiver_input_selection.step1_self_embed_equivalence"
+    )
+    dev_arms_sel = dev_sel.get("arm_summaries_dev")
+    if not isinstance(dev_arms_sel, Mapping):
+        raise ValueError("dev_receiver_input_selection.json missing arm_summaries_dev")
+    for s1_acc_key, arm_key in (
+        ("self_inputs_embeds_accuracy", "pred16_self_embeds_to_b"),
+        ("unsplit_pred16_text_accuracy", "pred16_text_to_b"),
     ):
+        arm_obj = dev_arms_sel.get(arm_key)
+        if not isinstance(arm_obj, Mapping) or "accuracy" not in arm_obj:
+            raise ValueError(f"dev_receiver_input_selection.json missing arm_summaries_dev[{arm_key!r}].accuracy")
+        _assert_nested_close(
+            s1_val[s1_acc_key], arm_obj["accuracy"], f"dev_receiver_input_selection.step1_self_embed_equivalence.{s1_acc_key}"
+        )
+    s1_sh = s1_val["shift_level_answer_agreement_rate"]
+    s1_q = s1_val["question_level_debiased_answer_agreement_rate"]
+    if s1_sh < RECEIVER_INPUT_STEP1_MIN_AGREEMENT or s1_q < RECEIVER_INPUT_STEP1_MIN_AGREEMENT:
         raise RuntimeError(
             f"Step 1 dev self-embed equivalence gate failed: shift={s1_sh!r}, question={s1_q!r} "
             f"(required >= {RECEIVER_INPUT_STEP1_MIN_AGREEMENT})"
@@ -7718,6 +7952,18 @@ def _check_receiver_input_eval_prereqs(
         )
     if ridge_sha not in prereg_text:
         raise ValueError("Frozen ridge probe SHA-256 missing from preregistration markdown")
+    if saved_mappers.get("ridge_probe_sha256") != ridge_sha:
+        raise ValueError(
+            f"Frozen continuous mapper ridge_probe_sha256 mismatch: "
+            f"{saved_mappers.get('ridge_probe_sha256')!r} vs {ridge_sha!r}"
+        )
+    ds_oof = dev_sel.get("train_oof_pred16_sha256")
+    sm_oof = saved_mappers.get("train_oof_pred16_sha256")
+    if not isinstance(ds_oof, str) or not ds_oof or sm_oof != ds_oof:
+        raise ValueError(
+            f"train_oof_pred16_sha256 missing or mismatch between dev_receiver_input_selection.json ({ds_oof!r}) "
+            f"and continuous mapper cache ({sm_oof!r})"
+        )
     saved_ridge = torch.load(ridge_path, map_location="cpu", weights_only=True)
     for field, exp_val in (
         ("manifest_sha256", manifest_sha),
@@ -7747,7 +7993,7 @@ def _check_receiver_input_eval_prereqs(
             f"CLI ridge_alpha ({ridge_alpha}) does not match frozen ridge cache ({saved_ridge_alpha})"
         )
 
-    declared_eval_bs = {int(x) for x in re.findall(r"\beval_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_eval_bs = _parse_prereg_positive_int_decls(prereg_text, "eval_batch_size")
     if len(declared_eval_bs) != 1 or next(iter(declared_eval_bs)) < 1:
         raise ValueError(
             f"eval_batch_size must be uniquely declared (>=1) in preregistration markdown: {sorted(declared_eval_bs)!r}"
@@ -7759,7 +8005,7 @@ def _check_receiver_input_eval_prereqs(
 
     if manifest_sha not in prereg_text:
         raise ValueError("manifest_sha256 missing from preregistration markdown")
-    declared_seed = {int(x) for x in re.findall(r"\bderangement_seed\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_seed = _parse_prereg_positive_int_decls(prereg_text, "derangement_seed")
     if declared_seed != {int(derangement_seed)}:
         raise ValueError(
             f"derangement_seed ({derangement_seed}) does not match preregistration markdown declarations: {sorted(declared_seed)!r}"
@@ -7768,7 +8014,10 @@ def _check_receiver_input_eval_prereqs(
         raise ValueError("derangement_map_sha256 missing from preregistration markdown")
     if BOTTLENECK_ROUNDING_RULE not in prereg_text:
         raise ValueError(f"Rounding rule ({BOTTLENECK_ROUNDING_RULE!r}) missing from preregistration markdown")
-    declared_m = {int(x) for x in re.findall(r"\b(?:bonferroni_m|m_bonferroni)\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_m = (
+        _parse_prereg_positive_int_decls(prereg_text, "bonferroni_m")
+        | _parse_prereg_positive_int_decls(prereg_text, "m_bonferroni")
+    )
     if declared_m != {RECEIVER_INPUT_BONFERRONI_M}:
         raise ValueError(
             f"bonferroni_m ({RECEIVER_INPUT_BONFERRONI_M}) does not match preregistration markdown declarations: {sorted(declared_m)!r}"
@@ -7893,6 +8142,7 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
             models_json_path=args.models_json,
             rspec=rspec,
             require_extract_summary=True,
+            expected_dev_n_images=len(dev_entries),
         )
         start_ok = prereq["start_ok"]
         start_check_sha = prereq["start_check_sha"]
@@ -7938,7 +8188,7 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
     sym_ids = _check_answer_tokens(processor, spec)
     slot_id = _select_slot_token_id(model, processor)
     tok = getattr(processor, "tokenizer", processor)
-    recv_bs = max(4, eval_bs)
+    recv_bs = eval_bs
 
     recv_sched_sha = _receiver_input_schedule_signature(
         model, processor, slot_id, 16, prefix_text=JA_SENDER_HEADER, suffix_text="\n"
@@ -8030,6 +8280,11 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
     else:
         ridge_pred_obj = saved_ridge
 
+    if split_mode == "v5_eval" and saved_mappers.get("ridge_probe_sha256") != ridge_sha:
+        raise ValueError(
+            f"Frozen continuous mapper ridge_probe_sha256 mismatch: "
+            f"{saved_mappers.get('ridge_probe_sha256')!r} vs {ridge_sha!r}"
+        )
     raw_pred_map = predict_ridge_values(ridge_pred_obj, _get_sig_map(ref_sig_key, target_entries))
     pred_tables: dict[str, str] = {}
     rounded_pred_map: dict[str, dict[str, dict[str, float]]] = {}
@@ -8040,6 +8295,7 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         pred_tables[cid] = pt_text
         rounded_pred_map[cid] = r_vals
         pred_vec16_map[cid] = rounded_values_to_vec16(r_vals)
+    target_pred16_sha256 = _canonical_json_sha([[cid, pred_vec16_map[cid]] for cid in sorted(pred_vec16_map)])
 
     arm_records: dict[str, list[dict[str, Any]]] = {}
     arm_records[probe_direct_arm], raw_ridge_metrics = _summarize_ridge_records_and_metrics(raw_pred_map, target_entries)
@@ -8047,12 +8303,14 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
     mapper_train_metas: dict[str, dict[str, Any]] = {}
     saved_bundles: dict[str, dict[str, Any]] = {}
     train_oof_meta = None
+    train_oof_pred16_sha256: str | None = None
+    step1_recs_split: list[dict[str, Any]] = []
     unsplit_prompt_lens: list[int] = []
     self_embed_prompt_lens: list[int] = []
 
     try:
         # Step 1: self-embed table equivalence check
-        step1_recs_self, step1_recs_text, step1_report, unsplit_prompt_lens, self_embed_prompt_lens = (
+        step1_recs_split, step1_recs_self, step1_recs_text, step1_report, unsplit_prompt_lens, self_embed_prompt_lens = (
             evaluate_self_embed_table_equivalence(
                 model, processor, sym_ids, slot_id, target_entries, pred_tables,
                 batch_size=eval_bs, device=eff_device, include_shift_details=True,
@@ -8105,11 +8363,38 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
                 signal_key=ref_sig_key,
                 manifest_sha256=manifest_sha,
             )
+            train_oof_pred16_sha256 = _canonical_json_sha({
+                "oof_meta": train_oof_meta,
+                "vecs": [[cid, train_oof_vec16[cid]] for cid in sorted(train_oof_vec16)],
+            })
         else:
             train_oof_vec16 = {}
+            train_oof_pred16_sha256 = saved_mappers.get("train_oof_pred16_sha256")
 
+        mapper_hparams = {
+            "lr": 2e-3,
+            "weight_decay": 1e-2,
+            "micro_batch": 8,
+            "eff_batch": 32,
+            "max_epochs": 30,
+            "patience": 6,
+            "seed": TRAIN_SEED,
+            "prefix_text": JA_SENDER_HEADER,
+            "suffix_text": "\n",
+        }
         for arch, arm_name, swap_name in RECEIVER_INPUT_CONTINUOUS_ARMS:
-            ck_c = _load_ckpt(f"ri_cont_{arch}")
+            cont_ckpt_input_sha256 = _canonical_json_sha({
+                "arch": arch,
+                "ridge_probe_sha256": ridge_sha,
+                "target_pred16_sha256": target_pred16_sha256,
+                "train_oof_pred16_sha256": train_oof_pred16_sha256,
+                "mapper_hyperparams": mapper_hparams,
+                "donors": [[cid, donors[cid]] for cid in sorted(donors)],
+            })
+            ck_c = _load_ckpt(
+                f"ri_cont_{arch}",
+                validator=lambda obj, h=cont_ckpt_input_sha256: obj.get("cont_ckpt_input_sha256") == h,
+            )
             if ck_c is not None:
                 arm_records[arm_name] = ck_c["main"]
                 arm_records[swap_name] = ck_c["swapped"]
@@ -8125,9 +8410,16 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
                 bundle, t_meta_c = train_pred16_continuous_slot_mapper(
                     model, processor, sym_ids, slot_id, arch,
                     train_entries, dev_entries, train_oof_vec16, pred_vec16_map,
-                    prefix_text=JA_SENDER_HEADER, suffix_text="\n",
-                    lr=2e-3, weight_decay=1e-2, micro_batch=8, eff_batch=32,
-                    max_epochs=30, patience=6, seed=TRAIN_SEED, device=eff_device,
+                    prefix_text=mapper_hparams["prefix_text"],
+                    suffix_text=mapper_hparams["suffix_text"],
+                    lr=mapper_hparams["lr"],
+                    weight_decay=mapper_hparams["weight_decay"],
+                    micro_batch=mapper_hparams["micro_batch"],
+                    eff_batch=mapper_hparams["eff_batch"],
+                    max_epochs=mapper_hparams["max_epochs"],
+                    patience=mapper_hparams["patience"],
+                    seed=mapper_hparams["seed"],
+                    device=eff_device,
                 )
                 ser_b = _serialize_continuous_bundle(
                     bundle, d_dim, receiver_schedule_sha256=recv_sched_sha
@@ -8138,17 +8430,18 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
             arm_records[arm_name] = _eval_receiver_embeds(
                 model, processor, sym_ids, slot_id, 16, target_entries, tg_mapped,
                 batch_size=recv_bs, device=eff_device, include_shift_details=True,
-                prefix_text=JA_SENDER_HEADER, suffix_text="\n",
+                prefix_text=mapper_hparams["prefix_text"], suffix_text=mapper_hparams["suffix_text"],
             )
             arm_records[swap_name] = _eval_receiver_embeds(
                 model, processor, sym_ids, slot_id, 16, target_entries,
                 {cid: tg_mapped[donors[cid]] for cid in tg_mapped},
                 batch_size=recv_bs, device=eff_device, include_shift_details=True,
-                prefix_text=JA_SENDER_HEADER, suffix_text="\n",
+                prefix_text=mapper_hparams["prefix_text"], suffix_text=mapper_hparams["suffix_text"],
             )
             del tg_mapped
             saved_bundles[arch] = ser_b
             _save_ckpt(f"ri_cont_{arch}", {
+                "cont_ckpt_input_sha256": cont_ckpt_input_sha256,
                 "ser_bundle": ser_b, "t_meta": t_meta_c,
                 "main": arm_records[arm_name], "swapped": arm_records[swap_name],
             })
@@ -8164,6 +8457,9 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
                 "prefix_text": JA_SENDER_HEADER,
                 "suffix_text": "\n",
                 "receiver_schedule_sha256": recv_sched_sha,
+                "ridge_probe_sha256": ridge_sha,
+                "train_oof_pred16_sha256": train_oof_pred16_sha256,
+                "mapper_hyperparams": mapper_hparams,
                 "bundles": saved_bundles,
             }, mapper_path)
             mappers_sha = _sha256_file(mapper_path)
@@ -8201,6 +8497,8 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
             "dev_start_check_sha256": start_check_sha,
             "continuous_mappers_sha256": mappers_sha,
             "ridge_probe_sha256": ridge_sha,
+            "train_oof_pred16_sha256": train_oof_pred16_sha256,
+            "mapper_hyperparams": mapper_hparams,
             "ridge_alpha": float(ridge_alpha),
             "derangement_seed": der_seed,
             "derangement_map_sha256": der_map_sha,
@@ -8208,6 +8506,7 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
             "table_format_version": TABLE_FORMAT_VERSION,
             "best_continuous_arm": best_cont_arm,
             "best_continuous_swapped_arm": best_cont_swap_arm,
+            "best_continuous_arm_role": "diagnostic_selection_summary_only_both_arms_in_8_comparisons",
             "step1_self_embed_equivalence": step1_report,
             "train_oof_ridge": train_oof_meta,
             "dev_ridge_metrics": raw_ridge_metrics,
@@ -8216,6 +8515,7 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
             "arm_summaries_dev": arm_summaries,
             "quadrant_and_letter_distributions": dists,
             "eval_batch_size": eval_bs,
+            "recv_batch_size": recv_bs,
             "env_sig": esig,
             "peak_reserved_bytes": peak_vram,
             "max_step_peak_reserved_bytes": peak_vram,
@@ -8262,6 +8562,9 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         an: {(r["child_id"], r["feature"]): r for r in arm_records[an]}
         for an in arm_names_sorted
     }
+    step1_split_lookup: dict[tuple[str, str], Mapping[str, Any]] = {
+        (r["child_id"], r["feature"]): r for r in step1_recs_split
+    }
     details_images: list[dict[str, Any]] = []
     for i, e in enumerate(target_entries):
         cid = e["child_id"]
@@ -8282,9 +8585,19 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
                 }
                 if an in rspec["receiver_b_arms"]:
                     q_entry["avg_logit_winners"] = list(rr["avg_logit_winners"])
-                    for sk in ("shift_preds", "shift_winners", "shift_letters", "shift_letter_winners", "shift_scores", "shift_top1_valid"):
+                    for sk in ("shift_preds", "shift_winners", "shift_letters", "shift_letter_winners", "shift_scores", "shift_logits", "shift_top1_valid"):
                         q_entry[sk] = rr[sk]
                 fq[an] = q_entry
+            rr_sp = step1_split_lookup[cid, feat]
+            sp_entry: dict[str, Any] = {
+                "score": float(rr_sp["score"]),
+                "pred_quadrant": rr_sp.get("pred_quadrant"),
+                "tied": bool(rr_sp.get("tied", False)),
+                "avg_logit_winners": list(rr_sp["avg_logit_winners"]),
+            }
+            for sk in ("shift_preds", "shift_winners", "shift_letters", "shift_letter_winners", "shift_scores", "shift_logits", "shift_top1_valid"):
+                sp_entry[sk] = rr_sp[sk]
+            fq["pred16_split_ids_to_b"] = sp_entry
             per_q_dump[feat] = fq
         details_images.append({
             "child_id": cid,
@@ -8368,11 +8681,13 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         "ridge_probe_sha256": ridge_sha,
         "best_continuous_arm": best_cont_arm,
         "best_continuous_swapped_arm": best_cont_swap_arm,
+        "best_continuous_arm_role": "diagnostic_selection_summary_only_both_arms_in_8_comparisons",
         "parents_csv": csv_name,
         "parents_csv_sha256": csv_sha,
         "details_file": details_name,
         "details_sha256": details_sha,
         "step1_self_embed_equivalence": step1_report,
+        "step1_self_embed_equivalence_eval": step1_report,
         "eval_ridge_metrics": raw_ridge_metrics,
         "eval_ridge_metrics_rounded_6dec": rnd_ridge_metrics,
         "rounding_diagnostics": rnd_diag,
@@ -8384,6 +8699,7 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         "quadrant_and_letter_distributions": dists,
         "mapper_train_metas": mapper_train_metas,
         "eval_batch_size": eval_bs,
+        "recv_batch_size": recv_bs,
         "env_sig": esig,
         "total_vram_bytes": snap["total_vram_bytes"],
         "peak_reserved_bytes": peak_vram,
@@ -8407,6 +8723,7 @@ def _validate_receiver_b_per_question_entry(
     an: str,
     require_avg_logit_winners: bool,
     verify_shift_letters: bool = False,
+    require_shift_logits: bool = False,
 ) -> None:
     if not isinstance(q_ent, Mapping):
         raise ValueError(f"per_question[{feat!r}][{an!r}] must be an object for {cid!r}")
@@ -8494,6 +8811,43 @@ def _validate_receiver_b_per_question_entry(
         else:
             if not any(math.isclose(float(sc_top), v, rel_tol=0.0, abs_tol=1e-12) for v in (0.0, 0.5, 1.0 / 3.0, 0.25)):
                 raise ValueError(f"Invalid tied score for {cid!r}/{feat!r}/{an!r}: {sc_top!r}")
+
+    has_sl = "shift_logits" in q_ent
+    if require_shift_logits and not has_sl:
+        raise ValueError(f"Missing shift_logits for {cid!r}/{feat!r}/{an!r}")
+    if has_sl:
+        sl = q_ent["shift_logits"]
+        if (
+            not isinstance(sl, list)
+            or len(sl) != 4
+            or not all(
+                isinstance(vec, list)
+                and len(vec) == 4
+                and all(not isinstance(x, bool) and isinstance(x, (int, float)) and math.isfinite(float(x)) for x in vec)
+                for vec in sl
+            )
+        ):
+            raise ValueError(f"Invalid shift_logits for {cid!r}/{feat!r}/{an!r}: {sl!r}")
+        recomp = score_cyclic_shifts(sl, gold, include_shift_details=True)
+        if sws != recomp["shift_winners"]:
+            raise ValueError(f"shift_winners mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if sps != recomp["shift_preds"]:
+            raise ValueError(f"shift_preds mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if verify_shift_letters and q_ent.get("shift_letters") != recomp["shift_letters"]:
+            raise ValueError(f"shift_letters mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if not all(
+            math.isclose(float(a), float(b), rel_tol=0.0, abs_tol=1e-12)
+            for a, b in zip(scs, recomp["shift_scores"])
+        ):
+            raise ValueError(f"shift_scores mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if has_aw and q_ent["avg_logit_winners"] != recomp["avg_logit_winners"]:
+            raise ValueError(f"avg_logit_winners mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if pred_q != recomp["pred_quadrant"]:
+            raise ValueError(f"pred_quadrant mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if tied is not recomp["tied"]:
+            raise ValueError(f"tied mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
+        if not math.isclose(float(sc_top), float(recomp["score"]), rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(f"score mismatch against shift_logits for {cid!r}/{feat!r}/{an!r}")
 
 
 def _assert_nested_close(got: Any, exp: Any, label: str) -> None:
@@ -8604,10 +8958,13 @@ def verify_receiver_input_summary(
         raise ValueError("derangement_map_sha256 missing from preregistration markdown")
     if BOTTLENECK_ROUNDING_RULE not in prereg_text:
         raise ValueError("rounding_rule missing from preregistration markdown")
-    declared_seed = {int(x) for x in re.findall(r"\bderangement_seed\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_seed = _parse_prereg_positive_int_decls(prereg_text, "derangement_seed")
     if declared_seed != {der_seed}:
         raise ValueError(f"derangement_seed mismatch against preregistration markdown: {sorted(declared_seed)!r}")
-    declared_m = {int(x) for x in re.findall(r"\b(?:bonferroni_m|m_bonferroni)\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_m = (
+        _parse_prereg_positive_int_decls(prereg_text, "bonferroni_m")
+        | _parse_prereg_positive_int_decls(prereg_text, "m_bonferroni")
+    )
     if declared_m != {RECEIVER_INPUT_BONFERRONI_M}:
         raise ValueError(f"m_bonferroni mismatch against preregistration markdown: {sorted(declared_m)!r}")
     for an in rspec["primary_arms"]:
@@ -8650,13 +9007,29 @@ def verify_receiver_input_summary(
     if not isinstance(ds_sched, str) or not ds_sched or meta.get("receiver_schedule_sha256") != ds_sched:
         raise ValueError("receiver_schedule_sha256 mismatch between summary.json and dev_receiver_input_selection.json")
 
+    dev_n_images = sum(1 for e in m_entries if e["split"] == "dev")
     s1_dev = dev_sel.get("step1_self_embed_equivalence")
+    if not isinstance(s1_dev, Mapping):
+        raise ValueError("dev_receiver_input_selection.json missing step1_self_embed_equivalence")
+    s1_dev_val = _validate_step1_equivalence_report(
+        s1_dev, expected_n_images=dev_n_images, label="dev_receiver_input_selection.step1_self_embed_equivalence"
+    )
+    dev_arms_sel = dev_sel.get("arm_summaries_dev")
+    if not isinstance(dev_arms_sel, Mapping):
+        raise ValueError("dev_receiver_input_selection.json missing arm_summaries_dev")
+    for s1_acc_key, arm_key in (
+        ("self_inputs_embeds_accuracy", "pred16_self_embeds_to_b"),
+        ("unsplit_pred16_text_accuracy", "pred16_text_to_b"),
+    ):
+        arm_obj = dev_arms_sel.get(arm_key)
+        if not isinstance(arm_obj, Mapping) or "accuracy" not in arm_obj:
+            raise ValueError(f"dev_receiver_input_selection.json missing arm_summaries_dev[{arm_key!r}].accuracy")
+        _assert_nested_close(
+            s1_dev_val[s1_acc_key], arm_obj["accuracy"], f"dev_receiver_input_selection.step1_self_embed_equivalence.{s1_acc_key}"
+        )
     if (
-        not isinstance(s1_dev, Mapping)
-        or isinstance(s1_dev.get("shift_level_answer_agreement_rate"), bool)
-        or float(s1_dev.get("shift_level_answer_agreement_rate", 0.0)) < RECEIVER_INPUT_STEP1_MIN_AGREEMENT
-        or isinstance(s1_dev.get("question_level_debiased_answer_agreement_rate"), bool)
-        or float(s1_dev.get("question_level_debiased_answer_agreement_rate", 0.0)) < RECEIVER_INPUT_STEP1_MIN_AGREEMENT
+        s1_dev_val["shift_level_answer_agreement_rate"] < RECEIVER_INPUT_STEP1_MIN_AGREEMENT
+        or s1_dev_val["question_level_debiased_answer_agreement_rate"] < RECEIVER_INPUT_STEP1_MIN_AGREEMENT
     ):
         raise ValueError("dev_receiver_input_selection.json failed Step 1 >= 0.99 gate")
 
@@ -8688,9 +9061,13 @@ def verify_receiver_input_summary(
     meta_eval_bs = meta.get("eval_batch_size")
     if type(meta_eval_bs) is not int or meta_eval_bs < 1:
         raise ValueError(f"Invalid eval_batch_size in summary.json: {meta_eval_bs!r}")
-    declared_eval_bs = {int(x) for x in re.findall(r"\beval_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_eval_bs = _parse_prereg_positive_int_decls(prereg_text, "eval_batch_size")
     if len(declared_eval_bs) != 1 or declared_eval_bs != {meta_eval_bs}:
         raise ValueError(f"eval_batch_size ({meta_eval_bs}) missing or mismatch against preregistration markdown: {sorted(declared_eval_bs)!r}")
+    if "recv_batch_size" in meta and meta.get("recv_batch_size") != meta_eval_bs:
+        raise ValueError(
+            f"recv_batch_size ({meta.get('recv_batch_size')!r}) must match eval_batch_size ({meta_eval_bs})"
+        )
 
     ex_eval_path = summary_path.parent / "extract_summary_v5_eval.json"
     if not ex_eval_path.is_file():
@@ -8772,7 +9149,10 @@ def verify_receiver_input_summary(
     raw_map: dict[str, Any] = {}
     rnd_map: dict[str, Any] = {}
     tx_records_by_arm: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    expected_pq_arms = {"gold_quadrant", *rspec["all_arms"]}
+    step1_eval_recs: dict[str, dict[tuple[str, str], Mapping[str, Any]]] = {
+        "split": {}, "self": {}, "text": {},
+    }
+    expected_pq_arms = {"gold_quadrant", "pred16_split_ids_to_b", *rspec["all_arms"]}
 
     for e in eval_entries:
         cid = e["child_id"]
@@ -8808,6 +9188,12 @@ def verify_receiver_input_summary(
             gold = e["oracles"][feat]["argmax"]
             if fq.get("gold_quadrant") != gold:
                 raise ValueError(f"per_question gold_quadrant mismatch for {cid!r}/{feat!r}")
+            split_ent = fq["pred16_split_ids_to_b"]
+            _validate_receiver_b_per_question_entry(
+                split_ent, gold=gold, cid=cid, feat=feat, an="pred16_split_ids_to_b",
+                require_avg_logit_winners=True, verify_shift_letters=True, require_shift_logits=True,
+            )
+            step1_eval_recs["split"][cid, feat] = split_ent
             for an in rspec["all_arms"]:
                 q_ent = fq[an]
                 if an == rspec["probe_direct_arm"]:
@@ -8829,8 +9215,12 @@ def verify_receiver_input_summary(
                 else:
                     _validate_receiver_b_per_question_entry(
                         q_ent, gold=gold, cid=cid, feat=feat, an=an,
-                        require_avg_logit_winners=True, verify_shift_letters=True,
+                        require_avg_logit_winners=True, verify_shift_letters=True, require_shift_logits=True,
                     )
+                    if an == "pred16_self_embeds_to_b":
+                        step1_eval_recs["self"][cid, feat] = q_ent
+                    elif an == "pred16_text_to_b":
+                        step1_eval_recs["text"][cid, feat] = q_ent
                 rec_entry = {
                     "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
                     "tier": e.get("tier"), "feature": feat, "gold_quadrant": gold,
@@ -8953,32 +9343,73 @@ def verify_receiver_input_summary(
         if not math.isclose(float(ainfo["accuracy"]), exp_mean, rel_tol=0.0, abs_tol=1e-9):
             raise ValueError(f"accuracy mismatch for {aname!r}")
 
-    s1_ev = meta.get("step1_self_embed_equivalence")
-    if not isinstance(s1_ev, Mapping):
-        raise ValueError("summary.json missing step1_self_embed_equivalence")
+    s1_ev_raw = meta.get("step1_self_embed_equivalence_eval")
+    if not isinstance(s1_ev_raw, Mapping):
+        raise ValueError("summary.json missing step1_self_embed_equivalence_eval")
+    if "step1_self_embed_equivalence" in meta and meta.get("step1_self_embed_equivalence") != s1_ev_raw:
+        raise ValueError("summary.json step1_self_embed_equivalence mismatches step1_self_embed_equivalence_eval")
+    s1_ev = _validate_step1_equivalence_report(
+        s1_ev_raw, expected_n_images=len(eval_entries), label="step1_self_embed_equivalence_eval"
+    )
     tq = len(eval_entries) * len(FEATURES)
-    ts = tq * 4
-    if s1_ev.get("total_questions") != tq or s1_ev.get("total_shifts") != ts:
-        raise ValueError("step1_self_embed_equivalence totals mismatch")
+    recomp_shift_agree = 0
+    recomp_q_agree = 0
+    recomp_unsplit_q_agree = 0
+    recomp_split_sum = 0.0
+    recomp_self_sum = 0.0
+    recomp_unsplit_sum = 0.0
+    for e in eval_entries:
+        cid = e["child_id"]
+        for feat in FEATURES:
+            sp_e = step1_eval_recs["split"][cid, feat]
+            se_e = step1_eval_recs["self"][cid, feat]
+            tx_e = step1_eval_recs["text"][cid, feat]
+            for si in range(4):
+                if sp_e["shift_winners"][si] == se_e["shift_winners"][si]:
+                    recomp_shift_agree += 1
+            if sp_e["avg_logit_winners"] == se_e["avg_logit_winners"]:
+                recomp_q_agree += 1
+            if tx_e["avg_logit_winners"] == se_e["avg_logit_winners"]:
+                recomp_unsplit_q_agree += 1
+            recomp_split_sum += float(sp_e["score"])
+            recomp_self_sum += float(se_e["score"])
+            recomp_unsplit_sum += float(tx_e["score"])
+    recomp_split_acc = recomp_split_sum / max(1, tq)
+    recomp_self_acc = recomp_self_sum / max(1, tq)
+    recomp_unsplit_acc = recomp_unsplit_sum / max(1, tq)
+    if s1_ev["shift_level_answer_agreement_count"] != recomp_shift_agree:
+        raise ValueError(
+            f"step1_self_embed_equivalence_eval.shift_level_answer_agreement_count mismatch: "
+            f"{s1_ev['shift_level_answer_agreement_count']} vs {recomp_shift_agree}"
+        )
+    if s1_ev["question_level_debiased_answer_agreement_count"] != recomp_q_agree:
+        raise ValueError(
+            f"step1_self_embed_equivalence_eval.question_level_debiased_answer_agreement_count mismatch: "
+            f"{s1_ev['question_level_debiased_answer_agreement_count']} vs {recomp_q_agree}"
+        )
+    if s1_ev["unsplit_vs_self_embeds_question_agreement_count"] != recomp_unsplit_q_agree:
+        raise ValueError(
+            f"step1_self_embed_equivalence_eval.unsplit_vs_self_embeds_question_agreement_count mismatch: "
+            f"{s1_ev['unsplit_vs_self_embeds_question_agreement_count']} vs {recomp_unsplit_q_agree}"
+        )
+    for ak, recomp_v in (
+        ("split_input_ids_accuracy", recomp_split_acc),
+        ("self_inputs_embeds_accuracy", recomp_self_acc),
+        ("unsplit_pred16_text_accuracy", recomp_unsplit_acc),
+    ):
+        if not math.isclose(s1_ev[ak], recomp_v, rel_tol=0.0, abs_tol=1e-12):
+            raise ValueError(
+                f"step1_self_embed_equivalence_eval.{ak} mismatch: {s1_ev[ak]!r} vs {recomp_v!r}"
+            )
     _assert_nested_close(
-        s1_ev.get("self_inputs_embeds_accuracy"),
+        s1_ev["self_inputs_embeds_accuracy"],
         arms_meta["pred16_self_embeds_to_b"]["accuracy"],
-        "step1_self_embed_equivalence.self_inputs_embeds_accuracy",
+        "step1_self_embed_equivalence_eval.self_inputs_embeds_accuracy",
     )
     _assert_nested_close(
-        s1_ev.get("unsplit_pred16_text_accuracy"),
+        s1_ev["unsplit_pred16_text_accuracy"],
         arms_meta["pred16_text_to_b"]["accuracy"],
-        "step1_self_embed_equivalence.unsplit_pred16_text_accuracy",
-    )
-    _assert_nested_close(
-        s1_ev.get("shift_level_answer_agreement_rate"),
-        int(s1_ev["shift_level_answer_agreement_count"]) / max(1, ts),
-        "step1_self_embed_equivalence.shift_level_answer_agreement_rate",
-    )
-    _assert_nested_close(
-        s1_ev.get("question_level_debiased_answer_agreement_rate"),
-        int(s1_ev["question_level_debiased_answer_agreement_count"]) / max(1, tq),
-        "step1_self_embed_equivalence.question_level_debiased_answer_agreement_rate",
+        "step1_self_embed_equivalence_eval.unsplit_pred16_text_accuracy",
     )
 
     return {
@@ -9094,10 +9525,13 @@ def verify_bottleneck_summary(
         raise ValueError("derangement_map_sha256 missing from preregistration markdown")
     if BOTTLENECK_ROUNDING_RULE not in prereg_text:
         raise ValueError("rounding_rule missing from preregistration markdown")
-    declared_seed = {int(x) for x in re.findall(r"\bderangement_seed\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_seed = _parse_prereg_positive_int_decls(prereg_text, "derangement_seed")
     if declared_seed != {der_seed}:
         raise ValueError(f"derangement_seed mismatch against preregistration markdown: {sorted(declared_seed)!r}")
-    declared_m = {int(x) for x in re.findall(r"\b(?:bonferroni_m|m_bonferroni)\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_m = (
+        _parse_prereg_positive_int_decls(prereg_text, "bonferroni_m")
+        | _parse_prereg_positive_int_decls(prereg_text, "m_bonferroni")
+    )
     if declared_m != {BOTTLENECK_BONFERRONI_M}:
         raise ValueError(f"m_bonferroni mismatch against preregistration markdown: {sorted(declared_m)!r}")
     for an in bspec["primary_arms"]:
@@ -9155,11 +9589,11 @@ def verify_bottleneck_summary(
     meta_eval_bs = meta.get("eval_batch_size")
     if type(meta_eval_bs) is not int or meta_eval_bs < 1:
         raise ValueError(f"Invalid eval_batch_size in summary.json: {meta_eval_bs!r}")
-    declared_eval_bs = {int(x) for x in re.findall(r"\beval_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_eval_bs = _parse_prereg_positive_int_decls(prereg_text, "eval_batch_size")
     if len(declared_eval_bs) != 1 or declared_eval_bs != {meta_eval_bs}:
         raise ValueError(f"eval_batch_size ({meta_eval_bs}) missing or mismatch against preregistration markdown: {sorted(declared_eval_bs)!r}")
 
-    declared_gen_bs = {int(x) for x in re.findall(r"\bgen_batch_size\s*[=:]\s*(\d+)\b", prereg_text)}
+    declared_gen_bs = _parse_prereg_positive_int_decls(prereg_text, "gen_batch_size")
     if len(declared_gen_bs) > 1:
         raise ValueError(f"Conflicting gen_batch_size declarations in preregistration markdown: {sorted(declared_gen_bs)!r}")
     meta_gen_bs = meta.get("gen_batch_size")
