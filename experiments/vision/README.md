@@ -216,11 +216,19 @@ python -m experiments.vision.colab_dataset fetch-v3 --cache-root /content/colab_
 python -m experiments.vision.colab_dataset build-v3 --dedup-commons-api --cache-root /content/colab_v5_v3 --base-ledger <v1_raw_candidates.json> --initial-manifest experiments/vision/v5_manifest.json --initial-processed-dir <initial_v5_processed_448_dir> --v2-manifest experiments/vision/v5_colab_v2_manifest.json --v2-cache-root <v2_cache_root> --manifest-out /content/runs/v5_colab_v3_manifest.json --audit-out /content/runs/dataset_audit_v3.json --skip-tarballs
 ```
 
-### PR #6 受信側Bへの入力方法検証（v3 / receiver-input-eval）を実行する（未実施）
+### PR #6 受信側Bへの入力方法検証（v3 / receiver-input-eval）を再現する
 
-凍結済み [v5_colab_v3_manifest.json](v5_colab_v3_manifest.json) を使い、`receiver-input-eval` で同一の相対1/4深さ信号に対する受信側Bへの入力方法を比較します。本節の実験は `gemma4_12b` と `qwen38_27b` の双方で未実施の計画です。`qwen38_27b`（全64層）の実行には、相対1/4深さ制約（`4 * capture_layers_1based[0] == num_hidden_layers`。`gemma4_12b` の48層では `layer12`、`qwen38_27b` の64層では `layer16` / `decoder_layer16_4x4`）を満たす設定と、`Qwen/Qwen3.8-27B` の BF16 重み `55,563,006,776` B に対して85%規則下限を満たす `65,368,243,266` B 以上の VRAM を備える GPU 確保が開始条件となります。
+凍結済み [v5_colab_v3_manifest.json](v5_colab_v3_manifest.json) を使い、`receiver-input-eval` で同一の相対1/4深さ信号に対する受信側Bへの入力方法を比較します。`gemma4_12b`（`v5c_pr6`、`controlled_768`）は[事前登録票](../../records/preregistration_V5_receiver_input_pr6.md)（SHA-256 `03670f732ff23ad82e52363f92ca67c3d3e0710db478603d0072c5e3176c185d`）に沿って実施・検証済みであり、実測結果は[実測報告](../../records/visual_v5_receiver_input_pr6.md)、[summary.json](../../results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json)、および[外部レビュー対応記録](../../records/reviews/pr6_triage.md)に記録されています（`gate_verdict_allowed=false`）。一方、`qwen38_27b`（全64層）は未実施の計画であり、相対1/4深さ制約（`4 * capture_layers_1based[0] == num_hidden_layers`。`gemma4_12b` の48層では `layer12`、`qwen38_27b` の64層では `layer16` / `decoder_layer16_4x4`）を満たす設定と、`Qwen/Qwen3.8-27B` の BF16 重み `55,563,006,776` B に対して85%規則下限を満たす `65,368,243,266` B 以上の VRAM を備える GPU 確保が開始条件となります。
 
 アーム名の `pred16_*` は、`4属性×4領域` の丸め後6桁予測スカラー値16個を指し、Qwen 第16層信号を表す `layer16_*` とは区別します。`receiver-input-eval --split dev` では、Step 1 の自己埋め込み等価検査が開始条件（`shift_level_answer_agreement_rate >= 0.99` かつ `question_level_debiased_answer_agreement_rate >= 0.99`）として強制され、未達の場合は Step 2 の変換器学習前に `RuntimeError` で停止されます。`v5_eval` の実行では、`dev_receiver_input_selection.json` がこの開始条件を満たしていることが必須です。なお `dev` 群は早期停止と条件選定にも使われるため、`dev` の正答率は楽観的に偏る可能性があります。
+
+#### 凍結済みの `v5c_pr6` 記録を CPU で照合する
+
+```sh
+python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json
+```
+
+#### GPU 評価を新規に再実行する
 
 凍結済みの記録を上書きしないよう、作業用の `--out-dir` と `--prereg-path` を指定してください。研究者は前節の `reconstruct-from-manifest`（`--splits train dev`）を実行した後、次のコマンドで `preflight`・`start-check`、信号のみの抽出（`--signals-only`）、および `dev` 評価を実行します。
 
@@ -249,6 +257,6 @@ python -m experiments.vision.colab_v5 --stage receiver-input-eval --exp-id v5c_p
 python -m experiments.vision.colab_v5 --verify /content/runs/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json
 ```
 
-この計画は4属性の単射的な加工刺激と単一の凍結受信側 B を対象とするため、実施後であっても自然言語一般の表現容量上限や他モデル・無加工写真への一般化は判断できません。
+この検証は4属性の単射的な加工刺激と単一の凍結受信側 B を対象とするため、自然言語一般の表現容量上限や他モデル・無加工写真への一般化は判断できません。
 
 [TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)、および[PR #5 外部レビュー対応記録](../../records/reviews/pr5_triage.md)を参照してください。
