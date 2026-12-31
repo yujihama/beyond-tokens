@@ -1,0 +1,85 @@
+{
+  "protocol": "v5_colab_bottleneck_message_stats_v1",
+  "schema_version": "colab_v5_bottleneck_v1",
+  "gate_verdict_allowed": false,
+  "exp_id": "v5c_pr5",
+  "model_key": "gemma4_12b",
+  "task": "controlled_768",
+  "table_format_version": "ja_6dec_v2",
+  "rounding_rule": "ja_6dec_half_even_signed",
+  "sender_header": "送信者からの説明:\n",
+  "ja_scorer_version": "ja_winner_recovery_v6",
+  "message_stats": {
+    "structured_ja_2048": {
+      "count": 128,
+      "mean_body_utf8_bytes": 2871.6328125,
+      "max_body_utf8_bytes": 4360,
+      "mean_wire_utf8_bytes": 2898.6328125,
+      "max_wire_utf8_bytes": 4387,
+      "mean_receiver_body_tokens": 731.8671875,
+      "receiver_total_input_tokens_mean": 826.3671875
+    },
+    "layer12_predicted_table_to_b": {
+      "count": 128,
+      "mean_body_utf8_bytes": 939.0,
+      "max_body_utf8_bytes": 939,
+      "mean_wire_utf8_bytes": 966.0,
+      "max_wire_utf8_bytes": 966,
+      "mean_receiver_body_tokens": 381.0,
+      "receiver_total_input_tokens_mean": 475.5
+    },
+    "oracle_numeric_table_to_b": {
+      "count": 128,
+      "mean_body_utf8_bytes": 939.0,
+      "max_body_utf8_bytes": 939,
+      "mean_wire_utf8_bytes": 966.0,
+      "max_wire_utf8_bytes": 966,
+      "mean_receiver_body_tokens": 381.0,
+      "receiver_total_input_tokens_mean": 475.5
+    }
+  },
+  "winner_recovery_audits": {
+    "structured_ja_2048": {
+      "scorer_version": "ja_winner_recovery_v6",
+      "unique_winner_identifiable_rate": 0.900390625,
+      "unique_winner_accuracy": 0.8046875,
+      "conditional_winner_accuracy": 0.8937093275488069,
+      "tied_winner_rate": 0.0078125,
+      "missing_winner_rate": 0.091796875,
+      "contradictory_winner_rate": 0.0,
+      "n_total_features": 512,
+      "n_unique": 461,
+      "n_winner_correct": 412,
+      "receiver_accuracy_when_winner_correct": 0.9878640776699029,
+      "receiver_accuracy_when_winner_not_correct": 0.39
+    },
+    "layer12_predicted_table_to_b": {
+      "scorer_version": "ja_winner_recovery_v6",
+      "unique_winner_identifiable_rate": 0.994140625,
+      "unique_winner_accuracy": 0.943359375,
+      "conditional_winner_accuracy": 0.9489194499017681,
+      "tied_winner_rate": 0.0,
+      "missing_winner_rate": 0.005859375,
+      "contradictory_winner_rate": 0.0,
+      "n_total_features": 512,
+      "n_unique": 509,
+      "n_winner_correct": 483,
+      "receiver_accuracy_when_winner_correct": 0.9937888198757764,
+      "receiver_accuracy_when_winner_not_correct": 0.10344827586206896
+    },
+    "oracle_numeric_table_to_b": {
+      "scorer_version": "ja_winner_recovery_v6",
+      "unique_winner_identifiable_rate": 1.0,
+      "unique_winner_accuracy": 1.0,
+      "conditional_winner_accuracy": 1.0,
+      "tied_winner_rate": 0.0,
+      "missing_winner_rate": 0.0,
+      "contradictory_winner_rate": 0.0,
+      "n_total_features": 512,
+      "n_unique": 512,
+      "n_winner_correct": 512,
+      "receiver_accuracy_when_winner_correct": 1.0,
+      "receiver_accuracy_when_winner_not_correct": null
+    }
+  }
+}

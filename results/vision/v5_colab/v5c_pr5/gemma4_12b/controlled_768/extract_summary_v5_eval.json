@@ -1,0 +1,44 @@
+{
+  "protocol": "v5_colab_extract_v1",
+  "gate_verdict_allowed": false,
+  "gen_format_version": "colab_greedy_nocache_v1",
+  "exp_id": "v5c_pr5",
+  "model_key": "gemma4_12b",
+  "task": "controlled_768",
+  "repo": "google/gemma-4-12B-it",
+  "revision": "43c9d014b231474fa7212dbb48a762566c2b255d",
+  "layer_indices_1based": [
+    12,
+    24,
+    36,
+    48
+  ],
+  "manifest_sha256": "2abc5bc25142729623e4f2247abfc969a00eea3af69a05624912e37551caed0e",
+  "prereg_sha256": "1aace592cbc5d7a66c33aceb9657d6eddcc3cfb5195f4b9016c2ddfb772d93dc",
+  "prompt_hashes": {
+    "free_ja": "af08c1d385250fa2cff0ab6c5ffd54312fb02a2d5d1ffa59cdfb1feb2614027d",
+    "free_ja_regen_32": "9e8efa57286195bb2138f6398abc2aceff22d2fc64ec4fcf415b0e9fd476b83c",
+    "free_ja_regen_256": "3041e1d65e70068c49b890055e0161ce65301376f72b54b9367ff53579524b8a",
+    "structured_ja": "3002f18b3cc6e1e548e2227395fe93e0aae4a7b74a44aff3e24a4e87c84935a8",
+    "structured_ja_regen_32": "ef33f9e602a6d13d3816188d6c5c1a8946c358d583e67f972ad1b76e40bac8f4",
+    "structured_ja_regen_256": "a26d40451251d2e0d52671c6e5a6dd52de91831e17cf9a0f375090e76f1b1435",
+    "post_image_tail": "64591456af07b7ae0d2097198a48c683f67704a39f513958fb0bffbc529f212a"
+  },
+  "splits": [
+    "v5_eval"
+  ],
+  "count": 128,
+  "gen_batch_size": 4,
+  "actual_gen_batch_sizes": {
+    "4": 128
+  },
+  "env_sig": {
+    "python": "3.13.18",
+    "torch": "2.14.1+cu130",
+    "transformers": "5.27.1",
+    "gpu_name": "NVIDIA A100-SXM4-40GB"
+  },
+  "peak_extract_reserved_bytes": 23997710336,
+  "peak_generate_reserved_bytes": 25572671488,
+  "limit_bytes": 36044976947
+}
