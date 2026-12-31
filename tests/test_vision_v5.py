@@ -1122,6 +1122,16 @@ class VisionV5Tests(unittest.TestCase):
         self.assertEqual(wr_mix["per_feature"]["redness"]["status"], "unique_winner")
         self.assertEqual(wr_mix["per_feature"]["redness"]["pred_winner"], "top_left")
 
+        for sent, exp in (
+            ("最も赤みが強いのは左上ではなく右下です。", {"redness": ["bottom_right"]}),
+            ("左上ではなく右下が最も赤みが強い。", {"redness": ["bottom_right"]}),
+            ("最も赤みが強いのは左上ではありません。", {}),
+            ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": ["top_left"], "redness": ["bottom_right"]}),
+            ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": ["top_left"], "brightness": ["bottom_right"]}),
+        ):
+            comp_r = v5._extract_japanese_feature_claims(sent)["comparative_winners"]
+            self.assertEqual({k: v for k, v in comp_r.items() if v}, exp, sent)
+
     def test_sender_vs_receiver_body_token_lengths(self):
         model_dir = v5.DEFAULT_MODEL_DIRS["4b"]
         if not model_dir.is_dir() or importlib.util.find_spec("transformers") is None:

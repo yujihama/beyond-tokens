@@ -121,15 +121,15 @@ with fitz.open(stream=data, filetype="pdf") as doc:
 
 ## Google Colab（`V5-06`〜`V5-10`）の構成とコマンドを示す
 
-研究者は[models_colab.json](models_colab.json)で `google/gemma-4-12B-it`（`43c9d014b231474fa7212dbb48a762566c2b255d`）と `Qwen/Qwen3.8-27B`（`37561816e66b5b9153b1b64c10968c18c1e6f4a0`）の配布版、重みファイルサイズ、抽出層、画像グリッド、およびプロンプト末尾トークンIDを固定しました。データセットは[colab_dataset.py](colab_dataset.py)の `fetch` と `build --stimulus-version v1|v2`（既定は `v1`）で作成されます。`v1` の[v5_colab_manifest.json](v5_colab_manifest.json)と[dataset_audit.json](../../results/vision/v5_colab/dataset_audit.json)は凍結保存され、`v2` の[v5_colab_v2_manifest.json](v5_colab_v2_manifest.json)と[dataset_audit_v2.json](../../results/vision/v5_colab/dataset_audit_v2.json)（`gate_verdict_allowed=false`）は `v5c_r1` 開発群の失敗だけを踏まえた刺激改訂版です。両版とも初回 V5（384親事例・576画像）と重複しない新規416親事例を収録しています。
+研究者は[models_colab.json](models_colab.json)で `google/gemma-4-12B-it`（`43c9d014b231474fa7212dbb48a762566c2b255d`）と `Qwen/Qwen3.8-27B`（`37561816e66b5b9153b1b64c10968c18c1e6f4a0`）の配布版、重みファイルサイズ、抽出層、画像グリッド、およびプロンプト末尾トークンIDを固定しました。データセットは[colab_dataset.py](colab_dataset.py)の `fetch` と `build --stimulus-version v1|v2`（既定は `v1`）で作成されます。`v1` の[v5_colab_manifest.json](v5_colab_manifest.json)と[dataset_audit.json](../../results/vision/v5_colab/dataset_audit.json)は凍結保存され、`v2` の[v5_colab_v2_manifest.json](v5_colab_v2_manifest.json)と[dataset_audit_v2.json](../../results/vision/v5_colab/dataset_audit_v2.json)（`gate_verdict_allowed=false`）は `v5c_r1` 開発群の失敗だけを踏まえた刺激改訂版です。両版とも新規416親事例を収録しており、初回 V5（384親事例・576画像）に対して構築時の自動検査（`wikimedia_pageid`、正規化ファイル名、ファイル SHA-256、16次元知覚特徴の閾値）で重複が検出されませんでした。Wikimedia Commons の `Other versions` クロップ関係と博物館収蔵番号の事後監査、および除外条件別の再集計結果は[実測報告](../../records/visual_v5_colab_pr4.md)と[posthoc_diagnostics.json](../../results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/posthoc_diagnostics.json)を参照してください。
 
 [colab_v5.py](colab_v5.py)は `--stage` として `preflight`、`start-check`、`extract-and-generate`、`train-and-eval`、`emit-payload` を提供し、CPU検証用に `--verify` を提供します。`extract-and-generate` ではパディングなしバッチ生成の `--gen-batch-size`、`train-and-eval` では参照する生成バッチ構成をそろえる `--gen-batch-size` と受信側バッチ評価の `--eval-batch-size`（既定はいずれも `1`）を指定できます。`v5_eval` を扱う実行では、LF 改行の事前登録票を `--prereg-path` で指定する必要があります（凍結記録をリポジトリに保存する場合は、`--verify` が別環境でも解決できるようリポジトリ相対パスを使います）。なお `vram_probe.json`、`batch_smoke.json`、`eval_reference_ceilings.json`、および `provisioning_status.json` は `colab_v5.py` の `--stage` サブコマンドではなく、Colab 実行時の補助スクリプトで各実験ディレクトリへ生成されます。
 
-オーナーレビュー #4 の修正後、`colab_v5.py` の `--verify` では `--manifest` の指定が必須となり、`eval_parents.csv` と `v5_eval` マニフェストの `(parent_id, stratum, tier)` 完全一致および重複なし、`dev_start_check.json` の SHA-256 とメタデータ（`protocol`、`exp_id`、`model_key`、`manifest_sha256`、`task`、`gate_verdict_allowed=false`）の照合、ならびに `start_conditions_met` の厳密な bool 型検査が行われます。`extract-and-generate` と `train-and-eval` では、固定バッチ分割（各行に `actual_gen_batch_size` と `gen_batch_child_ids`、`extract_summary_*.json` に `actual_gen_batch_sizes` を記録）と中断バッチの原子再実行、日本語採点チェックポイント `s3_*.json` への `ja_arm_input_sha256`・`ja_scorer_version` 結合と `s4_*_embed_linear.pt` への `ja_embed_input_sha256` 結合、および各チェックポイント・`adapters.pt`・最終要約の保存前 VRAM 上限検査と `step_peak_reserved_bytes` の再開をまたぐ最大値集約が実施されます。
+オーナーレビュー #4 の修正後、`colab_v5.py` の `--verify` では `--manifest` の指定が必須となり（未指定時は引数エラーで停止）、`eval_parents.csv` と `v5_eval` マニフェストの `(parent_id, stratum, tier)` 完全一致および重複なし、`dev_start_check.json` の SHA-256 とメタデータ（`protocol`、`exp_id`、`model_key`、`manifest_sha256`、`task`、`gate_verdict_allowed=false`）の照合、ならびに `start_conditions_met` の厳密な bool 型検査が行われます。`extract-and-generate` と `train-and-eval` では、固定バッチ分割（各行に `actual_gen_batch_size` と `gen_batch_child_ids`、`extract_summary_*.json` に `actual_gen_batch_sizes` を記録）と中断バッチの原子再実行、日本語採点チェックポイント `s3_*.json` への `ja_arm_input_sha256`・`ja_scorer_version` 結合と `s4_*_embed_linear.pt` への `ja_embed_input_sha256` 結合、および各チェックポイント・`adapters.pt`・最終要約の保存前 VRAM 上限検査と `step_peak_reserved_bytes` の再開をまたぐ最大値集約が実施されます。`step_peak_reserved_bytes` を持たない修正前チェックポイントは再開時に再計算対象として扱われ、上限超過または不正値を持つチェックポイントは拒否されます。
 
 凍結済みの記録を上書きしないよう、新規の再現実行では作業用の `--out-dir`・`--prereg-path`（および再構築する場合は `--manifest-out`・`--audit-out`）を指定します。`dev` の `--eval-batch-size <N>` は利用環境のメモリ上限に合わせ、`v5_eval` では `4` を指定します。
 
-#### 新規の再現実行
+#### 新規に再実行する
 
 ```sh
 python -m experiments.vision.colab_dataset build --stimulus-version v2 --skip-tarballs --manifest-out /content/runs/v5_colab_v2_manifest.json --audit-out /content/runs/dataset_audit_v2.json
@@ -141,7 +141,7 @@ python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_
 python -m experiments.vision.colab_v5 --stage train-and-eval --exp-id v5c_r2 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --split v5_eval --prereg-path /content/runs/preregistration_V5_colab_repro.md --num-adopted-pairs 2 --gen-batch-size 4 --eval-batch-size 4 --manifest /content/runs/v5_colab_v2_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
 ```
 
-#### 凍結済みの記録の照合
+#### 凍結済みの記録をCPUで照合する
 
 ```sh
 python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_r2/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v2_manifest.json

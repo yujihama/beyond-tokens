@@ -108,6 +108,10 @@ _FEATURE_PATTERNS = {
 }
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
+_NEGATED_QUAD_SUFFIX_RE = re.compile(
+    r"^\s*(?:ではなく|じゃなく|ではない|ではありません|じゃない|じゃありません|でなく|を除き|を除いて|以外)"
+)
+_ADVERSATIVE_CONNECTOR_RE = re.compile(r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|(?<=[いくただ])が)")
 _POS_SUPERLATIVE_RE = r"(?:最も|一番|もっとも|最大|最高|最強)"
 _MIN_EXTREMUM_RE = r"(?:最小|最低|最弱|最少)"
 _NEG_POLARITY_RE = r"(?:暗い|暗く|暗め|暗さ|弱い|弱く|弱め|低い|低く|低め|少ない|少なく|少なめ|小さい|小さく|小さめ|乏しい|乏しく|浅い|浅く|薄い|薄く|薄め|平坦|均一|目立たない|抑えられ|欠け)"
@@ -641,6 +645,9 @@ def _gap_is_clean(
     for s, e in other_spans:
         if s < end and e > start:
             return False
+    for m in _ADVERSATIVE_CONNECTOR_RE.finditer(clause):
+        if m.start() < end and m.end() > start:
+            return False
     seg = clause[start:end]
     if allow_topic_comma:
         seg = re.sub(r"(?<![いくただ])(?:では|には|は|が)[、，,]", "", seg)
@@ -657,6 +664,10 @@ def _extract_superlative_claims(
     all_exts = sorted(pos_sups + min_exts)
     if not pos_sups or not feat_spans or not quad_spans:
         return []
+    neg_quad_indices = {
+        i for i, (_, qe, _) in enumerate(quad_spans)
+        if _NEGATED_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+    }
     out: list[tuple[str, str]] = []
     for f_idx, (f_start, f_end, feat) in enumerate(feat_spans):
         other_feats = [(s, e) for i, (s, e, _) in enumerate(feat_spans) if i != f_idx]
@@ -691,10 +702,14 @@ def _extract_superlative_claims(
             continue
 
         cand_quads: list[tuple[int, int, str]] = []
-        for qs, qe, qk in quad_spans:
-            other_q = [(s, e) for s, e, _ in quad_spans if not (s == qs and e == qe)]
+        for q_idx, (qs, qe, qk) in enumerate(quad_spans):
+            if q_idx in neg_quad_indices:
+                continue
+            other_q = [(s, e) for i, (s, e, _) in enumerate(quad_spans) if i != q_idx and i not in neg_quad_indices]
             blockers = other_feats + other_ext + other_q
-            if qs >= pair_end and qs - pair_end <= 18:
+            if qs >= pair_end and qs - pair_end <= 24:
+                if re.match(r"^\s*が", clause[qe:]) is not None:
+                    continue
                 if _gap_is_clean(clause, pair_end, qs, other_spans=blockers, allow_topic_comma=True):
                     cand_quads.append((qs - pair_end, 0, qk))
             elif qe <= pair_start and pair_start - qe <= 18:

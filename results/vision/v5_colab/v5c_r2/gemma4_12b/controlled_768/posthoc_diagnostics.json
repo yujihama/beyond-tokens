@@ -222,7 +222,8 @@
         "group": "Taiwan Boulevard Shifu Road intersection",
         "scope": "cross_study (v5_initial:train vs v5_colab:v5_eval)",
         "v5_eval_ids": [
-          "P_c5_v5_eval_street_120"
+          "P_c5_v5_eval_street_120",
+          "P_c5_v5_eval_indoor_034"
         ],
         "other_ids": [
           "v5_initial:train:P_train_street_119"
@@ -440,7 +441,9 @@
           "eligible_for_v6": false,
           "beats_best_ja_by_5pt_bonf_gt_0": false,
           "beats_best_ja_separate_criterion": false
-        }
+        },
+        "retained_with_excluded_donor_count": 0,
+        "retained_with_excluded_donor_ids": []
       },
       "excl_confirmed_crop_127": {
         "description": "Exclude Wikimedia Other-versions confirmed cross-study crop (P_c5_v5_eval_nature_063)",
@@ -511,7 +514,9 @@
           "eligible_for_v6": false,
           "beats_best_ja_by_5pt_bonf_gt_0": false,
           "beats_best_ja_separate_criterion": false
-        }
+        },
+        "retained_with_excluded_donor_count": 0,
+        "retained_with_excluded_donor_ids": []
       },
       "excl_crop_and_met_35_3_78_126": {
         "description": "Exclude confirmed crop + cross-split MET 35.3.78 same-object pair (P_c5_v5_eval_nature_047)",
@@ -583,7 +588,11 @@
           "eligible_for_v6": false,
           "beats_best_ja_by_5pt_bonf_gt_0": false,
           "beats_best_ja_separate_criterion": false
-        }
+        },
+        "retained_with_excluded_donor_count": 1,
+        "retained_with_excluded_donor_ids": [
+          "P_c5_v5_eval_street_119"
+        ]
       },
       "excl_crop_and_all_same_accession_121": {
         "description": "Exclude confirmed crop + all v5_eval members of the 5 shared MET accession groups (35.3.78, 50.130.80j, 06.1335.1a-d, 08.201.1b, 06.968.1)",
@@ -660,7 +669,16 @@
           "eligible_for_v6": false,
           "beats_best_ja_by_5pt_bonf_gt_0": false,
           "beats_best_ja_separate_criterion": false
-        }
+        },
+        "retained_with_excluded_donor_count": 6,
+        "retained_with_excluded_donor_ids": [
+          "P_c5_v5_eval_indoor_021",
+          "P_c5_v5_eval_indoor_032",
+          "P_c5_v5_eval_nature_050",
+          "P_c5_v5_eval_nature_080",
+          "P_c5_v5_eval_street_107",
+          "P_c5_v5_eval_street_119"
+        ]
       },
       "excl_within_eval_dup_rooms_only_125": {
         "description": "Within-v5_eval sensitivity: retain one member per flagged same-room/same-site within-v5_eval pair (drop indoor_002, nature_060, nature_079)",
@@ -733,10 +751,17 @@
           "eligible_for_v6": false,
           "beats_best_ja_by_5pt_bonf_gt_0": false,
           "beats_best_ja_separate_criterion": false
-        }
+        },
+        "retained_with_excluded_donor_count": 4,
+        "retained_with_excluded_donor_ids": [
+          "P_c5_v5_eval_indoor_039",
+          "P_c5_v5_eval_nature_076",
+          "P_c5_v5_eval_street_113",
+          "P_c5_v5_eval_street_120"
+        ]
       },
       "excl_crop_same_accession_and_room_event_111": {
-        "description": "Exclude confirmed crop + all shared MET accession groups + cross-study/cross-split same-room/same-event/same-site candidate pairs touching v5_eval (17 parents)",
+        "description": "Cumulative 17-parent exclusion: confirmed crop (1) + shared MET accession groups (6) + cross-study/cross-split same-room/same-event/same-site candidate pairs touching v5_eval (10)",
         "excluded_parent_ids": [
           "P_c5_v5_eval_nature_063",
           "P_c5_v5_eval_nature_047",
@@ -820,10 +845,27 @@
           "eligible_for_v6": false,
           "beats_best_ja_by_5pt_bonf_gt_0": false,
           "beats_best_ja_separate_criterion": false
-        }
+        },
+        "retained_with_excluded_donor_count": 14,
+        "retained_with_excluded_donor_ids": [
+          "P_c5_v5_eval_indoor_014",
+          "P_c5_v5_eval_indoor_021",
+          "P_c5_v5_eval_indoor_024",
+          "P_c5_v5_eval_indoor_027",
+          "P_c5_v5_eval_indoor_032",
+          "P_c5_v5_eval_indoor_033",
+          "P_c5_v5_eval_indoor_039",
+          "P_c5_v5_eval_nature_050",
+          "P_c5_v5_eval_nature_076",
+          "P_c5_v5_eval_nature_080",
+          "P_c5_v5_eval_nature_082",
+          "P_c5_v5_eval_street_115",
+          "P_c5_v5_eval_street_118",
+          "P_c5_v5_eval_street_119"
+        ]
       },
       "excl_all_flagged_v5_eval_incl_series_104": {
-        "description": "Broadest sensitivity: exclude all 24 flagged v5_eval parents including loose same-series/same-day/same-park/within-eval candidates",
+        "description": "Cumulative 24-parent exclusion: above 17 parents + loose same-series/same-day/same-park/within-eval candidates (7; retaining P_c5_v5_eval_nature_078 as one representative of Babbacombe pair)",
         "excluded_parent_ids": [
           "P_c5_v5_eval_nature_063",
           "P_c5_v5_eval_nature_047",
@@ -914,15 +956,48 @@
           "eligible_for_v6": false,
           "beats_best_ja_by_5pt_bonf_gt_0": false,
           "beats_best_ja_separate_criterion": false
-        }
+        },
+        "retained_with_excluded_donor_count": 21,
+        "retained_with_excluded_donor_ids": [
+          "P_c5_v5_eval_indoor_014",
+          "P_c5_v5_eval_indoor_021",
+          "P_c5_v5_eval_indoor_024",
+          "P_c5_v5_eval_indoor_027",
+          "P_c5_v5_eval_indoor_030",
+          "P_c5_v5_eval_indoor_032",
+          "P_c5_v5_eval_indoor_033",
+          "P_c5_v5_eval_indoor_036",
+          "P_c5_v5_eval_indoor_039",
+          "P_c5_v5_eval_nature_055",
+          "P_c5_v5_eval_nature_075",
+          "P_c5_v5_eval_nature_076",
+          "P_c5_v5_eval_nature_080",
+          "P_c5_v5_eval_nature_082",
+          "P_c5_v5_eval_nature_083",
+          "P_c5_v5_eval_street_092",
+          "P_c5_v5_eval_street_105",
+          "P_c5_v5_eval_street_113",
+          "P_c5_v5_eval_street_115",
+          "P_c5_v5_eval_street_118",
+          "P_c5_v5_eval_street_119"
+        ]
       }
+    },
+    "posthoc_exclusion_swapped_donor_note": "Post-hoc exclusions filter target parent rows in eval_parents.csv only; each retained parent keeps its decoder_1layer_4x4_swapped score from the frozen 128-parent donor draw. Re-evaluating swapped scores after excluding flagged donors from the donor pool requires GPU inference.",
+    "flagged_v5_eval_id_accounting": {
+      "total_unique_flagged_v5_eval_ids": 25,
+      "excl_all_flagged_v5_eval_incl_series_104_count": 24,
+      "retained_within_eval_representative_ids": [
+        "P_c5_v5_eval_nature_078"
+      ],
+      "note": "Union of v5_eval_ids across confirmed crop (1), shared MET accession groups (6), and other metadata-flagged groups (18, now including P_c5_v5_eval_indoor_034) is 25 unique IDs = the 24 excluded IDs plus P_c5_v5_eval_nature_078 (retained as one representative of the within-v5_eval Babbacombe pair [nature_078, nature_079])."
     }
   },
   "swapped_donor_diagnostics": {
     "review_ref": "RC 5103905035",
     "code_function": "experiments/vision/colab_v5.py::build_cross_parent_donor_map",
     "actual_registered_seed": 20261230,
-    "seed_note": "colab_v5.py:3803 calls build_cross_parent_donor_map(target_entries) with default seed=TRAIN_SEED=20261230 (NOT 20261230+911; alt seed 20261230+911 produces histogram {\"1\": 52, \"2\": 24, \"3\": 8, \"4\": 1}).",
+    "seed_note": "colab_v5.py:3803 at 11e202f (colab_v5.py:4189 at current code) calls build_cross_parent_donor_map(target_entries) with default seed=TRAIN_SEED=20261230 (NOT 20261230+911; alt seed 20261230+911 produces histogram {\"1\": 52, \"2\": 24, \"3\": 8, \"4\": 1}).",
     "single_draw_stats": {
       "total_targets": 128,
       "unique_donors_used": 85,
@@ -938,11 +1013,12 @@
       "sampled_diff_linear_minus_swapped": 0.0390625,
       "sampled_gold_vs_target_gold_match_rate": 0.2265625,
       "expected_gold_vs_target_gold_match_rate": 0.244094488189,
-      "eligible_for_v6_m6": false
+      "eligible_for_v6_m6": false,
+      "comparison_direction": "decoder_1layer_4x4_linear - decoder_1layer_4x4_swapped = +0.0390625"
     },
     "exact_all_127_donors_expectation": {
       "formula": "E_swapped_per_donor = (32 - s_i) / 127; global mean across all 128*127=16256 ordered pairs (target != donor) = (32 - mean(s)) / 127",
-      "assumptions": "Exact 32-parents-per-quadrant balance for all 4 features in v5_eval (verified in v5_colab_v2_manifest.json), question prompts independent of target identity, and tie-free cyclic-shift-averaged receiver predictions. Holding donor embedding d fixed and averaging over all 127 other targets i != d yields (32 - s_d) / 127 exactly; per-target expectation E_d[score(emb_d, gold_i)] would additionally depend on any marginal quadrant bias across donor embeddings.",
+      "assumptions": "Exact 32-parents-per-quadrant balance for all 4 features in v5_eval (verified in v5_colab_v2_manifest.json) and question prompts independent of target identity. Under _tie_aware_score reciprocal tie-splitting (1/k credit across k tied winning quadrants, as observed in P_c5_v5_eval_nature_064 linear mean 0.125 and P_c5_v5_eval_nature_065 swapped mean 0.125), per-question credit across the 4 quadrants still sums to 1.0, so summing over 32 gold matches per quadrant across all 128 parents yields strictly 32.0 even with ties. Holding donor embedding d fixed and averaging over all 127 other targets i != d therefore yields (32 - s_d) / 127 exactly; per-target expectation E_d[score(emb_d, gold_i)] would additionally depend on any marginal quadrant bias across donor embeddings.",
       "expected_swapped_mean": 0.249884657972,
       "expected_diff_linear_minus_swapped": 0.014763779528,
       "bootstrap_3_stratum": {
@@ -967,8 +1043,24 @@
         "eligible_for_v6_m6": false,
         "eligible_for_v6_m3": false
       },
-      "future_design_recommendation": "Pre-specify a derangement (each donor used exactly once), multi-permutation averaging, or exact all-(N-1) expectation instead of a single independent random donor draw."
-    }
+      "future_design_recommendation": "Pre-specify a derangement (each donor used exactly once), multi-permutation averaging, or exact all-(N-1) expectation instead of a single independent random donor draw.",
+      "comparison_direction": "decoder_1layer_4x4_linear - exact_all_127_expectation = +0.014763779528",
+      "tie_evidence_examples": [
+        {
+          "parent_id": "P_c5_v5_eval_nature_064",
+          "decoder_1layer_4x4_linear": 0.125,
+          "decoder_1layer_4x4_swapped": 0.0
+        },
+        {
+          "parent_id": "P_c5_v5_eval_nature_065",
+          "decoder_1layer_4x4_linear": 0.25,
+          "decoder_1layer_4x4_swapped": 0.125
+        }
+      ],
+      "future_design_recommendation_status": "unexecuted_plan"
+    },
+    "code_line_at_11e202f": 3803,
+    "code_line_current": 4189
   },
   "natural_tier_column_clarification": {
     "review_ref": "RC 5103905040",
@@ -1864,7 +1956,9 @@
         "detail": "missing_winner"
       }
     },
-    "fixed_working_tree": {
+    "retroactive_message_impact": "Cannot be determined retroactively because raw generated messages.jsonl was stored on the deleted Colab runtime; Receiver B accuracy is unaffected.",
+    "post_fix_parser_v4": {
+      "scorer_version": "ja_winner_recovery_v4",
       "entries": 128,
       "mean_unique_winner_accuracy": 1.0,
       "mean_unique_winner_identifiable_rate": 1.0,
@@ -1877,8 +1971,7 @@
         "contrast": "unique_winner",
         "detail": "unique_winner"
       }
-    },
-    "retroactive_message_impact": "Cannot be determined retroactively because raw generated messages.jsonl was stored on the deleted Colab runtime; Receiver B accuracy is unaffected."
+    }
   },
   "additional_disclosures": {
     "rc_5103905022_partial_batch_resume": "Whether partial-batch size mixing occurred during any resume in the frozen v5c_r2 run cannot be determined from the saved summary/extract JSON alone; per-row actual_gen_batch_size and gen_batch_child_ids logging were added post-hoc in colab_v5.py.",

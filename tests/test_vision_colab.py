@@ -455,6 +455,17 @@ class TestSignedRednessWinnerQuantProbeAndV6(unittest.TestCase):
         self.assertEqual(wr_mix["per_feature"]["redness"]["status"], "unique_winner")
         self.assertEqual(wr_mix["per_feature"]["redness"]["pred_winner"], "top_left")
 
+        # Round 1 (Astra P2-1): negated quadrants and adversative connectors.
+        for sent, exp in (
+            ("最も赤みが強いのは左上ではなく右下です。", {"redness": ["bottom_right"]}),
+            ("左上ではなく右下が最も赤みが強い。", {"redness": ["bottom_right"]}),
+            ("最も赤みが強いのは左上ではありません。", {}),
+            ("左上が最も明るいが右下が最も赤みが強い。", {"brightness": ["top_left"], "redness": ["bottom_right"]}),
+            ("最も赤みが強いのは左上だが最も明るいのは右下です。", {"redness": ["top_left"], "brightness": ["bottom_right"]}),
+        ):
+            sup_r, _ = cv5._extract_feature_claims_from_text(sent)
+            self.assertEqual({k: v for k, v in sup_r.items() if v}, exp, sent)
+
     def test_quant_packet_exact_bytes_and_probe(self):
         rng = np.random.default_rng(7)
         train_x = rng.normal(size=(40, 16, 128)).astype(np.float32)
@@ -910,6 +921,20 @@ class TestVerifyColabSummaryAndTamper(unittest.TestCase):
                 cv5.verify_colab_summary(sp, manifest_path=root / "missing_manifest.json")
             with self.assertRaises(FileNotFoundError):
                 cv5.main(["--verify", str(sp), "--manifest", str(root / "missing_manifest.json")], return_result=True)
+            with self.assertRaises(SystemExit):
+                cv5.main(["--verify", str(sp)], return_result=True)
+
+            # Missing task key in dev_start_check.json tasks[task] rejected (no default fallback).
+            sp_mt, mp_mt, _, _, base_mt = self._build_fixture(root / "sc_missing_task")
+            sc_mt_p = sp_mt.parent.parent / "dev_start_check.json"
+            sc_mt = json.loads(sc_mt_p.read_text(encoding="utf-8"))
+            del sc_mt["tasks"]["controlled_768"]["task"]
+            new_mt_sha = cv5._write_json_lf(sc_mt_p, sc_mt)
+            pr_mt = Path(base_mt["prereg_path"])
+            pr_mt.write_bytes((pr_mt.read_text(encoding="utf-8") + f"\n- mt_sc: {new_mt_sha}\n").encode("utf-8"))
+            cv5._write_json_lf(sp_mt, dict(base_mt, prereg_sha256=cv5._sha256_file(pr_mt)))
+            with self.assertRaisesRegex(ValueError, "task mismatch"):
+                cv5.verify_colab_summary(sp_mt, manifest_path=mp_mt)
 
             # Swap parent_id (eval -> dev) with updated CSV SHA
             sp_sw, mp_sw, _, cp_sw, base_sw = self._build_fixture(root / "csv_swap")
@@ -1608,19 +1633,134 @@ class TestBatchedGenerationAndEvalCLI(unittest.TestCase):
 
             # Bumping JA_SCORER_VERSION invalidates and recomputes s3_* while reusing s1/s2.
             s1_mtime2 = (ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns
-            with patch.object(cv5, "QUANT_DIMS", (32,)), patch.object(cv5, "JA_SCORER_VERSION", "ja_winner_recovery_v4"):
+            with patch.object(cv5, "QUANT_DIMS", (32,)), patch.object(cv5, "JA_SCORER_VERSION", "ja_winner_recovery_v5"):
                 _run_tr(vram_val=24_000_000_000)
             self.assertEqual((ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns, s1_mtime2)
             self.assertEqual(sum(1 for c in eval_calls if c.startswith("txt_送信者")), len(cv5.JA_ARM_NAMES))
 
-            # Checkpoint with step_peak_reserved_bytes > limit_bytes raises RuntimeError on resume.
+            # Round 1 (Astra P2-2 / Fable P3-5): mutating FEATURE_JA or JA_SENDER_HEADER invalidates s3*/s4* hashes & cache.
+            orig_b = cv5.FEATURE_JA["brightness"]
+            with patch.dict(cv5.FEATURE_JA, {"brightness": "変更後の明るさ（輝度平均）"}):
+                cm_old = cv5._build_arm_ckpt_meta(
+                    env_sig=esig, manifest_sha256=m_sha, model_key="gemma4_12b", task="controlled_768",
+                    revision=cat["revision"], split_mode="dev", prereg_sha256=None, adapters_sha256=None,
+                    eval_batch_size=1, recv_bs=4, gen_batch_size=4,
+                )
+                s3_before = json.loads((ckpt_dir / "s3_free_ja_256.json").read_text(encoding="utf-8"))
+                s4_before = torch.load(ckpt_dir / "s4_free_ja_256_embed_linear.pt", map_location="cpu", weights_only=True)
+                self.assertNotEqual(cm_old["question_bank_sha256"], s3_before["ckpt_meta"]["question_bank_sha256"])
+                with patch.object(cv5, "QUANT_DIMS", (32,)):
+                    _run_tr(vram_val=24_000_000_000)
+                s3_after = json.loads((ckpt_dir / "s3_free_ja_256.json").read_text(encoding="utf-8"))
+                s4_after = torch.load(ckpt_dir / "s4_free_ja_256_embed_linear.pt", map_location="cpu", weights_only=True)
+                self.assertNotEqual(s3_after["ja_arm_input_sha256"], s3_before["ja_arm_input_sha256"])
+                self.assertNotEqual(s4_after["ja_embed_input_sha256"], s4_before["ja_embed_input_sha256"])
+                self.assertIn("mean_emb", eval_calls)
+            self.assertEqual(cv5.FEATURE_JA["brightness"], orig_b)
+            # Re-run clean to refresh cache under original FEATURE_JA, then mutate JA_SENDER_HEADER.
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                _run_tr(vram_val=24_000_000_000)
+            s1_mtime3 = (ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns
+            s3_hdr_before = json.loads((ckpt_dir / "s3_free_ja_256.json").read_text(encoding="utf-8"))["ja_arm_input_sha256"]
+            with patch.object(cv5, "QUANT_DIMS", (32,)), patch.object(cv5, "JA_SENDER_HEADER", "説明ヘッダー変更:\n"):
+                _run_tr(vram_val=24_000_000_000)
+            self.assertEqual((ckpt_dir / "s1_decoder_layer12_4x4.pt").stat().st_mtime_ns, s1_mtime3)
+            s3_hdr_after = json.loads((ckpt_dir / "s3_free_ja_256.json").read_text(encoding="utf-8"))["ja_arm_input_sha256"]
+            self.assertNotEqual(s3_hdr_after, s3_hdr_before)
+            self.assertEqual(sum(1 for c in eval_calls if c.startswith("txt_説明ヘッダー")), len(cv5.JA_ARM_NAMES))
+
+            # Re-run clean under default header before step_peak tests.
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                _run_tr(vram_val=24_000_000_000)
+
+            # Round 1 (Astra P2-4 / Fable P3-4): missing step_peak_reserved_bytes recomputes cleanly in s1 and s3.
             s1_path = ckpt_dir / "s1_decoder_layer12_4x4.pt"
+            s1_obj = torch.load(s1_path, map_location="cpu", weights_only=True)
+            del s1_obj["step_peak_reserved_bytes"]
+            torch.save(s1_obj, s1_path)
+            s3_path = ckpt_dir / "s3_free_ja_256.json"
+            s3_obj = json.loads(s3_path.read_text(encoding="utf-8"))
+            del s3_obj["step_peak_reserved_bytes"]
+            cv5._write_json_lf(s3_path, s3_obj)
+            with patch.object(cv5, "QUANT_DIMS", (32,)):
+                _run_tr(vram_val=25_000_000_000)
+            self.assertEqual(torch.load(s1_path, map_location="cpu", weights_only=True)["step_peak_reserved_bytes"], 25_000_000_000)
+            self.assertEqual(json.loads(s3_path.read_text(encoding="utf-8"))["step_peak_reserved_bytes"], 25_000_000_000)
+
+            # Checkpoint with step_peak_reserved_bytes > limit_bytes raises RuntimeError on resume.
             s1_obj = torch.load(s1_path, map_location="cpu", weights_only=True)
             s1_obj["step_peak_reserved_bytes"] = snap["limit_bytes"] + 1
             torch.save(s1_obj, s1_path)
             with patch.object(cv5, "QUANT_DIMS", (32,)):
                 with self.assertRaises(RuntimeError):
                     _run_tr(vram_val=24_000_000_000)
+
+            # Round 1 (Astra P2-3 / Fable P2-1 / Fable P3-3 / Astra P2-4):
+            # (a) Truncated final JSON line recovers cleanly and re-runs full 4-item batch;
+            # (b) pre-existing gen_batch_size=1 rows are preserved when running --gen-batch-size 4;
+            # (c) missing step_peak_reserved_bytes in cached signal .pt & messages.jsonl recomputes cleanly.
+            legacy_bs1_row = {
+                "gen_format_version": cv5.GEN_FORMAT_VERSION,
+                "gen_batch_size": 1, "actual_gen_batch_size": 1, "gen_batch_index": 0,
+                "gen_batch_child_ids": [train_entries[0]["child_id"]],
+                "manifest_sha256": m_sha, "env_sig": esig, "prompt_hashes": ph,
+                "child_id": train_entries[0]["child_id"], "parent_id": train_entries[0]["parent_id"],
+                "split": "train", "task": "controlled_768", "image_sha256": train_entries[0]["image_sha256"],
+                "model_key": "gemma4_12b", "revision": cat["revision"],
+                "free_ja": _mk_gen_rec("bs1保存済み"), "structured_ja": _mk_gen_rec("bs1構造"),
+                "free_ja_regen_32": None, "free_ja_regen_256": None,
+                "structured_ja_regen_32": None, "structured_ja_regen_256": None,
+            }
+            dev_no_peak = [dict(r) for r in dev_rows]
+            for r in dev_no_peak:
+                r.pop("step_peak_reserved_bytes", None)
+            (gen_dir / "messages.jsonl").write_text(
+                "\n".join(json.dumps(r, ensure_ascii=False) for r in [legacy_bs1_row, *partial_rows, *dev_no_peak])
+                + "\n{\"child_id\": \"T_03_c0\", \"trunc",
+                encoding="utf-8",
+            )
+            sig0_path = sig_dir / f"{train_entries[0]['child_id']}.pt"
+            sig0_obj = torch.load(sig0_path, map_location="cpu", weights_only=True)
+            sig0_obj["_extract_meta"].pop("step_peak_reserved_bytes", None)
+            torch.save(sig0_obj, sig0_path)
+            seen_batch_lens.clear()
+            sig_extract_calls = []
+
+            def _fake_extract_sigs(model, processor, batch, layer_indices, grid_spec):
+                sig_extract_calls.append(1)
+                return (
+                    {
+                        k: torch.zeros(16, 8, dtype=torch.bfloat16)
+                        for k in ("vision_input_4x4", "decoder_layer12_4x4", "decoder_layer24_4x4",
+                                  "decoder_layer36_4x4", "decoder_layer48_4x4", "decoder_4layer_2x2", "post_image_tail_4x4")
+                    },
+                    {"tail_token_ids": tail_ids},
+                )
+
+            with patch.object(cv5, "_load_colab_model", return_value=(object(), _FakeProc(), snap, spec)), \
+                 patch.object(cv5, "_eos_token_ids", return_value=[99]), \
+                 patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"), \
+                 patch.object(cv5, "_encode_image_batch", return_value={}), \
+                 patch.object(cv5, "extract_sender_signals", side_effect=_fake_extract_sigs), \
+                 patch.object(cv5, "_generate_batch_greedy_nocache", side_effect=_fake_gen_batch), \
+                 patch.object(cv5, "_check_vram", return_value=21_000_000_000), \
+                 patch("torch.cuda.empty_cache"):
+                cv5._run_extract_and_generate(fake_args_ext)
+
+            self.assertEqual(len(sig_extract_calls), 1)
+            self.assertEqual(
+                torch.load(sig0_path, map_location="cpu", weights_only=True)["_extract_meta"]["step_peak_reserved_bytes"],
+                21_000_000_000,
+            )
+            # Full train batch (2 prompts) + full dev batch (6 prompts), all size 4.
+            self.assertEqual(seen_batch_lens, [4, 4, 4, 4, 4, 4, 4, 4])
+            final_rows = [json.loads(ln) for ln in (gen_dir / "messages.jsonl").read_text(encoding="utf-8").splitlines() if ln.strip()]
+            self.assertEqual(len(final_rows), 9)  # 1 preserved bs=1 row + 8 bs=4 rows
+            self.assertEqual(sum(1 for r in final_rows if r["gen_batch_size"] == 1 and r["free_ja"]["text"] == "bs1保存済み"), 1)
+            bs4_rows = [r for r in final_rows if r["gen_batch_size"] == 4]
+            self.assertEqual(len(bs4_rows), 8)
+            self.assertEqual(len({r["child_id"] for r in bs4_rows}), 8)
+            self.assertTrue(all(r["step_peak_reserved_bytes"] == 21_000_000_000 for r in bs4_rows))
 
 
 if __name__ == "__main__":

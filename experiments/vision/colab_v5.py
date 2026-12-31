@@ -81,6 +81,7 @@ POST_IMAGE_TAIL_PROMPT = "この画像から、左上・右上・左下・右下
 POST_IMAGE_TAIL_SUFFIX = "を把握してください。"
 RECEIVER_PREFIX = "受信情報: "
 RECEIVER_SUFFIX = "\nこの情報をもとに次の質問に答えてください。\n"
+JA_SENDER_HEADER = "送信者からの説明:\n"
 SLOT_MARKER = "<<<BT_SIGNAL_SLOT>>>"
 
 TOKEN_LIMITS = (32, 256, 2048, 8192)
@@ -100,7 +101,7 @@ TRAIN_SEED = 20261230
 PROBE_SEED = 20261230
 TABLE_FORMAT_VERSION = "ja_6dec_v2"
 GEN_FORMAT_VERSION = "colab_greedy_nocache_v1"
-JA_SCORER_VERSION = "ja_winner_recovery_v3"
+JA_SCORER_VERSION = "ja_winner_recovery_v4"
 
 CORE_FAMILIES = (
     "vision_input_4x4",
@@ -176,6 +177,10 @@ _FEATURE_PATTERNS = {
 }
 _JA_QUAD_PATTERN = r"(?:左上|右上|左下|右下)"
 _PARENTHETICAL_GLOSS_RE = re.compile(r"\s*(?:（[^）]{1,32}）|\([^)]{1,32}\))")
+_NEGATED_QUAD_SUFFIX_RE = re.compile(
+    r"^\s*(?:ではなく|じゃなく|ではない|ではありません|じゃない|じゃありません|でなく|を除き|を除いて|以外)"
+)
+_ADVERSATIVE_CONNECTOR_RE = re.compile(r"(?:だが|ですが|けれども|けれど|けど|ものの|一方で|(?<=[いくただ])が)")
 _MINUS_TRANS = str.maketrans({
     "\uff0d": "-",  # fullwidth hyphen-minus
     "\u2212": "-",  # mathematical minus
@@ -888,6 +893,9 @@ def _gap_is_clean(
     for s, e in other_spans:
         if s < end and e > start:
             return False
+    for m in _ADVERSATIVE_CONNECTOR_RE.finditer(clause):
+        if m.start() < end and m.end() > start:
+            return False
     seg = clause[start:end]
     if allow_topic_comma:
         # Allow a single topic comma immediately after は/が/では/には (excluding adversative predicate "いが、").
@@ -905,6 +913,10 @@ def _extract_superlative_claims(
     all_exts = sorted(pos_sups + min_exts)
     if not pos_sups or not feat_spans or not quad_spans:
         return []
+    neg_quad_indices = {
+        i for i, (_, qe, _) in enumerate(quad_spans)
+        if _NEGATED_QUAD_SUFFIX_RE.match(clause[qe:]) is not None
+    }
     out: list[tuple[str, str]] = []
     for f_idx, (f_start, f_end, feat) in enumerate(feat_spans):
         other_feats = [(s, e) for i, (s, e, _) in enumerate(feat_spans) if i != f_idx]
@@ -942,10 +954,14 @@ def _extract_superlative_claims(
 
         # Match forward (最も赤みが強いのは左上) or backward (左上が最も赤みが強い) within clean boundaries.
         cand_quads: list[tuple[int, int, str]] = []
-        for qs, qe, qk in quad_spans:
-            other_q = [(s, e) for s, e, _ in quad_spans if not (s == qs and e == qe)]
+        for q_idx, (qs, qe, qk) in enumerate(quad_spans):
+            if q_idx in neg_quad_indices:
+                continue
+            other_q = [(s, e) for i, (s, e, _) in enumerate(quad_spans) if i != q_idx and i not in neg_quad_indices]
             blockers = other_feats + other_ext + other_q
-            if qs >= pair_end and qs - pair_end <= 18:
+            if qs >= pair_end and qs - pair_end <= 24:
+                if re.match(r"^\s*が", clause[qe:]) is not None:
+                    continue
                 if _gap_is_clean(clause, pair_end, qs, other_spans=blockers, allow_topic_comma=True):
                     cand_quads.append((qs - pair_end, 0, qk))
             elif qe <= pair_start and pair_start - qe <= 18:
@@ -3206,7 +3222,7 @@ def _validate_start_check_doc(
             f"dev_start_check.json task {task!r} must have gate_verdict_allowed=false, "
             f"got {task_sc.get('gate_verdict_allowed')!r}"
         )
-    if task_sc.get("task", task) != task:
+    if task_sc.get("task") != task:
         raise ValueError(f"dev_start_check.json task mismatch: {task_sc.get('task')!r} vs {task!r}")
     adopted = task_sc.get("adopted")
     if type(adopted) is not bool:
@@ -3699,6 +3715,17 @@ def _write_jsonl_lf_atomic(path: Path, rows: Sequence[Mapping[str, Any]]) -> Non
             tmp.unlink(missing_ok=True)
 
 
+def _regen_prompt(limit: int, base_prompt: str) -> str:
+    return f"上限{int(limit)}トークン以内で、{base_prompt}"
+
+
+def _receiver_question_bank_signature() -> dict[str, list[list[Any]]]:
+    return {
+        feat: [[q_text, sym_map] for q_text, sym_map in (build_feature_question(feat, s) for s in range(4))]
+        for feat in FEATURES
+    }
+
+
 def _compute_ja_arm_input_sha256(
     arm_name: str,
     m_map: Mapping[str, Mapping[str, Any]],
@@ -3707,14 +3734,14 @@ def _compute_ja_arm_input_sha256(
     if arm_name.startswith("free_ja"):
         stem_hashes = {
             "free_ja": prompt_hashes.get("free_ja"),
-            "regen_32": prompt_hashes.get("free_ja_regen_32") or _sha256_bytes(f"上限32トークン以内で、{FREE_JA_PROMPT}".encode("utf-8")),
-            "regen_256": prompt_hashes.get("free_ja_regen_256") or _sha256_bytes(f"上限256トークン以内で、{FREE_JA_PROMPT}".encode("utf-8")),
+            "regen_32": prompt_hashes.get("free_ja_regen_32") or _sha256_bytes(_regen_prompt(32, FREE_JA_PROMPT).encode("utf-8")),
+            "regen_256": prompt_hashes.get("free_ja_regen_256") or _sha256_bytes(_regen_prompt(256, FREE_JA_PROMPT).encode("utf-8")),
         }
     elif arm_name.startswith("structured_ja"):
         stem_hashes = {
             "structured_ja_v2": prompt_hashes.get("structured_ja"),
-            "regen_32": prompt_hashes.get("structured_ja_regen_32") or _sha256_bytes(f"上限32トークン以内で、{STRUCTURED_JA_PROMPT_V2}".encode("utf-8")),
-            "regen_256": prompt_hashes.get("structured_ja_regen_256") or _sha256_bytes(f"上限256トークン以内で、{STRUCTURED_JA_PROMPT_V2}".encode("utf-8")),
+            "regen_32": prompt_hashes.get("structured_ja_regen_32") or _sha256_bytes(_regen_prompt(32, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
+            "regen_256": prompt_hashes.get("structured_ja_regen_256") or _sha256_bytes(_regen_prompt(256, STRUCTURED_JA_PROMPT_V2).encode("utf-8")),
         }
     else:
         raise ValueError(f"Unknown JA arm_name: {arm_name!r}")
@@ -3738,8 +3765,9 @@ def _compute_ja_arm_input_sha256(
             "RECEIVER_PREFIX": RECEIVER_PREFIX,
             "RECEIVER_SUFFIX": RECEIVER_SUFFIX,
             "ANSWER_INSTRUCTION": ANSWER_INSTRUCTION,
-            "sender_header": "送信者からの説明:\n",
+            "sender_header": JA_SENDER_HEADER,
         },
+        "question_bank": _receiver_question_bank_signature(),
         "items": items,
     })
 
@@ -3764,6 +3792,7 @@ def _compute_ja_embed_input_sha256(
         "stem": stem,
         "split_mode": split_mode,
         "stem_prompt_hash": prompt_hashes.get(stem),
+        "question_bank": _receiver_question_bank_signature(),
         "target_256": _pack(target_256_map),
     }
     if split_mode == "dev":
@@ -3861,11 +3890,13 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 if not ok_sig:
                     need = True
                 else:
-                    sig_sp = _check_step_peak_value(
-                        obj.get("_extract_meta", {}).get("step_peak_reserved_bytes"),
-                        snap["limit_bytes"], f"{mk}_{task}_extract_{cid}", required=False,
-                    )
-                    if sig_sp is not None:
+                    raw_sig_sp = obj.get("_extract_meta", {}).get("step_peak_reserved_bytes")
+                    if raw_sig_sp is None:
+                        need = True
+                    else:
+                        sig_sp = _check_step_peak_value(
+                            raw_sig_sp, snap["limit_bytes"], f"{mk}_{task}_extract_{cid}", required=True,
+                        )
                         loaded_sig_peaks.append(sig_sp)
             if need:
                 rgb = _load_png_verified(t_dir, e)
@@ -3898,10 +3929,15 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         candidates_by_cid: dict[str, list[dict[str, Any]]] = defaultdict(list)
         need_rewrite = False
         if gen_path.is_file():
-            for ln in gen_path.read_text(encoding="utf-8").splitlines():
-                if not ln.strip():
-                    continue
-                row = json.loads(ln)
+            raw_lines = [ln for ln in gen_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+            for idx_ln, ln in enumerate(raw_lines):
+                try:
+                    row = json.loads(ln)
+                except json.JSONDecodeError:
+                    if idx_ln == len(raw_lines) - 1:
+                        need_rewrite = True
+                        continue
+                    raise
                 cid_r = row.get("child_id")
                 exp_e = entries_by_cid.get(cid_r) if isinstance(cid_r, str) else None
                 if exp_e is None:
@@ -3916,6 +3952,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                     if len(candidates_by_cid[cid_r]) > 1:
                         need_rewrite = True
                 else:
+                    unrelated_rows.append(row)
                     need_rewrite = True
 
         existing: dict[str, dict[str, Any]] = {}
@@ -3936,83 +3973,86 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                     break
                 batch_rows[cid] = row
             if batch_complete:
-                for cid, row in batch_rows.items():
-                    gen_sp = _check_step_peak_value(
-                        row.get("step_peak_reserved_bytes"),
-                        snap["limit_bytes"], f"{mk}_{task}_generate_{cid}", required=False,
-                    )
-                    if gen_sp is not None:
+                if any(row.get("step_peak_reserved_bytes") is None for row in batch_rows.values()):
+                    batch_complete = False
+                    need_rewrite = True
+                else:
+                    for cid, row in batch_rows.items():
+                        gen_sp = _check_step_peak_value(
+                            row.get("step_peak_reserved_bytes"),
+                            snap["limit_bytes"], f"{mk}_{task}_generate_{cid}", required=True,
+                        )
                         loaded_gen_peaks.append(gen_sp)
-                    existing[cid] = row
+                        existing[cid] = row
             elif any(candidates_by_cid.get(cid) for cid in batch_cids):
                 need_rewrite = True
 
+        def _ordered_gen_rows() -> list[dict[str, Any]]:
+            kept = list(unrelated_rows)
+            for _, _, _, b_cids in planned_batches:
+                for b_cid in b_cids:
+                    if b_cid in existing:
+                        kept.append(existing[b_cid])
+            return kept
+
         if gen_path.is_file() and need_rewrite:
-            kept_rows = list(unrelated_rows)
-            for _, _, _, batch_cids in planned_batches:
-                for cid in batch_cids:
-                    if cid in existing:
-                        kept_rows.append(existing[cid])
-            _write_jsonl_lf_atomic(gen_path, kept_rows)
+            _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
 
         done_count = len(existing)
-        with gen_path.open("a", encoding="utf-8", newline="\n") as stream:
-            for sp_name, batch_idx, chunk, batch_cids in planned_batches:
-                if all(cid in existing for cid in batch_cids):
-                    continue
-                if gen_bs == 1:
-                    e = chunk[0]
-                    rgb = _load_png_verified(t_dir, e)
-                    if sp_name == "train":
-                        frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)]
-                        sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)]
-                        fr32s = fr256s = st32s = st256s = [None]
-                    else:
-                        frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)]
-                        sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)]
-                        fr32s = [_generate_one_greedy_nocache(model, processor, rgb, f"上限32トークン以内で、{FREE_JA_PROMPT}", 32, eos_ids, sender_forward_calls=2)]
-                        fr256s = [_generate_one_greedy_nocache(model, processor, rgb, f"上限256トークン以内で、{FREE_JA_PROMPT}", 256, eos_ids, sender_forward_calls=2)]
-                        st32s = [_generate_one_greedy_nocache(model, processor, rgb, f"上限32トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 32, eos_ids, sender_forward_calls=2)]
-                        st256s = [_generate_one_greedy_nocache(model, processor, rgb, f"上限256トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 256, eos_ids, sender_forward_calls=2)]
+        for sp_name, batch_idx, chunk, batch_cids in planned_batches:
+            if all(cid in existing for cid in batch_cids):
+                continue
+            if gen_bs == 1:
+                e = chunk[0]
+                rgb = _load_png_verified(t_dir, e)
+                if sp_name == "train":
+                    frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)]
+                    sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)]
+                    fr32s = fr256s = st32s = st256s = [None]
                 else:
-                    rgbs = [_load_png_verified(t_dir, e) for e in chunk]
-                    if sp_name == "train":
-                        frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
-                        sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
-                        fr32s = fr256s = st32s = st256s = [None] * len(chunk)
-                    else:
-                        frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
-                        sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
-                        fr32s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限32トークン以内で、{FREE_JA_PROMPT}", 32, eos_ids, sender_forward_calls=2)
-                        fr256s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限256トークン以内で、{FREE_JA_PROMPT}", 256, eos_ids, sender_forward_calls=2)
-                        st32s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限32トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 32, eos_ids, sender_forward_calls=2)
-                        st256s = _generate_batch_greedy_nocache(model, processor, rgbs, f"上限256トークン以内で、{STRUCTURED_JA_PROMPT_V2}", 256, eos_ids, sender_forward_calls=2)
-                gen_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_generate_{sp_name}_b{batch_idx}")
-                loaded_gen_peaks.append(gen_step_peak)
-                for b, e in enumerate(chunk):
-                    cid = e["child_id"]
-                    row = {
-                        "gen_format_version": GEN_FORMAT_VERSION,
-                        "gen_batch_size": gen_bs,
-                        "actual_gen_batch_size": len(chunk),
-                        "gen_batch_index": batch_idx,
-                        "gen_batch_child_ids": list(batch_cids),
-                        "step_peak_reserved_bytes": gen_step_peak,
-                        "manifest_sha256": manifest_sha,
-                        "env_sig": esig,
-                        "prompt_hashes": prompt_hashes,
-                        "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": task,
-                        "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
-                        "free_ja": frs[b], "structured_ja": sts[b],
-                        "free_ja_regen_32": fr32s[b], "free_ja_regen_256": fr256s[b],
-                        "structured_ja_regen_32": st32s[b], "structured_ja_regen_256": st256s[b],
-                    }
-                    stream.write(json.dumps(row, ensure_ascii=False, allow_nan=False) + "\n")
-                    stream.flush()
-                    existing[cid] = row
-                    done_count += 1
-                if gen_bs > 1 or done_count % 16 == 0 or done_count == len(sel_entries):
-                    print(f"[colab-gen] {mk}/{task} bs={gen_bs} split={sp_name} b={batch_idx} {done_count}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+                    frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)]
+                    sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)]
+                    fr32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)]
+                    fr256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)]
+                    st32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)]
+                    st256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)]
+            else:
+                rgbs = [_load_png_verified(t_dir, e) for e in chunk]
+                if sp_name == "train":
+                    frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
+                    sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
+                    fr32s = fr256s = st32s = st256s = [None] * len(chunk)
+                else:
+                    frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
+                    sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
+                    fr32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)
+                    fr256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)
+                    st32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)
+                    st256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)
+            gen_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_generate_{sp_name}_b{batch_idx}")
+            loaded_gen_peaks.append(gen_step_peak)
+            for b, e in enumerate(chunk):
+                cid = e["child_id"]
+                existing[cid] = {
+                    "gen_format_version": GEN_FORMAT_VERSION,
+                    "gen_batch_size": gen_bs,
+                    "actual_gen_batch_size": len(chunk),
+                    "gen_batch_index": batch_idx,
+                    "gen_batch_child_ids": list(batch_cids),
+                    "step_peak_reserved_bytes": gen_step_peak,
+                    "manifest_sha256": manifest_sha,
+                    "env_sig": esig,
+                    "prompt_hashes": prompt_hashes,
+                    "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": task,
+                    "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                    "free_ja": frs[b], "structured_ja": sts[b],
+                    "free_ja_regen_32": fr32s[b], "free_ja_regen_256": fr256s[b],
+                    "structured_ja_regen_32": st32s[b], "structured_ja_regen_256": st256s[b],
+                }
+                done_count += 1
+            _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
+            if gen_bs > 1 or done_count % 16 == 0 or done_count == len(sel_entries):
+                print(f"[colab-gen] {mk}/{task} bs={gen_bs} split={sp_name} b={batch_idx} {done_count}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
         live_gen = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_generate")
         peak_gen = max([live_gen, *loaded_gen_peaks])
         if snap["limit_bytes"] is not None and peak_gen > snap["limit_bytes"]:
@@ -4126,6 +4166,7 @@ def _build_arm_ckpt_meta(
         "prereg_sha256": prereg_sha256, "adapters_sha256": adapters_sha256,
         "eval_batch_size": int(eval_batch_size), "recv_bs": int(recv_bs),
         "gen_batch_size": int(gen_batch_size),
+        "question_bank_sha256": _canonical_json_sha(_receiver_question_bank_signature()),
     }
 
 
@@ -4285,6 +4326,8 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         if cp.is_file():
             obj = torch.load(cp, map_location="cpu", weights_only=True)
             if obj.get("ckpt_meta") == ckpt_meta and (validator is None or validator(obj)):
+                if obj.get("step_peak_reserved_bytes") is None:
+                    return None
                 sp = _check_step_peak_value(
                     obj.get("step_peak_reserved_bytes"), snap["limit_bytes"], f"{mk}_{task}_{split_mode}_{stem}", required=True
                 )
@@ -4453,18 +4496,19 @@ def _run_train_and_eval(args) -> dict[str, Any]:
                 if (cand.get("ckpt_meta") == ckpt_meta
                         and cand.get("ja_arm_input_sha256") == ja_input_sha
                         and cand.get("ja_scorer_version") == JA_SCORER_VERSION):
-                    sp_j = _check_step_peak_value(
-                        cand.get("step_peak_reserved_bytes"), snap["limit_bytes"], f"{mk}_{task}_{split_mode}_s3_{name}", required=True
-                    )
-                    loaded_step_peaks.append(sp_j)
-                    loaded_j = cand
+                    if cand.get("step_peak_reserved_bytes") is not None:
+                        sp_j = _check_step_peak_value(
+                            cand.get("step_peak_reserved_bytes"), snap["limit_bytes"], f"{mk}_{task}_{split_mode}_s3_{name}", required=True
+                        )
+                        loaded_step_peaks.append(sp_j)
+                        loaded_j = cand
             if loaded_j is not None:
                 arm_records[name] = loaded_j["records"]
                 msg_stats[name] = loaded_j["msg_stats"]
                 fact_audits[name] = loaded_j["fact_audits"]
                 winner_audits[name] = loaded_j["winner_audits"]
             else:
-                prefixes = {cid: (f"送信者からの説明:\n{m['text']}\n" if m["text"] else "") for cid, m in m_map.items()}
+                prefixes = {cid: (f"{JA_SENDER_HEADER}{m['text']}\n" if m["text"] else "") for cid, m in m_map.items()}
                 recs_j, total_lens = _eval_text_prompts_records(model, processor, sym_ids, target_entries, prefixes, batch_size=eval_bs)
                 arm_records[name] = recs_j
                 msg_stats[name] = _summarize_message_map(m_map, total_lens)
@@ -5282,7 +5326,7 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
     parser.add_argument("--model-key", choices=("gemma4_12b", "qwen38_27b"), default="gemma4_12b")
     parser.add_argument("--model-dir", type=_non_empty_path, default=None)
     parser.add_argument("--models-json", type=_non_empty_path, default=DEFAULT_MODELS_JSON)
-    parser.add_argument("--manifest", type=_non_empty_path, default=DEFAULT_MANIFEST)
+    parser.add_argument("--manifest", type=_non_empty_path, default=None)
     parser.add_argument("--image-dir", type=_non_empty_path, default=None)
     parser.add_argument("--out-dir", type=_non_empty_path, default=DEFAULT_OUT_ROOT)
     parser.add_argument("--cache-dir", type=_non_empty_path, default=Path("/content/bt_cache"))
@@ -5303,12 +5347,15 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
     args = parser.parse_args(argv)
 
     if args.verify is not None:
+        if args.manifest is None:
+            parser.error("--manifest is required for --verify")
         res = verify_colab_summary(
             args.verify,
             manifest_path=args.manifest,
             models_json_path=args.models_json,
         )
     elif args.stage == "emit-payload":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
         script = build_colab_payload_script(
             stage=args.payload_stage,
             model_key=args.model_key,
@@ -5337,18 +5384,22 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
             return res
         return res
     elif args.stage == "preflight":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
         if args.model_dir is None:
             parser.error("--model-dir is required for --stage preflight")
         res = _run_preflight(args)
     elif args.stage == "start-check":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
         if args.model_dir is None or args.image_dir is None:
             parser.error("--model-dir and --image-dir are required for --stage start-check")
         res = _run_start_check(args)
     elif args.stage == "extract-and-generate":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
         if args.model_dir is None or args.image_dir is None:
             parser.error("--model-dir and --image-dir are required for --stage extract-and-generate")
         res = _run_extract_and_generate(args)
     else:
+        args.manifest = args.manifest or DEFAULT_MANIFEST
         if args.model_dir is None:
             parser.error("--model-dir is required for --stage train-and-eval")
         res = _run_train_and_eval(args)
