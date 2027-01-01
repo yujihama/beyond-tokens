@@ -1825,6 +1825,92 @@ def _repo_relative_posix(path: Path) -> str:
         return resolved.as_posix()
 
 
+def _portable_path_label(path: Path) -> str:
+    """Serialize a path without machine-local user names.
+
+    Paths inside the repository become repo-relative POSIX strings, paths under ``Path.home()`` become
+    ``~/<relative POSIX>``, and other paths are kept as POSIX strings.
+    """
+    p = Path(path)
+    resolved = p.resolve()
+    try:
+        resolved.relative_to(REPO_ROOT)
+        return _repo_relative_posix(resolved)
+    except ValueError:
+        pass
+    try:
+        rel = resolved.relative_to(Path.home().resolve())
+        return "~/" + rel.as_posix()
+    except ValueError:
+        return p.as_posix()
+
+
+def compute_unknown_artist_parents_by_split(
+    parent_entries: Sequence[Mapping[str, Any]],
+    artist_key_fn,
+    split_names: Sequence[str],
+) -> dict[str, int]:
+    """Count parents whose normalized artist key is empty (these cannot be checked by the cross-split artist audit)."""
+    counts = {sp: 0 for sp in split_names}
+    for e in parent_entries:
+        if not artist_key_fn(e):
+            counts[e["split"]] = counts.get(e["split"], 0) + 1
+    return counts
+
+
+def compute_unseen_512_brightness_second_shortcut_audit(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Audit question-blind and trained-feature shortcuts for the unseen brightness-second question on v4.
+
+    Covers the 512 primary ``controlled_768`` ``v5_eval`` parents (gold distribution, majority-quadrant
+    baseline, per-feature top-1 winner coincidence) and the 64 ``controlled_768_bri2_alt`` pairs (balance).
+    """
+    primary = sorted(
+        [e for e in entries if e["split"] == "v5_eval" and e["task"] == "controlled_768"],
+        key=lambda x: x["child_id"],
+    )
+    if not primary:
+        raise ValueError("No v5_eval controlled_768 entries for the unseen brightness-second shortcut audit")
+    n = len(primary)
+    golds = [str(e["brightness_second_quadrant"]) for e in primary]
+    gold_counts = {q: sum(1 for g in golds if g == q) for q in QUADRANTS}
+    majority_q = max(QUADRANTS, key=lambda q: (gold_counts[q], -QUADRANTS.index(q)))
+    feat_counts = {
+        feat: sum(1 for e, g in zip(primary, golds) if e["oracles"][feat]["argmax"] == g)
+        for feat in FEATURES
+    }
+    by_cid = {e["child_id"]: e for e in primary}
+    alts = sorted([e for e in entries if e["task"] == "controlled_768_bri2_alt"], key=lambda x: x["child_id"])
+    pri_pair_counts = {q: 0 for q in QUADRANTS}
+    alt_pair_counts = {q: 0 for q in QUADRANTS}
+    for ae in alts:
+        pe = by_cid[ae["paired_primary_child_id"]]
+        pri_pair_counts[str(pe["brightness_second_quadrant"])] += 1
+        alt_pair_counts[str(ae["brightness_second_quadrant"])] += 1
+    expected_each = len(alts) // len(QUADRANTS) if alts else 0
+    return {
+        "split": "v5_eval",
+        "primary_task": "controlled_768",
+        "pair_task": "controlled_768_bri2_alt",
+        "primary_endpoint": "pair_64_both_correct_and_within_pair_swap",
+        "primary_512_role": "auxiliary_descriptive_with_nontrivial_prior_and_contrast_winner_shortcut",
+        "images": n,
+        "gold_quadrant_counts": gold_counts,
+        "majority_quadrant": majority_q,
+        "majority_quadrant_accuracy": gold_counts[majority_q] / n,
+        "predict_top1_feature_winner_counts": feat_counts,
+        "predict_top1_feature_winner_accuracy": {feat: c / n for feat, c in feat_counts.items()},
+        "pair_count": len(alts),
+        "pair_primary_gold_quadrant_counts": pri_pair_counts,
+        "pair_alt_gold_quadrant_counts": alt_pair_counts,
+        "pair_balanced_per_quadrant": bool(
+            alts
+            and len(alts) % len(QUADRANTS) == 0
+            and all(v == expected_each for v in pri_pair_counts.values())
+            and all(v == expected_each for v in alt_pair_counts.values())
+        ),
+    }
+
+
 def _build_tarballs(cache_root: Path, entries: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
     tar_specs = {
         "colab_v5_images_train_dev.tar": {"smoke", "train", "dev"},
@@ -5706,7 +5792,7 @@ def load_all_historical_records_v4(
         resolved_cache = (
             Path(default_cache)
             if default_cache is not None
-            else (Path(data["cache_root"]) if data.get("cache_root") else None)
+            else (Path(data["cache_root"]).expanduser() if data.get("cache_root") else None)
         )
         if study_name == "v5_initial":
             v5_entries = entries
@@ -7708,7 +7794,7 @@ def build_v4_dataset(
         "seed": seed,
         "image_side_main": IMAGE_SIDE_MAIN,
         "image_side_dev_small": IMAGE_SIDE_DEV_SMALL,
-        "cache_root": str(cache_root),
+        "cache_root": _portable_path_label(cache_root),
         "excluded_manifest_sha256": hist["manifest_sha256"],
         "excluded_historical_unique_pageids": len(hist["all_pageids"]),
         "dedup_commons_api": dedup_commons_api,
@@ -7757,7 +7843,7 @@ def build_v4_dataset(
         "manifest_path": _repo_relative_posix(manifest_out),
         "manifest_sha256": manifest_sha,
         "manifest_bytes": manifest_bytes,
-        "commons_metadata_cache": str(commons_cache_path),
+        "commons_metadata_cache": _portable_path_label(commons_cache_path),
         "commons_metadata_seeded_readonly": seeded_count,
         "commons_metadata_schema_version": commons_cache_schema,
         "commons_metadata_pages_cached": len(meta_map),
@@ -7797,6 +7883,12 @@ def build_v4_dataset(
             },
         },
         "shared_artist_cross_split": shared_artist_cross_split,
+        "unknown_artist_parents_by_split": compute_unknown_artist_parents_by_split(
+            parent_nat768, _artist_key_for_entry, list(SPLIT_PARENT_TARGETS_V4),
+        ),
+        "unseen_512_brightness_second_shortcut_audit": compute_unseen_512_brightness_second_shortcut_audit(
+            manifest_entries,
+        ),
         "regime_quadrant_uniformity": regime_quadrant_uniformity,
         "brightness_rank2_pair_audit": brightness_rank2_pair_audit,
         "convergence_stats": {

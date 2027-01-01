@@ -1,6 +1,8 @@
-"""Unit tests for PR #6 deferred review fixes (Part 2A) and PR #7 direct layer-12 harness (Part 2B)."""
+"""Unit tests for PR #6 deferred review fixes (Part 2A), PR #7 direct layer-12 harness (Part 2B), and PR #7 Round 1 review fixes."""
 from __future__ import annotations
 
+import contextlib
+import copy
 import itertools
 import json
 import os
@@ -143,7 +145,8 @@ def _mk_v4_split_entries(split: str, count: int, offset: int, *, task: str = "co
             "tier": tiers[i % len(tiers)],
             "winner_regime": regime,
             "counts_as_independent_parent": True,
-            "is_derived": False,
+            # Primary controlled_768 entries are controlled edits of natural_768 (same as the real v4 manifest).
+            "is_derived": (task != "natural_768"),
             "brightness_second_quadrant": bri2,
             "brightness_top2_minus_top3": float(b_vals[1] - b_vals[2]),
             "image_filename": f"{cid}.png",
@@ -851,6 +854,436 @@ class TestPart2BDirectLayer12Harness(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "force-diagnostic"):
                 cv5.verify_colab_summary(sum_p, manifest_path=man_p)
             ex_p.write_bytes(orig_ex)
+
+
+# ---------------------------------------------------------------------------
+# PR #7 Round 1 external review fixes (Astra P0/P1/P2, Fable P1-1/P2-1..3/P3-3/P3-4/P3-8/P3-9)
+# ---------------------------------------------------------------------------
+
+_FX_EXP_ID = "v5c_pr7_r1"
+_FX_NL_ARM = "decoder_layer12_4x4_nonlinear"
+
+
+def _build_direct_l12_fixture(root: Path) -> dict:
+    smoke_e = _mk_v4_split_entries("smoke", 2, 0)
+    train_e = _mk_v4_split_entries("train", 10, 10)
+    dev_e = _mk_v4_split_entries("dev", 4, 30)
+    eval_e = _mk_v4_split_entries("v5_eval", 4, 50)
+    alt_e = []
+    for idx_a, pe in enumerate(eval_e[:2]):
+        pri_b2 = pe["brightness_second_quadrant"]
+        alt_b2 = next(q for q in cv5.QUADRANTS if q not in (pe["oracles"]["brightness"]["argmax"], pri_b2))
+        winners = {f: pe["oracles"][f]["argmax"] for f in cv5.FEATURES}
+        alt_ora = _make_v4_oracle(winners, alt_b2)
+        b_vals = sorted(alt_ora["brightness"]["values"].values(), reverse=True)
+        alt_cid = f"{pe['parent_id']}_c768_bri2alt"
+        alt_e.append({
+            "child_id": alt_cid, "parent_id": pe["parent_id"], "split": "v5_eval", "stratum": pe["stratum"],
+            "task": cv5.DIRECT_L12_BRI2_ALT_TASK, "resolution": 768, "tier": pe["tier"],
+            "winner_regime": pe["winner_regime"], "counts_as_independent_parent": False, "is_derived": True,
+            "paired_primary_child_id": pe["child_id"], "brightness_second_quadrant": alt_b2,
+            "brightness_top2_minus_top3": float(b_vals[1] - b_vals[2]), "image_filename": f"{alt_cid}.png",
+            "image_sha256": f"{500 + idx_a:064x}", "raw_file_sha256": pe["raw_file_sha256"],
+            "wikimedia_pageid": pe["wikimedia_pageid"], "oracles": alt_ora,
+        })
+    man_p = root / "v5_colab_v4_manifest.json"
+    m_sha = cv5._write_json_lf(man_p, {
+        "schema_version": 2, "dataset_version": "v4", "stimulus_version": "v3",
+        "entries": [*smoke_e, *train_e, *dev_e, *eval_e, *alt_e],
+    })
+    cat = cv5.load_models_catalog()["gemma4_12b"]
+    model = _make_tiny_gemma4_d128()
+    spec = dict(cat, capture_layers_1based=[12, 24, 36, 48], hidden_size=128)
+    spec["grid_specs"] = dict(spec["grid_specs"], **{"768": dict(spec["grid_specs"]["768"], valid_image_tokens=16)})
+    snap = {"limit_bytes": 40_000_000_000 * 85 // 100, "total_vram_bytes": 40_000_000_000, "sha256": cat["sha256"]}
+    out_model = root / "out" / _FX_EXP_ID / "gemma4_12b"
+    out_task = out_model / "controlled_768"
+    out_task.mkdir(parents=True)
+    sc_sha = cv5._write_json_lf(out_model / "dev_start_check.json", {
+        "protocol": cv5.START_CHECK_PROTOCOL, "gate_verdict_allowed": False,
+        "exp_id": _FX_EXP_ID, "model_key": "gemma4_12b", "manifest_sha256": m_sha,
+        "tasks": {"controlled_768": {
+            "task": "controlled_768", "gate_verdict_allowed": False,
+            "direct_ge_075": True, "numeric_ge_090": True, "none_ci_lower_le_025": True, "adopted": True,
+        }},
+    })
+    rng = np.random.default_rng(101)
+
+    def _fake_dir_extract(m, p, b, ref_l, gs, prompt_text=cv5.DIRECT_L12_SENDER_PROMPT):
+        cv5._validate_direct_l12_sender_prompt(prompt_text)
+        full = torch.from_numpy(rng.normal(size=(16, 128)).astype(np.float32)).to(torch.bfloat16)
+        pool = torch.from_numpy(rng.normal(size=(16, 128)).astype(np.float32)).to(torch.bfloat16)
+        return (
+            {f"decoder_layer{ref_l}_full256": full, f"decoder_layer{ref_l}_4x4": pool},
+            {
+                "grid_hw": [4, 4], "valid_image_tokens": 16, "padding_image_tokens": 0,
+                "reference_layer_1based": ref_l, "layer_indices_1based": [ref_l],
+                "tail_extraction_mode": "direct_l12_image_only_v1", "pre_norm_hook": True,
+                "prompt_sha256": cv5._sha256_bytes(prompt_text.encode("utf-8")),
+                "full256_bf16_sha256": cv5._bf16_tensor_sha256(full),
+                "pooled16_bf16_sha256": cv5._bf16_tensor_sha256(pool),
+            },
+        )
+
+    def _fake_gen(m, p, rgbs, prompt, max_new, eos_ids, sender_forward_calls=1):
+        return [{
+            "text": "左上は赤みが強い。", "token_ids": [12, 13, 14, 1], "generated_tokens": 4,
+            "stop_reason": "eos", "sender_forward_calls": sender_forward_calls,
+        } for _ in rgbs]
+
+    def _fake_gen1(m, p, rgb, prompt, max_new, eos_ids, sender_forward_calls=1):
+        return _fake_gen(m, p, [rgb], prompt, max_new, eos_ids, sender_forward_calls=sender_forward_calls)[0]
+
+    return {
+        "root": root, "man_p": man_p, "m_sha": m_sha, "sc_sha": sc_sha, "eval_e": eval_e,
+        "model": model, "spec": spec, "snap": snap, "proc": _make_stub_chat_proc(),
+        "out_task": out_task, "cache_task": root / "cache" / _FX_EXP_ID / "gemma4_12b" / "controlled_768",
+        "fake_extract": _fake_dir_extract, "fake_gen": _fake_gen, "fake_gen1": _fake_gen1,
+        "dp_sha": cv5._sha256_bytes(cv5.DIRECT_L12_SENDER_PROMPT.encode("utf-8")),
+    }
+
+
+def _fx_common_argv(fx: dict) -> list[str]:
+    root = fx["root"]
+    return [
+        "--exp-id", _FX_EXP_ID, "--model-key", "gemma4_12b", "--model-dir", str(root / "m"),
+        "--manifest", str(fx["man_p"]), "--image-dir", str(root / "img"),
+        "--out-dir", str(root / "out"), "--cache-dir", str(root / "cache"), "--task", "controlled_768",
+        "--skip-shard-hash",
+    ]
+
+
+def _fx_extract(fx: dict, splits: list[str], *, prereg: Path | None = None, force: bool = False) -> dict:
+    argv = ["--stage", "extract-and-generate", "--prereq-mode", "direct-layer12", *_fx_common_argv(fx),
+            "--splits", *splits, "--gen-batch-size", "2"]
+    if prereg is not None:
+        argv += ["--prereg-path", str(prereg)]
+    if force:
+        argv += ["--force-diagnostic"]
+    with patch.object(cv5, "_load_colab_model", return_value=(fx["model"], fx["proc"], fx["snap"], fx["spec"])), \
+         patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"), \
+         patch.object(cv5, "_encode_image_batch", return_value={}), \
+         patch.object(cv5, "extract_direct_layer_signals", side_effect=fx["fake_extract"]), \
+         patch.object(cv5, "_generate_batch_greedy_nocache", side_effect=fx["fake_gen"]), \
+         patch.object(cv5, "_generate_one_greedy_nocache", side_effect=fx["fake_gen1"]), \
+         patch.object(cv5, "_check_vram", return_value=20_000_000_000), \
+         patch("torch.cuda.empty_cache"):
+        return cv5.main(argv, return_result=True)
+
+
+def _fx_eval(fx: dict, split: str, *, prereg: Path | None = None, force: bool = False, extra_patches=()) -> dict:
+    argv = ["--stage", "direct-layer12-eval", *_fx_common_argv(fx), "--split", split,
+            "--gen-batch-size", "2", "--eval-batch-size", "4", "--mapper-micro-batch", "4", "--full256-batch-size", "2"]
+    if prereg is not None:
+        argv += ["--prereg-path", str(prereg)]
+    if force:
+        argv += ["--force-diagnostic"]
+    with contextlib.ExitStack() as stack:
+        for cm in (
+            patch.object(cv5, "DIRECT_L12_MAPPER_MAX_EPOCHS", 2),
+            patch.object(cv5, "DIRECT_L12_MAPPER_PATIENCE", 2),
+            patch.object(cv5, "DIRECT_L12_POWER_DRAWS", 500),
+            patch.object(cv5, "_load_colab_model", return_value=(fx["model"], fx["proc"], fx["snap"], fx["spec"])),
+            patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"),
+            patch.object(cv5, "_encode_image_batch", side_effect=lambda p, rgb, qt, dev: {
+                "input_ids": torch.tensor([[1, 2, 3, 4]]), "attention_mask": torch.ones(1, 4, dtype=torch.long),
+                "position_ids": torch.arange(4).unsqueeze(0),
+            }),
+            patch.object(cv5, "_check_answer_tokens", return_value=[20, 21, 22, 23]),
+            patch.object(cv5, "_eos_token_ids", return_value=[1]),
+            patch.object(cv5, "_select_slot_token_id", return_value=10),
+            patch.object(cv5, "_check_vram", return_value=20_000_000_000),
+            patch("torch.cuda.empty_cache"),
+            *extra_patches,
+        ):
+            stack.enter_context(cm)
+        return cv5.main(argv, return_result=True)
+
+
+def _fx_freeze_prereg(fx: dict, dev_doc: dict) -> Path:
+    der_sha = cv5._canonical_json_sha(cv5.build_cross_parent_derangement_map(fx["eval_e"], seed=cv5.DERANGEMENT_SEED))
+    pr_p = fx["root"] / "prereg_pr7_r1.md"
+    pr_lines = [
+        f"manifest_sha256={fx['m_sha']}",
+        f"dev_start_check_sha256={fx['sc_sha']}",
+        f"dev_direct_layer12_selection_sha256={cv5._sha256_file(fx['out_task'] / 'dev_direct_layer12_selection.json')}",
+        f"mappers_sha256={dev_doc['mappers_sha256']}",
+        f"direct_prompt_sha256={fx['dp_sha']}",
+        f"derangement_seed={cv5.DERANGEMENT_SEED}",
+        f"derangement_map_sha256={der_sha}",
+        "bonferroni_m=3", "eval_batch_size=4", "gen_batch_size=2", "mapper_micro_batch=4", "full256_batch_size=2",
+        f"primary_fixed_arm={_FX_NL_ARM}",
+        f"primary_ja={dev_doc['primary_ja']}",
+    ]
+    pr_p.write_bytes(("\n".join(pr_lines) + "\n").encode("utf-8"))
+    return pr_p
+
+
+class TestPR7Round1ReviewFixes(unittest.TestCase):
+    def test_astra_p0_real_v4_manifest_primary_accepted_companion_rejected_and_fable_shortcuts(self) -> None:
+        repo_root = Path(__file__).resolve().parents[1]
+        man_v4 = Path(_lp(repo_root / "experiments" / "vision" / "v5_colab_v4_manifest.json"))
+        _, ents, _ = cv5.load_colab_manifest(man_v4, task_filter="controlled_768")
+        ev = sorted([e for e in ents if e["split"] == "v5_eval"], key=lambda x: x["child_id"])
+        self.assertEqual(len(ev), 512)
+        # Real primary controlled_768 entries are controlled edits (is_derived=True) yet independent parents.
+        self.assertTrue(all(e["is_derived"] is True for e in ev))
+        self.assertTrue(all(e["counts_as_independent_parent"] is True for e in ev))
+        meta = cv5._validate_primary_v5_eval_entries(ev, expected_task="controlled_768")
+        self.assertEqual(len(meta), 512)
+        alt = cv5._load_direct_l12_bri2_alt_entries(man_v4, ev)
+        self.assertEqual(len(alt), 64)
+        with self.assertRaisesRegex(ValueError, "Non-independent entry leaked"):
+            cv5._validate_primary_v5_eval_entries([*ev, alt[0]], expected_task="controlled_768")
+        relabeled = dict(alt[0], task="controlled_768", counts_as_independent_parent=True)
+        with self.assertRaisesRegex(ValueError, "Companion entry leaked"):
+            cv5._validate_primary_v5_eval_entries([*ev[1:], relabeled], expected_task="controlled_768")
+        with self.assertRaisesRegex(ValueError, "task"):
+            cv5._validate_primary_v5_eval_entries([dict(ev[0], task="natural_768")], expected_task="controlled_768")
+        with self.assertRaisesRegex(ValueError, "Duplicate parent_id"):
+            cv5._validate_primary_v5_eval_entries([ev[0], dict(ev[0], child_id="dup_c768")], expected_task="controlled_768")
+
+        # Fable P1-1: 512-parent prior and contrast top-1 coincidence are disclosed exactly.
+        sb = cv5.compute_unseen_bri2_shortcut_baselines(ev)
+        self.assertEqual(sb["images"], 512)
+        self.assertEqual(sb["gold_quadrant_counts"], {"top_left": 159, "top_right": 176, "bottom_left": 88, "bottom_right": 89})
+        self.assertEqual(sb["majority_quadrant"], "top_right")
+        self.assertEqual(sb["majority_quadrant_accuracy"], 0.34375)
+        self.assertEqual(sb["predict_top1_feature_winner_accuracy"]["contrast"], 0.4375)
+
+        # Fable P3-8 / P3-9: sanitized manifest and refreshed audit.
+        raw_m = man_v4.read_bytes()
+        win_user_json = ("C:" + "\\" * 2 + "Users").encode("utf-8")
+        self.assertNotIn(win_user_json, raw_m)
+        self.assertEqual(json.loads(raw_m.decode("utf-8"))["cache_root"], "~/.cache/beyond-tokens-vision-data/colab_v5_v4")
+        aud_p = Path(_lp(repo_root / "results" / "vision" / "v5_colab" / "dataset_audit_v4.json"))
+        aud = json.loads(aud_p.read_text(encoding="utf-8"))
+        self.assertFalse(aud["gate_verdict_allowed"])
+        self.assertEqual(aud["manifest_sha256"], cv5._sha256_bytes(raw_m))
+        self.assertEqual(aud["manifest_bytes"], len(raw_m))
+        self.assertEqual(aud["commons_metadata_cache"], "~/.cache/beyond-tokens-vision-data/colab_v5_v4/commons_metadata_cache.json")
+        self.assertEqual(aud["unknown_artist_parents_by_split"], {"smoke": 0, "train": 10, "dev": 3, "v5_eval": 9})
+        sc_aud = aud["unseen_512_brightness_second_shortcut_audit"]
+        self.assertEqual(sc_aud["gold_quadrant_counts"], sb["gold_quadrant_counts"])
+        self.assertEqual(sc_aud["predict_top1_feature_winner_accuracy"], sb["predict_top1_feature_winner_accuracy"])
+        self.assertTrue(sc_aud["pair_balanced_per_quadrant"])
+
+    def test_prompt_terms_guard_and_support_flags_gate(self) -> None:
+        cv5._validate_direct_l12_sender_prompt(cv5.DIRECT_L12_SENDER_PROMPT)
+        self.assertEqual(cv5._sha256_bytes(cv5.DIRECT_L12_SENDER_PROMPT.encode("utf-8"))[:12], "a16589f1eccf")
+        for bad in ("明るい所を見て", "暗い部分", "赤い物", "細かい模様", "粗い部分", "領域ごと", "区画を", "象限", "each Quadrant"):
+            with self.assertRaisesRegex(ValueError, "forbidden"):
+                cv5._validate_direct_l12_sender_prompt(bad)
+        with cv5._direct_l12_isolation():
+            with self.assertRaisesRegex(RuntimeError, "Direct layer-12 isolation violation"):
+                cv5.evaluate_self_embed_table_equivalence(None, None, [], 0, [], {})
+        boot = {
+            "bonf_lower_key": "lower98_33",
+            "differences": {
+                k: {"mean": 0.5, "lower98_33": 0.2} for k in ("nonlinear_minus_none", "nonlinear_minus_swapped", "nonlinear_minus_primary_ja")
+            },
+        }
+        self.assertTrue(cv5.compute_direct_l12_support_flags(boot)["beats_primary_ja_supported"])
+        blocked = cv5.compute_direct_l12_support_flags(boot, allow_support=False)
+        self.assertEqual(blocked, {"communication_effect_supported": False, "beats_primary_ja_supported": False, "gate_verdict_allowed": False})
+
+    def test_dev_mapper_regeneration_invalidates_ckpts_and_chunk_resume_is_exact(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fx = _build_direct_l12_fixture(Path(td))
+            _fx_extract(fx, ["smoke", "train"])
+            _fx_extract(fx, ["dev"])
+            chunk1 = patch.object(cv5, "DIRECT_L12_EVAL_CKPT_CHUNK_IMAGES", 1)
+            dev1 = _fx_eval(fx, "dev", extra_patches=(chunk1,))
+            sel_p = fx["out_task"] / "dev_direct_layer12_selection.json"
+            sel1 = sel_p.read_bytes()
+            ck_dir = fx["cache_task"] / "direct_layer12_ckpts_dev"
+            nl_parts = sorted(ck_dir.glob(f"arm_{_FX_NL_ARM}__part*.pt"))
+            self.assertEqual([p.name for p in nl_parts], [f"arm_{_FX_NL_ARM}__part{i:03d}.pt" for i in range(4)])
+            part_obj = torch.load(nl_parts[2], map_location="cpu", weights_only=True)
+            self.assertEqual(part_obj["ckpt_meta"]["mappers_sha256"], dev1["mappers_sha256"])
+            self.assertTrue(cv5._is_sha256_hex(part_obj["arm_input_sha256"]))
+            self.assertEqual(len(part_obj["chunk_child_ids"]), 1)
+            self.assertIsInstance(part_obj["step_peak_reserved_bytes"], int)
+            mc_obj = torch.load(ck_dir / "mappers_and_codecs.pt", map_location="cpu", weights_only=True)
+            self.assertEqual(mc_obj["mappers_sha256"], dev1["mappers_sha256"])
+            self.assertIn("tr_pool_sha256", mc_obj["ckpt_meta"])
+
+            calls: dict[str, list[list[str]]] = {"slot": [], "text": []}
+            orig_slot = cv5._eval_direct_slot_receiver_perms
+            orig_text = cv5._eval_direct_text_prompts_perms
+
+            def _spy_slot(*a, **k):
+                calls["slot"].append([e["child_id"] for e in a[5]])
+                return orig_slot(*a, **k)
+
+            def _spy_text(*a, **k):
+                calls["text"].append([e["child_id"] for e in a[3]])
+                return orig_text(*a, **k)
+
+            # (a) Colab disconnect mid-arm: final arm checkpoints gone, one chunk missing -> only that chunk is recomputed.
+            for stem in (f"arm_{_FX_NL_ARM}", "arm_none_text", "arm_free_ja_32"):
+                (ck_dir / f"{stem}.pt").unlink()
+            (ck_dir / f"arm_{_FX_NL_ARM}__part002.pt").unlink()
+            (ck_dir / "arm_none_text__part001.pt").unlink()
+            dev2 = _fx_eval(fx, "dev", extra_patches=(
+                patch.object(cv5, "DIRECT_L12_EVAL_CKPT_CHUNK_IMAGES", 1),
+                patch.object(cv5, "_eval_direct_slot_receiver_perms", side_effect=_spy_slot),
+                patch.object(cv5, "_eval_direct_text_prompts_perms", side_effect=_spy_text),
+            ))
+            self.assertEqual(len(calls["slot"]), 1)
+            self.assertEqual(len(calls["slot"][0]), 1)
+            self.assertEqual(len(calls["text"]), 1)
+            self.assertEqual(len(calls["text"][0]), 1)
+            self.assertEqual(dev2["mappers_sha256"], dev1["mappers_sha256"])
+            self.assertEqual(sel_p.read_bytes(), sel1)
+
+            # (b) dev mapper regeneration (different seed) invalidates every stale arm checkpoint.
+            calls["slot"].clear()
+            calls["text"].clear()
+            (fx["cache_task"] / "direct_l12_mappers_gemma4_12b_controlled_768.pt").unlink()
+            dev3 = _fx_eval(fx, "dev", extra_patches=(
+                patch.object(cv5, "TRAIN_SEED", cv5.TRAIN_SEED + 17),
+                patch.object(cv5, "DIRECT_L12_EVAL_CKPT_CHUNK_IMAGES", 1),
+                patch.object(cv5, "_eval_direct_slot_receiver_perms", side_effect=_spy_slot),
+                patch.object(cv5, "_eval_direct_text_prompts_perms", side_effect=_spy_text),
+            ))
+            self.assertNotEqual(dev3["mappers_sha256"], dev1["mappers_sha256"])
+            n_dev = 4
+            slot_imgs = sum(len(c) for c in calls["slot"])
+            # 4 continuous + full256 + 4 swapped + zero + const + 4 quant = 15 slot arms, all re-evaluated.
+            self.assertGreaterEqual(slot_imgs, 15 * n_dev)
+            self.assertGreaterEqual(sum(len(c) for c in calls["text"]), (1 + 14 + 4) * n_dev)
+            for p in ck_dir.glob("arm_*.pt"):
+                obj = torch.load(p, map_location="cpu", weights_only=True)
+                self.assertEqual(obj["ckpt_meta"]["mappers_sha256"], dev3["mappers_sha256"], p.name)
+            sel3 = json.loads(sel_p.read_text(encoding="utf-8"))
+            self.assertEqual(sel3["mappers_sha256"], dev3["mappers_sha256"])
+
+    def test_force_diagnostic_taint_and_verify_completeness_tampers(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fx = _build_direct_l12_fixture(Path(td))
+            _fx_extract(fx, ["smoke", "train"])
+            _fx_extract(fx, ["dev"])
+            dev_doc = _fx_eval(fx, "dev")
+            pr_p = _fx_freeze_prereg(fx, dev_doc)
+            ex_ev = _fx_extract(fx, ["v5_eval"], prereg=pr_p)
+            self.assertFalse(ex_ev["force_diagnostic_used"])
+            ev_sum = _fx_eval(fx, "v5_eval", prereg=pr_p)
+            self.assertEqual(ev_sum["adoption_status"], "adopted")
+            self.assertEqual(ev_sum["unseen_bri2"]["primary_endpoint"], "pair_64_both_correct_and_within_pair_swap")
+            self.assertEqual(
+                ev_sum["unseen_bri2"]["primary_512_shortcut_baselines"],
+                cv5.compute_unseen_bri2_shortcut_baselines(fx["eval_e"]),
+            )
+            out_task = fx["out_task"]
+            sum_p = out_task / "summary.json"
+            det_p = out_task / "direct_layer12_eval_details.json"
+            ja_det_p = out_task / "direct_layer12_ja_eval_details.json"
+            self.assertTrue(cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])["verified"])
+            orig_sum = sum_p.read_bytes()
+            orig_det = det_p.read_bytes()
+            orig_ja_det = ja_det_p.read_bytes()
+
+            def _tamper_summary(mutate, regex: str) -> None:
+                doc = json.loads(orig_sum.decode("utf-8"))
+                mutate(doc)
+                cv5._write_json_lf(sum_p, doc)
+                try:
+                    with self.assertRaisesRegex(ValueError, regex):
+                        cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])
+                finally:
+                    sum_p.write_bytes(orig_sum)
+
+            def _tamper_details(path: Path, orig: bytes, sha_key: str, mutate, regex: str) -> None:
+                d_doc = json.loads(orig.decode("utf-8"))
+                mutate(d_doc)
+                s_doc = json.loads(orig_sum.decode("utf-8"))
+                s_doc[sha_key] = cv5._write_json_lf(path, d_doc)
+                cv5._write_json_lf(sum_p, s_doc)
+                try:
+                    with self.assertRaisesRegex(ValueError, regex):
+                        cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])
+                finally:
+                    path.write_bytes(orig)
+                    sum_p.write_bytes(orig_sum)
+
+            def _bump_first_diff(boot_doc: dict) -> None:
+                first = sorted(boot_doc["differences"])[0]
+                boot_doc["differences"][first]["mean"] = round(boot_doc["differences"][first]["mean"] + 0.001, 12)
+
+            # Astra P2 / Fable P2-1: secondary bootstraps are recomputed.
+            _tamper_summary(lambda d: _bump_first_diff(d["exploratory_bootstrap"]), "exploratory_bootstrap")
+            _tamper_summary(lambda d: _bump_first_diff(d["byte_budget_bootstrap"]), "byte_budget_bootstrap")
+            _tamper_summary(
+                lambda d: _bump_first_diff(d["unseen_bri2"]["nonlinear_vs_within_pair_swapped_bootstrap"]),
+                "nonlinear_vs_within_pair_swapped_bootstrap",
+            )
+            # Fable P1-1: shortcut baselines and endpoint are recomputed.
+            _tamper_summary(
+                lambda d: d["unseen_bri2"]["primary_512_shortcut_baselines"].update(majority_quadrant_accuracy=0.99),
+                "primary_512_shortcut_baselines",
+            )
+            _tamper_summary(lambda d: d["unseen_bri2"].update(primary_endpoint="primary_512"), "primary_endpoint")
+            # Fable P2-1: key sets, prompt text, mapper metas, quant quality values.
+            _tamper_summary(lambda d: d["arms"].update(bogus_arm=copy.deepcopy(d["arms"]["none_text"])), "arms key set")
+            _tamper_summary(
+                lambda d: d["unseen_bri2"]["primary_summaries"].update(bogus_arm=copy.deepcopy(d["unseen_bri2"]["primary_summaries"]["none_text"])),
+                "primary_summaries key set",
+            )
+            _tamper_summary(lambda d: d.update(direct_sender_prompt="この画像を見てください。"), "direct_sender_prompt")
+            _tamper_summary(lambda d: d["mapper_train_metas"].update(bogus=1), "mapper_train_metas")
+            _tamper_summary(lambda d: d["quant_stats"]["quant_32_linear"].update(mean_cosine=1.5), "quality values")
+            _tamper_summary(lambda d: d.update(receiver_schedule_256_sha256="0" * 64), "receiver_schedule_256_sha256")
+            _tamper_summary(lambda d: d.update(bonferroni_m=4), "bonferroni_m")
+            # Details: header, slot_vec_sha256, per-image metadata, p_n consistency.
+            _tamper_details(det_p, orig_det, "details_sha256", lambda d: d.update(reference_layer_1based=16), "header reference_layer_1based")
+            _tamper_details(ja_det_p, orig_ja_det, "ja_details_sha256", lambda d: d.update(exp_id="other"), "header exp_id")
+            _tamper_details(
+                det_p, orig_det, "details_sha256",
+                lambda d: d["images"][0]["slot_vec_sha256"].update(decoder_layer12_4x4_raw="A" * 64),
+                "slot_vec_sha256",
+            )
+            _tamper_details(
+                det_p, orig_det, "details_sha256",
+                lambda d: d["images"][0].update(winner_regime="other"),
+                "winner_regime",
+            )
+
+            def _tamper_pn(d: dict) -> None:
+                cell = d["unseen_bri2_pairs"][0]["arms"][_FX_NL_ARM]["p_n"]
+                cell["l"][0][0] = float(cell["l"][0][0]) + 1.0
+
+            _tamper_details(det_p, orig_det, "details_sha256", _tamper_pn, "p_n mismatch")
+            self.assertTrue(cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])["verified"])
+
+            # Astra P1 / Fable P3-3 / P3-4: start_ok=True + --force-diagnostic is tainted and never adopted.
+            ex_fd = _fx_extract(fx, ["v5_eval"], prereg=pr_p, force=True)
+            self.assertTrue(ex_fd["force_diagnostic_used"])
+            fd_sum = _fx_eval(fx, "v5_eval", prereg=pr_p, force=True)
+            self.assertTrue(fd_sum["start_conditions_met"])
+            self.assertEqual(fd_sum["adoption_status"], "diagnostic_non_adopted")
+            self.assertTrue(fd_sum["force_diagnostic_used"])
+            self.assertEqual(fd_sum["force_diagnostic_history"], [])
+            self.assertFalse(fd_sum["support_flags"]["communication_effect_supported"])
+            self.assertFalse(fd_sum["support_flags"]["beats_primary_ja_supported"])
+            v_fd = cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])
+            self.assertTrue(v_fd["verified"])
+            self.assertEqual(v_fd["adoption_status"], "diagnostic_non_adopted")
+            fd_raw = sum_p.read_bytes()
+            for mutate, regex in (
+                (lambda d: d.update(adoption_status="adopted"), "adoption_status mismatch"),
+                (lambda d: d.update(force_diagnostic_used=False), "force_diagnostic_used=true"),
+                (lambda d: d["support_flags"].update(communication_effect_supported=True), "support_flags"),
+            ):
+                doc = json.loads(fd_raw.decode("utf-8"))
+                mutate(doc)
+                cv5._write_json_lf(sum_p, doc)
+                with self.assertRaisesRegex(ValueError, regex):
+                    cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])
+                sum_p.write_bytes(fd_raw)
+            # Non-diagnostic evaluation must refuse the tainted extraction.
+            with self.assertRaisesRegex(ValueError, "force-diagnostic"):
+                _fx_eval(fx, "v5_eval", prereg=pr_p)
 
 
 if __name__ == "__main__":

@@ -6,7 +6,7 @@
   "seed": 2027010104,
   "image_side_main": 768,
   "image_side_dev_small": 448,
-  "cache_root": "C:\\Users\\nyham\\.cache\\beyond-tokens-vision-data\\colab_v5_v4",
+  "cache_root": "~/.cache/beyond-tokens-vision-data/colab_v5_v4",
   "excluded_manifest_sha256": {
     "v5_initial": "7fd2a6062065fbaa153da6f3f6ec40d6442f80ad89775520940d172ce64679d1",
     "v5_colab_v1": "7362b23e521dd6818072a49b26ff1955f5a70b5b3f9e06d0124e9ec7bf905e91",

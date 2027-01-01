@@ -4,9 +4,9 @@
   "stimulus_version": "v3",
   "seed": 2027010104,
   "manifest_path": "experiments/vision/v5_colab_v4_manifest.json",
-  "manifest_sha256": "68552edb736b3e300cda0fa82e03fe830000a36c8e582095048104fc570f4887",
-  "manifest_bytes": 18671058,
-  "commons_metadata_cache": "C:\\Users\\nyham\\.cache\\beyond-tokens-vision-data\\colab_v5_v4\\commons_metadata_cache.json",
+  "manifest_sha256": "b8a742d05f6054217d153c81b6f960893d82f40be51ff7b32df3d35b695adfd5",
+  "manifest_bytes": 18671040,
+  "commons_metadata_cache": "~/.cache/beyond-tokens-vision-data/colab_v5_v4/commons_metadata_cache.json",
   "commons_metadata_seeded_readonly": 1299,
   "commons_metadata_schema_version": 2,
   "commons_metadata_pages_cached": 2679,
@@ -169,6 +169,54 @@
     "v5_eval_vs_train_dev_smoke_eval_parents": 0,
     "train_vs_dev_artists": 0,
     "any_cross_split_artists": 0
+  },
+  "unknown_artist_parents_by_split": {
+    "smoke": 0,
+    "train": 10,
+    "dev": 3,
+    "v5_eval": 9
+  },
+  "unseen_512_brightness_second_shortcut_audit": {
+    "split": "v5_eval",
+    "primary_task": "controlled_768",
+    "pair_task": "controlled_768_bri2_alt",
+    "primary_endpoint": "pair_64_both_correct_and_within_pair_swap",
+    "primary_512_role": "auxiliary_descriptive_with_nontrivial_prior_and_contrast_winner_shortcut",
+    "images": 512,
+    "gold_quadrant_counts": {
+      "top_left": 159,
+      "top_right": 176,
+      "bottom_left": 88,
+      "bottom_right": 89
+    },
+    "majority_quadrant": "top_right",
+    "majority_quadrant_accuracy": 0.34375,
+    "predict_top1_feature_winner_counts": {
+      "redness": 137,
+      "brightness": 0,
+      "contrast": 224,
+      "detail": 136
+    },
+    "predict_top1_feature_winner_accuracy": {
+      "redness": 0.267578125,
+      "brightness": 0.0,
+      "contrast": 0.4375,
+      "detail": 0.265625
+    },
+    "pair_count": 64,
+    "pair_primary_gold_quadrant_counts": {
+      "top_left": 16,
+      "top_right": 16,
+      "bottom_left": 16,
+      "bottom_right": 16
+    },
+    "pair_alt_gold_quadrant_counts": {
+      "top_left": 16,
+      "top_right": 16,
+      "bottom_left": 16,
+      "bottom_right": 16
+    },
+    "pair_balanced_per_quadrant": true
   },
   "regime_quadrant_uniformity": {
     "smoke": {

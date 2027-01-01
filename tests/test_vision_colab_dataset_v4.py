@@ -25,6 +25,46 @@ def _make_synthetic_rgb(side: int = 800, *, offset: int = 0) -> Image.Image:
     return Image.fromarray(arr, mode="RGB")
 
 
+class TestPortablePathsAndAuditHelpers(unittest.TestCase):
+    def test_portable_path_label_hides_user_home_and_keeps_repo_relative(self) -> None:
+        home_p = Path.home() / ".cache" / "beyond-tokens-vision-data" / "colab_v5_v4"
+        self.assertEqual(cd._portable_path_label(home_p), "~/.cache/beyond-tokens-vision-data/colab_v5_v4")
+        self.assertNotIn(Path.home().name, cd._portable_path_label(home_p / "commons_metadata_cache.json"))
+        repo_p = cd.REPO_ROOT / "experiments" / "vision" / "v5_colab_v4_manifest.json"
+        self.assertEqual(cd._portable_path_label(repo_p), "experiments/vision/v5_colab_v4_manifest.json")
+        self.assertEqual(cd._portable_path_label(Path("/content/colab_v5_v4")), "/content/colab_v5_v4")
+
+    def test_unknown_artist_and_unseen_shortcut_audit_helpers(self) -> None:
+        parents = [
+            {"split": "train", "artist": ""}, {"split": "train", "artist": "A"},
+            {"split": "v5_eval", "artist": "  "}, {"split": "dev", "artist": "B"},
+        ]
+        counts = cd.compute_unknown_artist_parents_by_split(
+            parents, lambda e: cd._normalize_artist_key(str(e.get("artist") or "")), ["smoke", "train", "dev", "v5_eval"],
+        )
+        self.assertEqual(counts, {"smoke": 0, "train": 1, "dev": 0, "v5_eval": 1})
+
+        def _ora(winners):
+            return {f: {"argmax": winners[f]} for f in cd.FEATURES}
+
+        entries = [
+            {"split": "v5_eval", "task": "controlled_768", "child_id": "p0_c768", "brightness_second_quadrant": "top_left",
+             "oracles": _ora({"redness": "top_left", "brightness": "top_right", "contrast": "top_left", "detail": "bottom_left"})},
+            {"split": "v5_eval", "task": "controlled_768", "child_id": "p1_c768", "brightness_second_quadrant": "top_left",
+             "oracles": _ora({"redness": "bottom_right", "brightness": "bottom_left", "contrast": "top_left", "detail": "top_right"})},
+            {"split": "v5_eval", "task": "controlled_768", "child_id": "p2_c768", "brightness_second_quadrant": "bottom_right",
+             "oracles": _ora({"redness": "top_left", "brightness": "top_left", "contrast": "top_right", "detail": "bottom_right"})},
+        ]
+        audit = cd.compute_unseen_512_brightness_second_shortcut_audit(entries)
+        self.assertEqual(audit["images"], 3)
+        self.assertEqual(audit["gold_quadrant_counts"], {"top_left": 2, "top_right": 0, "bottom_left": 0, "bottom_right": 1})
+        self.assertEqual(audit["majority_quadrant"], "top_left")
+        self.assertAlmostEqual(audit["majority_quadrant_accuracy"], 2 / 3)
+        self.assertEqual(audit["predict_top1_feature_winner_counts"], {"redness": 1, "brightness": 0, "contrast": 2, "detail": 1})
+        self.assertEqual(audit["pair_count"], 0)
+        self.assertFalse(audit["pair_balanced_per_quadrant"])
+
+
 class TestQueriesAndRegimeGenerators(unittest.TestCase):
     def test_search_queries_v4_has_50_plus_unique_per_stratum(self) -> None:
         for stratum in cd.STRATA:

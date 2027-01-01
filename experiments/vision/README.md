@@ -261,20 +261,26 @@ python -m experiments.vision.colab_v5 --verify /content/runs/v5_colab/v5c_pr6/ge
 
 ### PR #7 直接第12層通信（v4 / direct-layer12-eval）を実行・照合する
 
-`v5c_pr7` は、`google/gemma-4-12B-it`（全48層）の第12層有効画像位置256個（`decoder_layer12_full256`）および4×4区画平均16本（`decoder_layer12_4x4`、BF16で `122,880` B）を、質問提示前に1画像1回だけ取り出して凍結受信側 B へ渡す検証です。属性名や領域名を含まない送信指示文 `"この画像の内容を把握してください。"` の SHA-256 に紐づく別キャッシュ名前空間（`signals_direct_<sha12>` および `generations_direct_<sha12>`）へ保存され、旧 `pred16_*`（丸め後6桁の予測スカラー値16個）・リッジ回帰器・数値表関数は直接通信の実行中に `_direct_l12_isolation()` によって呼び出しが拒否されます。Qwen3.8-27B（全64層）では相対1/4深さの `layer16`（`decoder_layer16_4x4`）が検証されます。
+`v5c_pr7` は、`google/gemma-4-12B-it`（全48層）の第12層有効画像位置256個（`decoder_layer12_full256`）および4×4区画平均16本（`decoder_layer12_4x4`、BF16で `122,880` B）を、質問提示前に1画像1回だけ取り出して凍結受信側 B へ渡す検証です。属性名や領域名を含まない送信指示文 `"この画像の内容を把握してください。"` の SHA-256 に紐づく別キャッシュ名前空間（`signals_direct_<sha12>` および `generations_direct_<sha12>`）へ保存されます。`_direct_l12_isolation()` は変換器学習、スロット条件、`none_text`、`direct_image`、日本語条件、未学習質問評価を含む推論ループ全体を覆い、この範囲では旧 `pred16_*`（丸め後6桁の予測スカラー値16個）・リッジ回帰器・数値表関数・自己埋め込み等価検査の呼び出しが `RuntimeError` で拒否されます。送信指示文には「明るい」「暗い」「赤い」「細かい」「粗い」「領域」「区画」「象限」`quadrant` を含む禁止語検査が適用されます。
+
+Qwen3.8-27B（全64層）については、研究者は小規模モデルを使う CPU 単体テストを実行し、相対1/4深さの `layer16`（`decoder_layer16_4x4`、`decoder_layer16_4x4_nonlinear` など）へアーム名と信号キーが導出されることを確認しました。Qwen の GPU 評価は未実施の計画です。信号キー `decoder_layer16_full256` は旧来のキー名を保持しており、Qwen の768画像では有効画像位置 `576` 個を指します。
 
 本節の `v5c_pr7` GPU 評価は未実施の計画です。Colab 上の GPU ランタイム確保、`v5_colab_v4_manifest.json` の配置、`dev_start_check.json` の開始条件通過（`direct_image >= 0.75`、`oracle_numeric_table >= 0.90`、`none_text` 95% CI 下限 `<= 0.25`）、および `dev` 評価後の事前登録票コミット・凍結が各段階の開始条件となります。
 
-- 対象マニフェスト: `experiments/vision/v5_colab_v4_manifest.json`（`schema_version=2`、`dataset_version="v4"`、`stimulus_version="v3"`、`winner_regime` は `bijection` と `shared_pair` の半数ずつ、64組の `controlled_768_bri2_alt` 派生画像対は独立親事例 `512` 件へ非算入）
+- 対象マニフェスト: `experiments/vision/v5_colab_v4_manifest.json`（`schema_version=2`、`dataset_version="v4"`、`stimulus_version="v3"`、`winner_regime` は `bijection` と `shared_pair` の半数ずつ、64組の `controlled_768_bri2_alt` 派生画像対は独立親事例 `512` 件へ非算入、`cache_root` は `~/` 始まりの表記）
 - 主比較の固定アーム: ④ `decoder_layer12_4x4_nonlinear`（`dev` での選定・事後変更なし、`cyclic4` の最終4択交差エントロピーのみで学習）
+- 主比較の指標: 循環4配置の正答率 `cyclic4_accuracy`（親事例平均）
 - 比較対照: ① `decoder_layer12_4x4_raw`、② `decoder_layer12_4x4_rms`、③ `decoder_layer12_4x4_linear`、`decoder_layer12_full256_raw`、`none_text`、`*_swapped`、`zero_slots`、`const_slots`、`direct_image`、日本語14条件（`free_ja`/`structured_ja` の `32`/`256`/`2048`/`8192` と `regen_32`/`256`/`2048`）、別集計のバイト上限比較（`520`/`2,056` B）
-- 評価配置と未学習質問: `v5_eval` の全24配置（訓練使用の循環4配置 `cyclic4` と未使用20配置 `unused20` を別集計）および未学習質問 `"2番目に明るい領域はどこですか"`（512親事例と64組の両問正答率）
+- 評価配置: `v5_eval` の全24配置（訓練使用の循環4配置 `cyclic4` と未使用20配置 `unused20` を別集計）
+- 未学習質問 `"2番目に明るい領域はどこですか"` の主指標: 64組の両問正答率と組内信号入替条件との差（`primary_endpoint="pair_64_both_correct_and_within_pair_swap"`）。組内では4属性の第1位象限が同一で、正解だけが異なります。
+- 512親事例の未学習質問正答率: 補助指標。正解象限は左上/右上/左下/右下で `159/176/88/89` 件であり、最頻象限を常に答えると `0.34375`、`contrast` の第1位象限と一致する割合は `0.4375` です（`summary.json` の `primary_512_shortcut_baselines` と `dataset_audit_v4.json` の `unseen_512_brightness_second_shortcut_audit` に記録）。
 - 統計検定: 親事例層別対応ブートストラップ `10,000` 回、`bonferroni_m=3`（`nonlinear_minus_none`、`nonlinear_minus_swapped`、`nonlinear_minus_primary_ja`）、両側 `98.33%` CI（`gate_verdict_allowed=false` を維持）
+- 支持判定（`support_flags`）: `communication_effect_supported` は ④ − `none_text` と ④ − `decoder_layer12_4x4_nonlinear_swapped` の `cyclic4_accuracy` 平均差がともに `+10` pt 以上かつ両側 `98.33%` CI 下限 `> 0`、`beats_primary_ja_supported` はこれに加えて ④ − `primary_ja` が `+5` pt 以上かつ同 CI 下限 `> 0` を条件とします。`adoption_status="adopted"` 以外の要約では両フラグが `false` に固定されます。
 
-研究者は次の順に `smoke`/`train`/`dev` の抽出・生成（`smoke` と `train` では日本語生成はスキップされます）と `dev` 評価を実行します。
+研究者は次の順に `smoke`/`train`/`dev` の抽出・生成（`smoke` と `train` では日本語生成はスキップされます）と `dev` 評価を実行します。`v4` の1,184親のうち1,050親は `download_kind=thumb_1024` の外部 URL を参照し、配信元のバイト列が変わると `raw_file_sha256` が一致せず `RuntimeError` で停止されます。`v4` では既定で tar アーカイブが作成されないため、研究者は取得済みの原画像キャッシュを `--raw-cache-dirs` で指定し、`--no-fetch-missing-raw` と組み合わせて再構成します。作者欄が空の親（`train` 10件、`dev` 3件、`v5_eval` 9件）は分割間の共有作者検査の対象外であり、件数は `dataset_audit_v4.json` の `unknown_artist_parents_by_split` に記録されています。
 
 ```sh
-python -m experiments.vision.colab_dataset reconstruct-from-manifest --manifest experiments/vision/v5_colab_v4_manifest.json --cache-root /content/colab_v5_v4 --splits smoke train dev
+python -m experiments.vision.colab_dataset reconstruct-from-manifest --manifest experiments/vision/v5_colab_v4_manifest.json --cache-root /content/colab_v5_v4 --raw-cache-dirs /content/colab_v5_v4_raw --no-fetch-missing-raw --splits smoke train dev
 python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_pr7 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v4_manifest.json --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_pr7 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v4_manifest.json --image-dir /content/colab_v5_v4 --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage extract-and-generate --prereq-mode direct-layer12 --exp-id v5c_pr7 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits smoke train dev --gen-batch-size 4 --manifest experiments/vision/v5_colab_v4_manifest.json --image-dir /content/colab_v5_v4 --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
@@ -288,15 +294,17 @@ python -m experiments.vision.colab_v5 --stage direct-layer12-eval --exp-id v5c_p
 - `eval_batch_size`、`gen_batch_size`、`mapper_micro_batch`、`full256_batch_size`、`derangement_seed=20261231`、`derangement_map_sha256`、`bonferroni_m=3`
 - 主判定アーム `decoder_layer12_4x4_nonlinear` と `dev` 選定済みの `primary_ja`
 
-事前登録票の凍結後、研究者は `v5_eval` の画像復元・抽出（64組の `controlled_768_bri2_alt` も別サブディレクトリへ抽出されます）・評価・CPU 照合を実行します。非診断の `v5_eval` 抽出・評価および `adoption_status="adopted"` の `--verify` では、`--force-diagnostic` による上書き履歴（`force_diagnostic_used=true` または非空の `force_diagnostic_history`）を持つキャッシュは拒否されます。
+事前登録票の凍結後、研究者は `v5_eval` の画像復元・抽出（64組の `controlled_768_bri2_alt` も別サブディレクトリへ抽出されます）・評価・CPU 照合を実行します。非診断の `v5_eval` 抽出・評価および `adoption_status="adopted"` の `--verify` では、`--force-diagnostic` による上書き履歴（`force_diagnostic_used=true` または非空の `force_diagnostic_history`）を持つキャッシュは拒否されます。`--force-diagnostic` を指定した `v5_eval` の抽出・評価では、開始条件の成否によらず `force_diagnostic_used=true` と `adoption_status="diagnostic_non_adopted"` が記録されます。
+
+`v5_eval` の24配置評価はアームごとに基準64画像（問数が受信側バッチ幅で割り切れない場合は最小公倍数に対応する画像数）ずつ `arm_<アーム名>__partNNN.pt` として保存され、ランタイムが切断された場合は完了済みの区切りから再開されます。各区切りの境界が受信側バッチの境界と一致するため、再開の有無で評価記録は変わりません。各チェックポイントは、確定済み変換器の SHA-256、アームごとの実入力（BF16 スロットベクトル、テキスト接頭辞、画像 SHA-256）の SHA-256、および派生画像を含む日本語メッセージの SHA-256 に結合されます。
 
 ```sh
-python -m experiments.vision.colab_dataset reconstruct-from-manifest --manifest experiments/vision/v5_colab_v4_manifest.json --cache-root /content/colab_v5_v4 --splits v5_eval
+python -m experiments.vision.colab_dataset reconstruct-from-manifest --manifest experiments/vision/v5_colab_v4_manifest.json --cache-root /content/colab_v5_v4 --raw-cache-dirs /content/colab_v5_v4_raw --no-fetch-missing-raw --splits v5_eval
 python -m experiments.vision.colab_v5 --stage extract-and-generate --prereq-mode direct-layer12 --exp-id v5c_pr7 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits v5_eval --prereg-path /content/runs/preregistration_V5_direct_layer12_repro.md --gen-batch-size 4 --derangement-seed 20261231 --manifest experiments/vision/v5_colab_v4_manifest.json --image-dir /content/colab_v5_v4 --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage direct-layer12-eval --exp-id v5c_pr7 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v4_manifest.json --image-dir /content/colab_v5_v4 --out-dir /content/runs/v5_colab --cache-dir /content/bt_cache --task controlled_768 --split v5_eval --prereg-path /content/runs/preregistration_V5_direct_layer12_repro.md --gen-batch-size 4 --eval-batch-size 4 --mapper-micro-batch 4 --full256-batch-size 2 --derangement-seed 20261231
 python -m experiments.vision.colab_v5 --verify /content/runs/v5_colab/v5c_pr7/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v4_manifest.json
 ```
 
-`direct_layer12_eval_details.json` と `direct_layer12_ja_eval_details.json` の全24配置ロジットおよび64組の未学習質問ロジットは `--verify` で再計算されます。この検証は加工4属性刺激と単一の凍結モデルを対象とするため、自然言語一般の表現容量上限や無加工写真・他モデルへの一般化は判断できません。
+`--verify` は VLM 推論を再実行しません。`direct_layer12_eval_details.json` と `direct_layer12_ja_eval_details.json` に保存された全24配置ロジットおよび64組の未学習質問ロジットから、得点、親事例平均、近道基準率（`primary_512_shortcut_baselines`）、ブートストラップ CI（`bootstrap`、`exploratory_bootstrap`、`byte_budget_bootstrap`、`nonlinear_vs_within_pair_swapped_bootstrap`）が CPU 上で再計算され、`summary.json` と照合されます。あわせて、明細ヘッダ（`protocol`、`exp_id`、`model_key`、`reference_layer_1based`、`direct_prompt_sha256`、`derangement_seed`）、`slot_vec_sha256` の64桁16進形式、組明細の `p_n` と `unseen_bri2_primary` の一致、アームと要約のキー集合、`receiver_schedule_sha256`、`mapper_train_metas`、および `--force-diagnostic` 履歴に基づく `adoption_status` が照合されます。この検証は加工4属性刺激と単一の凍結モデルを対象とするため、自然言語一般の表現容量上限や無加工写真・他モデルへの一般化は判断できません。
 
-[TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)、および[PR #5 外部レビュー対応記録](../../records/reviews/pr5_triage.md)を参照してください。
+[TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)、[PR #5 外部レビュー対応記録](../../records/reviews/pr5_triage.md)、および[PR #7 外部レビュー対応記録](../../records/reviews/pr7_triage.md)を参照してください。
