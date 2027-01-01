@@ -1,0 +1,2478 @@
+{
+  "dataset_id": "v5_07_wikimedia_cc0_pd_colab_v4",
+  "dataset_version": "v4",
+  "stimulus_version": "v3",
+  "seed": 2027010104,
+  "manifest_path": "experiments/vision/v5_colab_v4_manifest.json",
+  "manifest_sha256": "68552edb736b3e300cda0fa82e03fe830000a36c8e582095048104fc570f4887",
+  "manifest_bytes": 18671058,
+  "commons_metadata_cache": "C:\\Users\\nyham\\.cache\\beyond-tokens-vision-data\\colab_v5_v4\\commons_metadata_cache.json",
+  "commons_metadata_seeded_readonly": 1299,
+  "commons_metadata_schema_version": 2,
+  "commons_metadata_pages_cached": 2679,
+  "commons_metadata_fetch_error_count": 0,
+  "dedup_commons_api": true,
+  "total_candidates_considered": 1728,
+  "total_parents": 1184,
+  "total_independent_parents": 1184,
+  "total_entries": 2688,
+  "unique_png_sha256": 2688,
+  "license_counts_parents": {
+    "CC0": 1184
+  },
+  "origin_counts_parents": {
+    "newly_fetched_v4": 1184
+  },
+  "origin_counts_by_split": {
+    "smoke": {
+      "newly_fetched_v4": 32
+    },
+    "train": {
+      "newly_fetched_v4": 512
+    },
+    "dev": {
+      "newly_fetched_v4": 128
+    },
+    "v5_eval": {
+      "newly_fetched_v4": 512
+    }
+  },
+  "rejected_counts": {
+    "perceptual_near_dup": 64,
+    "cluster_already_used_in_v4": 5,
+    "primary_build_swap": 1
+  },
+  "rejected_examples": {
+    "perceptual_near_dup": [
+      "60497181:448:cos=0.9866,mad=23.16",
+      "202964148:448:cos=0.9852,mad=20.39",
+      "178624046:448:cos=0.9893,mad=18.43",
+      "163046720:448:cos=0.9851,mad=24.76",
+      "60415513:768m:cos=0.9915,mad=30.10",
+      "199623642:448:cos=0.9890,mad=31.79",
+      "202499828:448:cos=0.9856,mad=23.30",
+      "65745846:448:cos=0.9866,mad=23.64",
+      "170016029:448:cos=0.9856,mad=20.86",
+      "165092858:448:cos=0.9865,mad=20.49",
+      "61147259:448:cos=0.9890,mad=16.62",
+      "60413617:448:cos=0.9865,mad=28.67"
+    ],
+    "cluster_already_used_in_v4": [
+      "60938520:File:Counter Plate Fragment of a Belt Buckle MET sf17-193-30",
+      "60902446:File:\"Women Feasting on a Balcony\", Folio from the Davis Alb",
+      "60902478:File:\"Women on a Balcony\", Folio from the Davis Album MET sf",
+      "60941721:File:Pharmacy Jar MET sf17-194-2201s6.jpg",
+      "58675316:File:Double Counter MET ADA3256.jpg"
+    ],
+    "primary_build_swap": [
+      "P_c5v4_train_street_500:198353105:Controlled stimulus (v3) failed to converge for P_c5v4_train_street_500 (tier3_clear): {'tier': 'tier3_clear', 'assigned"
+    ]
+  },
+  "cluster_dedup_audit": {
+    "total_graph_nodes": 2679,
+    "total_clusters": 2536,
+    "adjacent_pageid_gap": 100,
+    "union_merges_by_reason": {
+      "other_versions": 2,
+      "museum_accession": 28,
+      "museum_object_name": 9,
+      "series_stem": 5,
+      "series_prefix": 38,
+      "raw_file_sha256": 0,
+      "srgb_448_sha256": 0,
+      "srgb_768_sha256": 0,
+      "adjacent_pageid_same_artist": 61
+    },
+    "multi_member_cluster_count": 114,
+    "multi_member_historical_cluster_count": 98,
+    "historical_study_pageid_counts": {
+      "v5_initial": 384,
+      "v5_colab_v1": 416,
+      "v5_colab_v2": 416,
+      "v5_colab_v3": 416
+    },
+    "historical_total_unique_parents": 951
+  },
+  "disjointness_audit": {
+    "within_v4_overlaps": {
+      "wikimedia_pageid": 0,
+      "dedup_cluster_id": 0,
+      "other_versions_component": 0,
+      "museum_accession": 0,
+      "museum_object_name": 0,
+      "title_stem": 0,
+      "series_stem": 0,
+      "series_prefix": 0,
+      "raw_file_sha256": 0,
+      "srgb_768_sha256": 0,
+      "srgb_448_sha256": 0
+    },
+    "v4_all_overlaps_vs_historical_951": {
+      "wikimedia_pageid": 0,
+      "dedup_cluster_id": 0,
+      "other_versions_component": 0,
+      "museum_accession": 0,
+      "museum_object_name": 0,
+      "title_stem": 0,
+      "series_stem": 0,
+      "series_prefix": 0,
+      "raw_file_sha256": 0,
+      "srgb_768_sha256": 0,
+      "srgb_448_sha256": 0
+    },
+    "adjacent_pageid_same_artist": {
+      "gap": 100,
+      "within_v4_pairs": 0,
+      "v4_all_vs_historical_951_pairs": 0
+    },
+    "perceptual_all_v4_vs_v5_initial": {
+      "max_cosine": 0.9847462217046993,
+      "max_cosine_pair": [
+        "P_c5v4_train_street_435",
+        "P_train_indoor_013_c1.png"
+      ],
+      "min_mad": 17.524739583333332,
+      "min_mad_pair": [
+        "P_c5v4_v5_eval_nature_310",
+        "P_dev_nature_056_c0.png"
+      ]
+    },
+    "perceptual_all_v4_vs_v1_v2_v3_natural768": {
+      "max_cosine": 0.9847924009511944,
+      "max_cosine_pair": [
+        "P_c5v4_train_indoor_150",
+        "v5_colab_v1:P_c5_train_nature_062"
+      ],
+      "min_mad": 16.475260416666668,
+      "min_mad_pair": [
+        "P_c5v4_train_street_371",
+        "v5_colab_v1:P_c5_train_street_117"
+      ]
+    },
+    "perceptual_within_v4_cross_parent": {
+      "max_cosine": 0.9847130003156629,
+      "max_cosine_pair": [
+        "P_c5v4_train_indoor_111",
+        "P_c5v4_train_nature_238"
+      ],
+      "min_mad": 15.856770833333334,
+      "min_mad_pair": [
+        "P_c5v4_train_indoor_135",
+        "P_c5v4_train_street_371"
+      ]
+    }
+  },
+  "shared_artist_cross_split": {
+    "v5_eval_vs_train_dev_artists": 0,
+    "v5_eval_vs_train_dev_eval_parents": 0,
+    "v5_eval_vs_train_dev_smoke_artists": 0,
+    "v5_eval_vs_train_dev_smoke_eval_parents": 0,
+    "train_vs_dev_artists": 0,
+    "any_cross_split_artists": 0
+  },
+  "regime_quadrant_uniformity": {
+    "smoke": {
+      "tier1_subtle": {
+        "bijection": {
+          "count": 8,
+          "expected_per_quadrant": 2,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            },
+            "brightness": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            },
+            "contrast": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            },
+            "detail": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 8,
+          "expected_per_quadrant": 2,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            },
+            "brightness": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            },
+            "contrast": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            },
+            "detail": {
+              "top_left": 2,
+              "top_right": 2,
+              "bottom_left": 2,
+              "bottom_right": 2
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+redness": 4,
+            "detail+redness": 4
+          }
+        }
+      },
+      "tier2_moderate": {
+        "bijection": {
+          "count": 4,
+          "expected_per_quadrant": 1,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "brightness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "contrast": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "detail": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 4,
+          "expected_per_quadrant": 1,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "brightness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "contrast": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "detail": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 4
+          }
+        }
+      },
+      "tier3_clear": {
+        "bijection": {
+          "count": 4,
+          "expected_per_quadrant": 1,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "brightness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "contrast": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "detail": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 4,
+          "expected_per_quadrant": 1,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "brightness": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "contrast": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            },
+            "detail": {
+              "top_left": 1,
+              "top_right": 1,
+              "bottom_left": 1,
+              "bottom_right": 1
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "contrast+detail": 4
+          }
+        }
+      }
+    },
+    "train": {
+      "tier1_subtle": {
+        "bijection": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 16,
+            "brightness+detail": 16,
+            "brightness+redness": 16,
+            "contrast+detail": 12,
+            "contrast+redness": 16,
+            "detail+redness": 12
+          }
+        }
+      },
+      "tier2_moderate": {
+        "bijection": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 12,
+            "brightness+detail": 16,
+            "brightness+redness": 16,
+            "contrast+detail": 16,
+            "contrast+redness": 16,
+            "detail+redness": 12
+          }
+        }
+      },
+      "tier3_clear": {
+        "bijection": {
+          "count": 80,
+          "expected_per_quadrant": 20,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "brightness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "contrast": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "detail": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 80,
+          "expected_per_quadrant": 20,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "brightness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "contrast": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "detail": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 12,
+            "brightness+detail": 12,
+            "brightness+redness": 12,
+            "contrast+detail": 12,
+            "contrast+redness": 16,
+            "detail+redness": 16
+          }
+        }
+      }
+    },
+    "dev": {
+      "tier1_subtle": {
+        "bijection": {
+          "count": 24,
+          "expected_per_quadrant": 6,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            },
+            "brightness": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            },
+            "contrast": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            },
+            "detail": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 24,
+          "expected_per_quadrant": 6,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            },
+            "brightness": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            },
+            "contrast": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            },
+            "detail": {
+              "top_left": 6,
+              "top_right": 6,
+              "bottom_left": 6,
+              "bottom_right": 6
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 4,
+            "brightness+detail": 4,
+            "brightness+redness": 4,
+            "contrast+detail": 4,
+            "contrast+redness": 4,
+            "detail+redness": 4
+          }
+        }
+      },
+      "tier2_moderate": {
+        "bijection": {
+          "count": 20,
+          "expected_per_quadrant": 5,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "brightness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "contrast": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "detail": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 20,
+          "expected_per_quadrant": 5,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "brightness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "contrast": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "detail": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 4,
+            "brightness+redness": 4,
+            "contrast+detail": 4,
+            "contrast+redness": 4,
+            "detail+redness": 4
+          }
+        }
+      },
+      "tier3_clear": {
+        "bijection": {
+          "count": 20,
+          "expected_per_quadrant": 5,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "brightness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "contrast": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "detail": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 20,
+          "expected_per_quadrant": 5,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "brightness": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "contrast": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            },
+            "detail": {
+              "top_left": 5,
+              "top_right": 5,
+              "bottom_left": 5,
+              "bottom_right": 5
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+detail": 4,
+            "brightness+redness": 4,
+            "contrast+detail": 4,
+            "contrast+redness": 4,
+            "detail+redness": 4
+          }
+        }
+      }
+    },
+    "v5_eval": {
+      "tier1_subtle": {
+        "bijection": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 12,
+            "brightness+detail": 16,
+            "brightness+redness": 16,
+            "contrast+detail": 16,
+            "contrast+redness": 12,
+            "detail+redness": 16
+          }
+        }
+      },
+      "tier2_moderate": {
+        "bijection": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 88,
+          "expected_per_quadrant": 22,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "brightness": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "contrast": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            },
+            "detail": {
+              "top_left": 22,
+              "top_right": 22,
+              "bottom_left": 22,
+              "bottom_right": 22
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 16,
+            "brightness+detail": 16,
+            "brightness+redness": 12,
+            "contrast+detail": 12,
+            "contrast+redness": 16,
+            "detail+redness": 16
+          }
+        }
+      },
+      "tier3_clear": {
+        "bijection": {
+          "count": 80,
+          "expected_per_quadrant": 20,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "brightness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "contrast": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "detail": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            }
+          }
+        },
+        "shared_pair": {
+          "count": 80,
+          "expected_per_quadrant": 20,
+          "quadrant_distribution": {
+            "redness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "brightness": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "contrast": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            },
+            "detail": {
+              "top_left": 20,
+              "top_right": 20,
+              "bottom_left": 20,
+              "bottom_right": 20
+            }
+          },
+          "shared_attribute_pair_counts": {
+            "brightness+contrast": 16,
+            "brightness+detail": 12,
+            "brightness+redness": 12,
+            "contrast+detail": 16,
+            "contrast+redness": 12,
+            "detail+redness": 12
+          }
+        }
+      }
+    }
+  },
+  "brightness_rank2_pair_audit": {
+    "pair_count": 64,
+    "swaps_during_build": 0,
+    "regime_counts": {
+      "bijection": 32,
+      "shared_pair": 32
+    },
+    "stratum_counts": {
+      "indoor": 22,
+      "street": 22,
+      "nature": 20
+    },
+    "tier_counts": {
+      "tier1_subtle": 22,
+      "tier2_moderate": 22,
+      "tier3_clear": 20
+    },
+    "primary_bri2_quadrant_counts": {
+      "top_left": 16,
+      "top_right": 16,
+      "bottom_left": 16,
+      "bottom_right": 16
+    },
+    "alt_bri2_quadrant_counts": {
+      "top_left": 16,
+      "top_right": 16,
+      "bottom_left": 16,
+      "bottom_right": 16
+    },
+    "same_primary_alt_count": 0,
+    "top1_flip_count": 0,
+    "primary_min_top2_minus_top3": 0.025050653802210988,
+    "alt_min_top2_minus_top3": 0.04026240966264978,
+    "qwen_rank2_flip_count": 0,
+    "gemma_rank2_flip_count": 0,
+    "rank2_tie_count": 0
+  },
+  "convergence_stats": {
+    "primary_total": 1184,
+    "primary_converged_count": 1184,
+    "primary_failed_count": 0,
+    "primary_attempt_histogram": {
+      "1": 1140,
+      "2": 17,
+      "3": 18,
+      "4": 8,
+      "5": 1
+    },
+    "primary_iterations_mean": 9.82347972972973,
+    "primary_iterations_max": 115,
+    "bri2_alt_total": 64,
+    "bri2_alt_converged_count": 64,
+    "bri2_alt_failed_count": 0,
+    "bri2_alt_attempt_histogram": {
+      "1": 56,
+      "2": 4,
+      "3": 1,
+      "4": 3
+    },
+    "bri2_alt_iterations_mean": 14.125,
+    "bri2_alt_iterations_max": 46
+  },
+  "smoke_rgb_merkle_sha256": {
+    "natural_768": "4fefb115020ce888bac6e2c6ba21c730660bd2565d64d383a08752203f3089af",
+    "controlled_768": "bf134951f4c7422964afe291a333e96fefbd10877e353c2d53fabb1657606624"
+  },
+  "train_rgb_merkle_sha256": {
+    "natural_768": "fb6d783169d37454da12bbc192a23393d0fd473ac08a0d4f83e79d95078158b0",
+    "controlled_768": "dbee7689f12dba7d03e07d94e83a227b6651530fe5d68ee02dd494af1a7317c4"
+  },
+  "dev_rgb_merkle_sha256": {
+    "natural_768": "91becaf341be0f9c4b33ea742070e6efc6105edb4916cc598cbd951b897aae23",
+    "controlled_768": "a77dbf224a174ccdce8fddf02ff1b7d40018b2f6ea933dc691fb2056caba81f6",
+    "natural_448": "4ded33adc210357f895072a5dad2ab035663e62b8e7886dd2e5902f2cbf90266",
+    "controlled_448": "accdfc096a87c6d4c694fc25ade2e4b53b3cdab889c97865c7dcdbfad7460fa4"
+  },
+  "v5_eval_rgb_merkle_sha256": {
+    "natural_768": "5f8052ad9551c0671c87e962edd15746755187a3acbe337aca4af62ceaaf5b89",
+    "controlled_768": "1b6937c95b1e04a782e32891cea929c98ad134e55c6a112c00d9f5c770820afc",
+    "controlled_768_bri2_alt": "7be632e59f7d250c10e1226587983db859767b764b427eea196ec9125547048f"
+  },
+  "splits": {
+    "smoke": {
+      "parents": 32,
+      "strata_parents": {
+        "indoor": 11,
+        "street": 11,
+        "nature": 10
+      },
+      "mirrored_parents": 3,
+      "origin_counts": {
+        "newly_fetched_v4": 32
+      },
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 7,
+            "top_right": 7,
+            "bottom_left": 8,
+            "bottom_right": 10
+          },
+          "brightness": {
+            "top_left": 10,
+            "top_right": 10,
+            "bottom_left": 6,
+            "bottom_right": 6
+          },
+          "contrast": {
+            "top_left": 9,
+            "top_right": 9,
+            "bottom_left": 4,
+            "bottom_right": 10
+          },
+          "detail": {
+            "top_left": 4,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 12
+          }
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_right",
+            "brightness": "top_left",
+            "contrast": "bottom_right",
+            "detail": "bottom_right"
+          },
+          "accuracy": 0.328125,
+          "correct": 42,
+          "total": 128
+        },
+        "joint_comparable_count": 32
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          },
+          "brightness": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          },
+          "contrast": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          },
+          "detail": {
+            "top_left": 8,
+            "top_right": 8,
+            "bottom_left": 8,
+            "bottom_right": 8
+          }
+        },
+        "contrast_audit": {
+          "images": 32,
+          "total_decoupled_pairs": 176,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.3125,
+            "brightness": 0.3125,
+            "contrast": 0.3125,
+            "detail": 0.3125
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.375
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 32,
+          "total": 128
+        },
+        "joint_comparable_count": 32,
+        "brightness_top2_minus_top3_min": 0.025175981801683348,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 16,
+            "strata": {
+              "indoor": 6,
+              "street": 6,
+              "nature": 4
+            },
+            "regime_counts": {
+              "bijection": 8,
+              "shared_pair": 8
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 4,
+                "top_right": 4,
+                "bottom_left": 4,
+                "bottom_right": 4
+              },
+              "brightness": {
+                "top_left": 4,
+                "top_right": 4,
+                "bottom_left": 4,
+                "bottom_right": 4
+              },
+              "contrast": {
+                "top_left": 4,
+                "top_right": 4,
+                "bottom_left": 4,
+                "bottom_right": 4
+              },
+              "detail": {
+                "top_left": 4,
+                "top_right": 4,
+                "bottom_left": 4,
+                "bottom_right": 4
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.1587639037819989,
+                "max": 0.18143621706495097
+              },
+              "brightness": {
+                "min": 0.15797856334677973,
+                "max": 0.18079542073567706
+              },
+              "contrast": {
+                "min": 0.14202406462066708,
+                "max": 0.16228967997546342
+              },
+              "detail": {
+                "min": 0.058795756198911246,
+                "max": 0.07433886774678322
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.027400102602890115,
+            "brightness_top2_minus_top3_max": 0.18260764629289217,
+            "iterations_mean": 4.4375,
+            "iterations_max": 5,
+            "clip_frac_mean": 0.048829875,
+            "clip_frac_max": 0.173543,
+            "psnr_db_mean": 14.521475
+          },
+          "tier2_moderate": {
+            "count": 8,
+            "strata": {
+              "indoor": 3,
+              "street": 3,
+              "nature": 2
+            },
+            "regime_counts": {
+              "bijection": 4,
+              "shared_pair": 4
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "brightness": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "contrast": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "detail": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.23804311980868736,
+                "max": 0.26011263446350763
+              },
+              "brightness": {
+                "min": 0.23258703695725258,
+                "max": 0.2598820275586363
+              },
+              "contrast": {
+                "min": 0.21496856229646946,
+                "max": 0.23090647688336446
+              },
+              "detail": {
+                "min": 0.10635906998999556,
+                "max": 0.11874614138573183
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.02547579784517974,
+            "brightness_top2_minus_top3_max": 0.047089802751395696,
+            "iterations_mean": 5.5,
+            "iterations_max": 7,
+            "clip_frac_mean": 0.08942412500000001,
+            "clip_frac_max": 0.131171,
+            "psnr_db_mean": 11.558675
+          },
+          "tier3_clear": {
+            "count": 8,
+            "strata": {
+              "indoor": 2,
+              "street": 2,
+              "nature": 4
+            },
+            "regime_counts": {
+              "bijection": 4,
+              "shared_pair": 4
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "brightness": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "contrast": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              },
+              "detail": {
+                "top_left": 2,
+                "top_right": 2,
+                "bottom_left": 2,
+                "bottom_right": 2
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.3473787594464869,
+                "max": 0.37613692938112747
+              },
+              "brightness": {
+                "min": 0.3512532372834116,
+                "max": 0.3765394344394658
+              },
+              "contrast": {
+                "min": 0.3002196021204826,
+                "max": 0.34007949209080035
+              },
+              "detail": {
+                "min": 0.1400005038668535,
+                "max": 0.18626959980919042
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025175981801683348,
+            "brightness_top2_minus_top3_max": 0.16340760935266033,
+            "iterations_mean": 19.0,
+            "iterations_max": 28,
+            "clip_frac_mean": 0.232322125,
+            "clip_frac_max": 0.286215,
+            "psnr_db_mean": 8.4485125
+          }
+        }
+      }
+    },
+    "train": {
+      "parents": 512,
+      "strata_parents": {
+        "indoor": 171,
+        "street": 171,
+        "nature": 170
+      },
+      "mirrored_parents": 11,
+      "origin_counts": {
+        "newly_fetched_v4": 512
+      },
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 70,
+            "top_right": 71,
+            "bottom_left": 187,
+            "bottom_right": 184
+          },
+          "brightness": {
+            "top_left": 189,
+            "top_right": 190,
+            "bottom_left": 65,
+            "bottom_right": 68
+          },
+          "contrast": {
+            "top_left": 136,
+            "top_right": 137,
+            "bottom_left": 119,
+            "bottom_right": 120
+          },
+          "detail": {
+            "top_left": 82,
+            "top_right": 81,
+            "bottom_left": 174,
+            "bottom_right": 175
+          }
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_left",
+            "brightness": "top_right",
+            "contrast": "top_right",
+            "detail": "bottom_right"
+          },
+          "accuracy": 0.33642578125,
+          "correct": 689,
+          "total": 2048
+        },
+        "joint_comparable_count": 512
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          },
+          "brightness": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          },
+          "contrast": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          },
+          "detail": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          }
+        },
+        "contrast_audit": {
+          "images": 512,
+          "total_decoupled_pairs": 2816,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.314453125,
+            "brightness": 0.3125,
+            "contrast": 0.3125,
+            "detail": 0.310546875
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.375
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 512,
+          "total": 2048
+        },
+        "joint_comparable_count": 512,
+        "brightness_top2_minus_top3_min": 0.025036846367995982,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 176,
+            "strata": {
+              "indoor": 59,
+              "street": 59,
+              "nature": 58
+            },
+            "regime_counts": {
+              "bijection": 88,
+              "shared_pair": 88
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "brightness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "contrast": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "detail": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.14663155084082244,
+                "max": 0.19879623778764982
+              },
+              "brightness": {
+                "min": 0.14738097872731992,
+                "max": 0.18953486035581768
+              },
+              "contrast": {
+                "min": 0.14032221628514152,
+                "max": 0.1738365744290315
+              },
+              "detail": {
+                "min": 0.05518820254505197,
+                "max": 0.07641432322863873
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025210667918751702,
+            "brightness_top2_minus_top3_max": 0.3419983317163671,
+            "iterations_mean": 4.596590909090909,
+            "iterations_max": 9,
+            "clip_frac_mean": 0.051575863636363635,
+            "clip_frac_max": 0.206688,
+            "psnr_db_mean": 13.777923863636364
+          },
+          "tier2_moderate": {
+            "count": 176,
+            "strata": {
+              "indoor": 59,
+              "street": 59,
+              "nature": 58
+            },
+            "regime_counts": {
+              "bijection": 88,
+              "shared_pair": 88
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "brightness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "contrast": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "detail": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.217174308959695,
+                "max": 0.27390798930249177
+              },
+              "brightness": {
+                "min": 0.2216297261157067,
+                "max": 0.27307117400790615
+              },
+              "contrast": {
+                "min": 0.21003243114429931,
+                "max": 0.2521758013082549
+              },
+              "detail": {
+                "min": 0.09211542779366969,
+                "max": 0.12165044154177118
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025036846367995982,
+            "brightness_top2_minus_top3_max": 0.2660995106921892,
+            "iterations_mean": 5.721590909090909,
+            "iterations_max": 19,
+            "clip_frac_mean": 0.09490549431818182,
+            "clip_frac_max": 0.285617,
+            "psnr_db_mean": 11.451068750000001
+          },
+          "tier3_clear": {
+            "count": 160,
+            "strata": {
+              "indoor": 53,
+              "street": 53,
+              "nature": 54
+            },
+            "regime_counts": {
+              "bijection": 80,
+              "shared_pair": 80
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              },
+              "brightness": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              },
+              "contrast": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              },
+              "detail": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.3083399288534858,
+                "max": 0.3803060161781726
+              },
+              "brightness": {
+                "min": 0.3085388786498757,
+                "max": 0.38231816002008445
+              },
+              "contrast": {
+                "min": 0.3000056906624285,
+                "max": 0.34349944825843276
+              },
+              "detail": {
+                "min": 0.1400828714760491,
+                "max": 0.1875434733527876
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025945809387340004,
+            "brightness_top2_minus_top3_max": 0.31074681753919015,
+            "iterations_mean": 19.7625,
+            "iterations_max": 95,
+            "clip_frac_mean": 0.2494881625,
+            "clip_frac_max": 0.427557,
+            "psnr_db_mean": 8.487545
+          }
+        }
+      }
+    },
+    "dev": {
+      "parents": 128,
+      "strata_parents": {
+        "indoor": 43,
+        "street": 43,
+        "nature": 42
+      },
+      "mirrored_parents": 8,
+      "origin_counts": {
+        "newly_fetched_v4": 128
+      },
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 21,
+            "top_right": 21,
+            "bottom_left": 43,
+            "bottom_right": 43
+          },
+          "brightness": {
+            "top_left": 35,
+            "top_right": 47,
+            "bottom_left": 23,
+            "bottom_right": 23
+          },
+          "contrast": {
+            "top_left": 34,
+            "top_right": 36,
+            "bottom_left": 29,
+            "bottom_right": 29
+          },
+          "detail": {
+            "top_left": 23,
+            "top_right": 23,
+            "bottom_left": 41,
+            "bottom_right": 41
+          }
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_left",
+            "brightness": "top_right",
+            "contrast": "top_right",
+            "detail": "bottom_left"
+          },
+          "accuracy": 0.326171875,
+          "correct": 167,
+          "total": 512
+        },
+        "joint_comparable_count": 128
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "brightness": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "contrast": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          },
+          "detail": {
+            "top_left": 32,
+            "top_right": 32,
+            "bottom_left": 32,
+            "bottom_right": 32
+          }
+        },
+        "contrast_audit": {
+          "images": 128,
+          "total_decoupled_pairs": 704,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.3203125,
+            "brightness": 0.3046875,
+            "contrast": 0.3125,
+            "detail": 0.3125
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.375
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 128,
+          "total": 512
+        },
+        "joint_comparable_count": 128,
+        "brightness_top2_minus_top3_min": 0.025156304748136234,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 48,
+            "strata": {
+              "indoor": 16,
+              "street": 16,
+              "nature": 16
+            },
+            "regime_counts": {
+              "bijection": 24,
+              "shared_pair": 24
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 12,
+                "top_right": 12,
+                "bottom_left": 12,
+                "bottom_right": 12
+              },
+              "brightness": {
+                "top_left": 12,
+                "top_right": 12,
+                "bottom_left": 12,
+                "bottom_right": 12
+              },
+              "contrast": {
+                "top_left": 12,
+                "top_right": 12,
+                "bottom_left": 12,
+                "bottom_right": 12
+              },
+              "detail": {
+                "top_left": 12,
+                "top_right": 12,
+                "bottom_left": 12,
+                "bottom_right": 12
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.15634313512731482,
+                "max": 0.18074374063861653
+              },
+              "brightness": {
+                "min": 0.15745804619417214,
+                "max": 0.1820487122991558
+              },
+              "contrast": {
+                "min": 0.14021309153703584,
+                "max": 0.16809885916310113
+              },
+              "detail": {
+                "min": 0.05755134195442756,
+                "max": 0.07774289680977917
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.02522852965111826,
+            "brightness_top2_minus_top3_max": 0.32764527926176984,
+            "iterations_mean": 4.708333333333333,
+            "iterations_max": 6,
+            "clip_frac_mean": 0.0478444375,
+            "clip_frac_max": 0.138021,
+            "psnr_db_mean": 14.071291666666667
+          },
+          "tier2_moderate": {
+            "count": 40,
+            "strata": {
+              "indoor": 14,
+              "street": 14,
+              "nature": 12
+            },
+            "regime_counts": {
+              "bijection": 20,
+              "shared_pair": 20
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "brightness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "contrast": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "detail": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.2127072003931781,
+                "max": 0.2831968752127587
+              },
+              "brightness": {
+                "min": 0.22531525894331256,
+                "max": 0.2679548748553241
+              },
+              "contrast": {
+                "min": 0.21005193344710185,
+                "max": 0.25249188752354995
+              },
+              "detail": {
+                "min": 0.09480996416054455,
+                "max": 0.11872124809083773
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025230701247404345,
+            "brightness_top2_minus_top3_max": 0.19865854880472153,
+            "iterations_mean": 6.075,
+            "iterations_max": 18,
+            "clip_frac_mean": 0.09875045,
+            "clip_frac_max": 0.236059,
+            "psnr_db_mean": 11.418614999999999
+          },
+          "tier3_clear": {
+            "count": 40,
+            "strata": {
+              "indoor": 13,
+              "street": 13,
+              "nature": 14
+            },
+            "regime_counts": {
+              "bijection": 20,
+              "shared_pair": 20
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "brightness": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "contrast": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              },
+              "detail": {
+                "top_left": 10,
+                "top_right": 10,
+                "bottom_left": 10,
+                "bottom_right": 10
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.31790561385144334,
+                "max": 0.38112795628233936
+              },
+              "brightness": {
+                "min": 0.31772218779254324,
+                "max": 0.3815988507306134
+              },
+              "contrast": {
+                "min": 0.3000004233913033,
+                "max": 0.33919212680520616
+              },
+              "detail": {
+                "min": 0.14283705377331524,
+                "max": 0.18755955091757112
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025156304748136234,
+            "brightness_top2_minus_top3_max": 0.2110614868057683,
+            "iterations_mean": 21.875,
+            "iterations_max": 115,
+            "clip_frac_mean": 0.254160775,
+            "clip_frac_max": 0.422185,
+            "psnr_db_mean": 8.293405
+          }
+        }
+      }
+    },
+    "v5_eval": {
+      "parents": 512,
+      "strata_parents": {
+        "indoor": 171,
+        "street": 171,
+        "nature": 170
+      },
+      "mirrored_parents": 28,
+      "origin_counts": {
+        "newly_fetched_v4": 512
+      },
+      "natural_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 94,
+            "top_right": 93,
+            "bottom_left": 163,
+            "bottom_right": 162
+          },
+          "brightness": {
+            "top_left": 190,
+            "top_right": 190,
+            "bottom_left": 66,
+            "bottom_right": 66
+          },
+          "contrast": {
+            "top_left": 144,
+            "top_right": 143,
+            "bottom_left": 113,
+            "bottom_right": 112
+          },
+          "detail": {
+            "top_left": 102,
+            "top_right": 103,
+            "bottom_left": 154,
+            "bottom_right": 153
+          }
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "bottom_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "bottom_left"
+          },
+          "accuracy": 0.31787109375,
+          "correct": 651,
+          "total": 2048
+        },
+        "joint_comparable_count": 512
+      },
+      "controlled_768": {
+        "quadrant_distribution": {
+          "redness": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          },
+          "brightness": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          },
+          "contrast": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          },
+          "detail": {
+            "top_left": 128,
+            "top_right": 128,
+            "bottom_left": 128,
+            "bottom_right": 128
+          }
+        },
+        "contrast_audit": {
+          "images": 512,
+          "total_decoupled_pairs": 2816,
+          "has_decoupled_pairs": true,
+          "single_feature_shortcut_accuracy": {
+            "redness": 0.310546875,
+            "brightness": 0.3125,
+            "contrast": 0.3125,
+            "detail": 0.314453125
+          },
+          "constant_quadrant_accuracy": {
+            "top_left": 0.25,
+            "top_right": 0.25,
+            "bottom_left": 0.25,
+            "bottom_right": 0.25
+          },
+          "single_feature_shortcut_pair_accuracy": 0.0,
+          "best_question_blind_accuracy": 0.375
+        },
+        "question_only_prior": {
+          "chosen_quadrant_by_feature": {
+            "redness": "top_left",
+            "brightness": "top_left",
+            "contrast": "top_left",
+            "detail": "top_left"
+          },
+          "accuracy": 0.25,
+          "correct": 512,
+          "total": 2048
+        },
+        "joint_comparable_count": 512,
+        "brightness_top2_minus_top3_min": 0.025010097448810255,
+        "tiers": {
+          "tier1_subtle": {
+            "count": 176,
+            "strata": {
+              "indoor": 59,
+              "street": 59,
+              "nature": 58
+            },
+            "regime_counts": {
+              "bijection": 88,
+              "shared_pair": 88
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "brightness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "contrast": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "detail": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.14093951056985296,
+                "max": 0.18151294317640249
+              },
+              "brightness": {
+                "min": 0.15085565653084151,
+                "max": 0.1920005240087571
+              },
+              "contrast": {
+                "min": 0.14025227524884876,
+                "max": 0.17312081025157777
+              },
+              "detail": {
+                "min": 0.056551533225289684,
+                "max": 0.07782709863062937
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025125973828550516,
+            "brightness_top2_minus_top3_max": 0.3541911019731243,
+            "iterations_mean": 5.0227272727272725,
+            "iterations_max": 47,
+            "clip_frac_mean": 0.052112238636363634,
+            "clip_frac_max": 0.281624,
+            "psnr_db_mean": 14.01534431818182
+          },
+          "tier2_moderate": {
+            "count": 176,
+            "strata": {
+              "indoor": 59,
+              "street": 59,
+              "nature": 58
+            },
+            "regime_counts": {
+              "bijection": 88,
+              "shared_pair": 88
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "brightness": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "contrast": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              },
+              "detail": {
+                "top_left": 44,
+                "top_right": 44,
+                "bottom_left": 44,
+                "bottom_right": 44
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.2229667181542756,
+                "max": 0.2726767014314406
+              },
+              "brightness": {
+                "min": 0.2173124294598482,
+                "max": 0.27600941620072506
+              },
+              "contrast": {
+                "min": 0.21027970792402112,
+                "max": 0.24594707662792847
+              },
+              "detail": {
+                "min": 0.09118184087239117,
+                "max": 0.12346996817885117
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.025010097448810255,
+            "brightness_top2_minus_top3_max": 0.2745392167341112,
+            "iterations_mean": 6.005681818181818,
+            "iterations_max": 14,
+            "clip_frac_mean": 0.10417521022727273,
+            "clip_frac_max": 0.423259,
+            "psnr_db_mean": 11.410569318181818
+          },
+          "tier3_clear": {
+            "count": 160,
+            "strata": {
+              "indoor": 53,
+              "street": 53,
+              "nature": 54
+            },
+            "regime_counts": {
+              "bijection": 80,
+              "shared_pair": 80
+            },
+            "quadrant_distribution": {
+              "redness": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              },
+              "brightness": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              },
+              "contrast": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              },
+              "detail": {
+                "top_left": 40,
+                "top_right": 40,
+                "bottom_left": 40,
+                "bottom_right": 40
+              }
+            },
+            "achieved_margin_ranges": {
+              "redness": {
+                "min": 0.3171854787922114,
+                "max": 0.37978515625000003
+              },
+              "brightness": {
+                "min": 0.31646887911794486,
+                "max": 0.3834716253223295
+              },
+              "contrast": {
+                "min": 0.3000002499700998,
+                "max": 0.35271982898897875
+              },
+              "detail": {
+                "min": 0.14047327220281064,
+                "max": 0.18700508892536563
+              }
+            },
+            "brightness_top2_minus_top3_min": 0.02598326915998604,
+            "brightness_top2_minus_top3_max": 0.27120083054619415,
+            "iterations_mean": 19.38125,
+            "iterations_max": 72,
+            "clip_frac_mean": 0.24266021875,
+            "clip_frac_max": 0.387058,
+            "psnr_db_mean": 8.46241625
+          }
+        }
+      }
+    }
+  },
+  "dev_448_vs_768_flips": {
+    "natural_448": {
+      "images": 128,
+      "any_feature_flip_count": 16,
+      "any_feature_flip_rate": 0.125,
+      "flips_by_feature": {
+        "redness": 0,
+        "brightness": 0,
+        "contrast": 1,
+        "detail": 15
+      },
+      "flip_rates_by_feature": {
+        "redness": 0.0,
+        "brightness": 0.0,
+        "contrast": 0.0078125,
+        "detail": 0.1171875
+      },
+      "ties_448": 0,
+      "joint_comparable_count": 125
+    },
+    "controlled_448": {
+      "images": 128,
+      "any_feature_flip_count": 0,
+      "any_feature_flip_rate": 0.0,
+      "flips_by_feature": {
+        "redness": 0,
+        "brightness": 0,
+        "contrast": 0,
+        "detail": 0
+      },
+      "flip_rates_by_feature": {
+        "redness": 0.0,
+        "brightness": 0.0,
+        "contrast": 0.0,
+        "detail": 0.0
+      },
+      "ties_448": 0,
+      "joint_comparable_count": 128
+    }
+  },
+  "preprocessor_verification": {
+    "natural_768": {
+      "images": 1184,
+      "joint_comparable_count": 1184,
+      "excluded_count": 0,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 1184,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          576
+        ],
+        "brightness_rank2_flip_count": 0,
+        "brightness_rank2_tie_count": 0
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 1184,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ],
+        "brightness_rank2_flip_count": 0,
+        "brightness_rank2_tie_count": 0
+      }
+    },
+    "controlled_768": {
+      "images": 1184,
+      "joint_comparable_count": 1184,
+      "excluded_count": 0,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 1184,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          576
+        ],
+        "brightness_rank2_flip_count": 0,
+        "brightness_rank2_tie_count": 0
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 1184,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ],
+        "brightness_rank2_flip_count": 0,
+        "brightness_rank2_tie_count": 0
+      }
+    },
+    "natural_448": {
+      "images": 128,
+      "joint_comparable_count": 125,
+      "excluded_count": 3,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 128,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          196
+        ]
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 0,
+        "flip_count": 3,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ]
+      }
+    },
+    "controlled_448": {
+      "images": 128,
+      "joint_comparable_count": 128,
+      "excluded_count": 0,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 128,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          196
+        ]
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 0,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ]
+      }
+    },
+    "controlled_768_bri2_alt": {
+      "images": 64,
+      "joint_comparable_count": 64,
+      "excluded_count": 0,
+      "qwen38_27b": {
+        "exact_uint8_match_count": 64,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          576
+        ],
+        "brightness_rank2_flip_count": 0,
+        "brightness_rank2_tie_count": 0
+      },
+      "gemma4_12b": {
+        "exact_uint8_match_count": 64,
+        "flip_count": 0,
+        "tie_count": 0,
+        "valid_tokens_set": [
+          256
+        ],
+        "padding_tokens_set": [
+          24
+        ],
+        "brightness_rank2_flip_count": 0,
+        "brightness_rank2_tie_count": 0
+      }
+    }
+  },
+  "tarballs": {},
+  "gate_verdict_allowed": false
+}
