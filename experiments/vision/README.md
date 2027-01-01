@@ -169,9 +169,19 @@ python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_r2/ge
 
 #### 凍結済み `v5_colab_v3_manifest.json` を使って GPU 評価を再現する
 
-研究者は凍結済み `experiments/vision/v5_colab_v3_manifest.json` に記載された `raw_file_sha256` と復号 RGB `uint8` ハッシュ（`rgb_sha256`）および `dev`・`v5_eval` のマークル SHA-256 を検証しながら `/content/colab_v5_images` 配下へ画像を再構成し、次の順で実行します。
+PR #5 オーナーレビューで指摘された6件（`RC 5108257984`、`5108257990`、`5108257993`、`5108258000`、`5108258006`、`5108258011`）への対応として、PR #6 で次の検証処理と復元コマンドが適用されます。
+
+- 抽出層の相対1/4深さ整合（`RC 5108257984`）: `gemma4_12b`（全48層の `layer12` / `decoder_layer12_4x4`）と `qwen38_27b`（全64層の `layer16` / `decoder_layer16_4x4`）の参照層統一および未対応構成での事前停止
+- 抽出前の事前登録票結合（`RC 5108257990`）: 抽出前の `eval_batch_size` 正値・一意宣言検査、および比較開始時・`--verify` 時の `extract_summary_v5_eval.json["prereg_sha256"]` 照合
+- `--verify` の完全性と得点照合（`RC 5108257993`）: 各（画像・属性）での全条件揃い確認、受信側B回答条件での4シフト記録必須化、および単独首位予測と得点の再計算照合
+- 受信側Bトークン列ハッシュ（`RC 5108258000`）: 4属性×4配置の入力ID列とスロット挿入範囲のキャッシュキー化による、受信側指示文変更時の学習済み変換器と採点結果の再計算強制
+- Commons メタデータキャッシュ検証（`RC 5108258006`）: `schema_version=2` 形式での `revisions`・`imageinfo.extmetadata` 必須項目の存在記録および取得失敗・空欄の判別
+- 凍結画像の復元 CLI（`RC 5108258011`）: 下の復元手順を参照
+
+研究者は凍結済み `experiments/vision/v5_colab_v3_manifest.json` を使い、`colab_dataset.py` の `reconstruct-from-manifest` で `/content/colab_v5_images` 配下へ画像を再構成します。既存の出力 PNG を再利用する高速経路では `rgb_sha256` と `oracles` が照合され、原画像から再生成する場合には `raw_file_sha256` も照合されたうえで、完了した分割・課題ごとに `dev_rgb_merkle_sha256` または `v5_eval_rgb_merkle_sha256` が検証されます。収録 `1,088` エントリー中 `974` 件が `download_kind=thumb_1024` の外部 URL を参照し、配信元のバイト列が変化する可能性があるため、再現時はローカルの原画像キャッシュを `--raw-cache-dirs` で指定する手順を推奨します。対象分割や課題を絞る場合は `--splits`・`--tasks`、不足原画像の自動取得を禁止する場合は `--no-fetch-missing-raw` を指定します。再構成後、次の順で実行します。
 
 ```sh
+python -m experiments.vision.colab_dataset reconstruct-from-manifest --manifest experiments/vision/v5_colab_v3_manifest.json --cache-root /content/colab_v5_images --splits train dev
 python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits train dev --gen-batch-size 4 --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
@@ -191,9 +201,10 @@ python -m experiments.vision.colab_v5 --stage bottleneck-compare --exp-id v5c_pr
 記入後、`v5_eval` の抽出・生成（`--prereq-mode bottleneck`）、比較評価、および CPU 照合を実行します。`summary.json` の `schema_version` が `"colab_v5_bottleneck_v1"` である場合、`--verify` により `verify_bottleneck_summary` へ自動で振り分けられます。
 
 ```sh
+python -m experiments.vision.colab_dataset reconstruct-from-manifest --manifest experiments/vision/v5_colab_v3_manifest.json --cache-root /content/colab_v5_images --splits v5_eval
 python -m experiments.vision.colab_v5 --stage extract-and-generate --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits v5_eval --prereq-mode bottleneck --prereg-path /content/runs/preregistration_V5_bottleneck_repro.md --gen-batch-size 4 --derangement-seed 20261231 --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
 python -m experiments.vision.colab_v5 --stage bottleneck-compare --exp-id v5c_pr5 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --out-dir /content/runs/v5_colab --cache-dir /content/bt_cache --task controlled_768 --split v5_eval --prereg-path /content/runs/preregistration_V5_bottleneck_repro.md --eval-batch-size 4 --gen-batch-size 4 --derangement-seed 20261231 --ridge-alpha 1.0
-python -m experiments.vision.colab_v5 --verify <summary.json> --manifest experiments/vision/v5_colab_v3_manifest.json
+python -m experiments.vision.colab_v5 --verify /content/runs/v5_colab/v5c_pr5/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json
 ```
 
 #### `v3` 候補マニフェストを新規に再構築する
@@ -204,5 +215,48 @@ python -m experiments.vision.colab_v5 --verify <summary.json> --manifest experim
 python -m experiments.vision.colab_dataset fetch-v3 --cache-root /content/colab_v5_v3 --base-ledger <v1_raw_candidates.json> --initial-manifest experiments/vision/v5_manifest.json --initial-processed-dir <initial_v5_processed_448_dir> --v2-manifest experiments/vision/v5_colab_v2_manifest.json
 python -m experiments.vision.colab_dataset build-v3 --dedup-commons-api --cache-root /content/colab_v5_v3 --base-ledger <v1_raw_candidates.json> --initial-manifest experiments/vision/v5_manifest.json --initial-processed-dir <initial_v5_processed_448_dir> --v2-manifest experiments/vision/v5_colab_v2_manifest.json --v2-cache-root <v2_cache_root> --manifest-out /content/runs/v5_colab_v3_manifest.json --audit-out /content/runs/dataset_audit_v3.json --skip-tarballs
 ```
+
+### PR #6 受信側Bへの入力方法検証（v3 / receiver-input-eval）を再現する
+
+凍結済み [v5_colab_v3_manifest.json](v5_colab_v3_manifest.json) を使い、`receiver-input-eval` で同一の相対1/4深さ信号に対する受信側Bへの入力方法を比較します。`gemma4_12b`（`v5c_pr6`、`controlled_768`）は[事前登録票](../../records/preregistration_V5_receiver_input_pr6.md)（SHA-256 `03670f732ff23ad82e52363f92ca67c3d3e0710db478603d0072c5e3176c185d`）に沿って実施・検証済みであり、実測結果は[実測報告](../../records/visual_v5_receiver_input_pr6.md)、[summary.json](../../results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json)、および[外部レビュー対応記録](../../records/reviews/pr6_triage.md)に記録されています（`gate_verdict_allowed=false`）。一方、`qwen38_27b`（全64層）は未実施の計画であり、相対1/4深さ制約（`4 * capture_layers_1based[0] == num_hidden_layers`。`gemma4_12b` の48層では `layer12`、`qwen38_27b` の64層では `layer16` / `decoder_layer16_4x4`）を満たす設定と、`Qwen/Qwen3.8-27B` の BF16 重み `55,563,006,776` B に対して85%規則下限を満たす `65,368,243,266` B 以上の VRAM を備える GPU 確保が開始条件となります。
+
+アーム名の `pred16_*` は、`4属性×4領域` の丸め後6桁予測スカラー値16個を指し、Qwen 第16層信号を表す `layer16_*` とは区別します。`receiver-input-eval --split dev` では、Step 1 の自己埋め込み等価検査が開始条件（`shift_level_answer_agreement_rate >= 0.99` かつ `question_level_debiased_answer_agreement_rate >= 0.99`）として強制され、未達の場合は Step 2 の変換器学習前に `RuntimeError` で停止されます。`v5_eval` の実行では、`dev_receiver_input_selection.json` がこの開始条件を満たしていることが必須です。なお `dev` 群は早期停止と条件選定にも使われるため、`dev` の正答率は楽観的に偏る可能性があります。
+
+#### 凍結済みの `v5c_pr6` 記録を CPU で照合する
+
+```sh
+python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json
+```
+
+#### GPU 評価を新規に再実行する
+
+凍結済みの記録を上書きしないよう、作業用の `--out-dir` と `--prereg-path` を指定してください。研究者は前節の `reconstruct-from-manifest`（`--splits train dev`）を実行した後、次のコマンドで `preflight`・`start-check`、信号のみの抽出（`--signals-only`）、および `dev` 評価を実行します。
+
+```sh
+python -m experiments.vision.colab_v5 --stage preflight --exp-id v5c_pr6 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage start-check --exp-id v5c_pr6 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage extract-and-generate --signals-only --exp-id v5c_pr6 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits train dev --prereq-mode receiver-input --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage print-derangement-sha --manifest experiments/vision/v5_colab_v3_manifest.json --task controlled_768 --split v5_eval --derangement-seed 20261231
+python -m experiments.vision.colab_v5 --stage receiver-input-eval --exp-id v5c_pr6 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --out-dir /content/runs/v5_colab --cache-dir /content/bt_cache --task controlled_768 --split dev --eval-batch-size 4 --derangement-seed 20261231 --ridge-alpha 1.0
+```
+
+`dev` 段階の完了後、`v5_eval` を開く前に研究者は作業用の事前登録票（LF 改行）へ次の項目を記入してコミットし、凍結したうえで `v5_eval` へ進みます。
+
+- `manifest_sha256`、`dev_start_check.json` の SHA-256、`dev_receiver_input_selection.json` の SHA-256
+- 凍結した `continuous_mappers_<model_key>_<task>.pt` および `ridge_probe_<model_key>_<task>.pt` の SHA-256
+- `ridge_alpha=1.0` および `eval_batch_size=4`
+- `derangement_seed=20261231` と `derangement_map_sha256`
+- 丸め規則（`ja_6dec_half_even_signed`）および比較数（`bonferroni_m=8`）
+- 評価対象アーム名、および診断用の選定要約としての `best_continuous_arm`・`best_continuous_swapped_arm`（8件の対応比較には `pred16_linear_slots_to_b` と `pred16_mlp_slots_to_b` の双方を保持）
+
+事前登録票のコミット後、研究者は前節の `reconstruct-from-manifest`（`--splits v5_eval`）を実行し、続いて `v5_eval` の信号抽出（`--signals-only --prereq-mode receiver-input`）、`receiver-input-eval` 評価、および CPU 照合を実行します。
+
+```sh
+python -m experiments.vision.colab_v5 --stage extract-and-generate --signals-only --exp-id v5c_pr6 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --task controlled_768 --splits v5_eval --prereq-mode receiver-input --prereg-path /content/runs/preregistration_V5_receiver_input_repro.md --derangement-seed 20261231 --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --cache-dir /content/bt_cache --out-dir /content/runs/v5_colab
+python -m experiments.vision.colab_v5 --stage receiver-input-eval --exp-id v5c_pr6 --model-key gemma4_12b --model-dir /content/models/gemma4_12b --manifest experiments/vision/v5_colab_v3_manifest.json --image-dir /content/colab_v5_images --out-dir /content/runs/v5_colab --cache-dir /content/bt_cache --task controlled_768 --split v5_eval --prereg-path /content/runs/preregistration_V5_receiver_input_repro.md --eval-batch-size 4 --derangement-seed 20261231 --ridge-alpha 1.0
+python -m experiments.vision.colab_v5 --verify /content/runs/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json --manifest experiments/vision/v5_colab_v3_manifest.json
+```
+
+この検証は4属性の単射的な加工刺激と単一の凍結受信側 B を対象とするため、自然言語一般の表現容量上限や他モデル・無加工写真への一般化は判断できません。
 
 [TransformersのQwen3-VL仕様](https://huggingface.co/docs/transformers/model_doc/qwen3_vl)、[配布元の2Bの設定](https://huggingface.co/Qwen/Qwen3-VL-2B-Instruct/blob/89644892e4d85e24eaac8bacfd4f463576704203/config.json)、[4Bの設定](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct/blob/ebb281ec70b05090aa6165b016eac8ec08e71b17/config.json)、[PR #4 外部レビュー対応記録](../../records/reviews/pr4_triage.md)、および[PR #5 外部レビュー対応記録](../../records/reviews/pr5_triage.md)を参照してください。

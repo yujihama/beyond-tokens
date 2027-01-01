@@ -523,6 +523,881 @@ class TestCommonsMetadataCacheAndMerkle(unittest.TestCase):
         self.assertEqual(h1, h2)
         self.assertEqual(len(h1), 64)
 
+    def test_legacy_empty_commons_cache_triggers_refetch_and_schema_v2(self) -> None:
+        calls: list[str] = []
+
+        def valid_empty_api(params: dict[str, str]) -> dict[str, object]:
+            calls.append(params["pageids"])
+            return {
+                "query": {
+                    "pages": [
+                        {
+                            "pageid": 42,
+                            "title": "File:Legacy.jpg",
+                            "revisions": [{"slots": {"main": {"content": ""}}}],
+                            "imageinfo": [{"extmetadata": {}}],
+                        }
+                    ]
+                }
+            }
+
+        def unverified_api(params: dict[str, str]) -> dict[str, object]:
+            return {
+                "query": {
+                    "pages": [
+                        {
+                            "pageid": 42,
+                            "title": "File:Legacy.jpg",
+                            "revisions": [{}],
+                            "imageinfo": [{}],
+                        }
+                    ]
+                }
+            }
+
+        legacy_payload = {
+            "schema_version": 1,
+            "pages": {
+                "42": {
+                    "pageid": 42,
+                    "title": "File:Legacy.jpg",
+                    "missing": False,
+                    "wikitext": "",
+                    "extmetadata": {},
+                }
+            },
+        }
+        self.assertEqual(
+            cd._validate_complete_commons_metadata([42], legacy_payload["pages"]),
+            [(42, "unverified_empty_legacy_entry")],
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cache_path = Path(tmp) / "legacy.json"
+            cache_path.write_text(json.dumps(legacy_payload) + "\n", encoding="utf-8")
+
+            pages = cd.fetch_commons_metadata(
+                [42], cache_path, sleep_sec=0.0, api_query_fn=valid_empty_api, strict=True
+            )
+            self.assertEqual(calls, ["42"])
+            self.assertTrue(pages["42"]["has_revisions_content"])
+            self.assertTrue(pages["42"]["has_imageinfo_extmetadata"])
+            raw_bytes = cache_path.read_bytes()
+            self.assertNotIn(b"\r", raw_bytes)
+            saved = json.loads(raw_bytes.decode("utf-8"))
+            self.assertEqual(saved["schema_version"], 2)
+            self.assertTrue(saved["pages"]["42"]["has_revisions_content"])
+            self.assertTrue(saved["pages"]["42"]["has_imageinfo_extmetadata"])
+
+            # Second call hits cache with zero API requests and still passes strict=True.
+            pages2 = cd.fetch_commons_metadata(
+                [42], cache_path, sleep_sec=0.0, api_query_fn=valid_empty_api, strict=True
+            )
+            self.assertEqual(calls, ["42"])
+            self.assertEqual(pages2["42"]["wikitext"], "")
+
+            # Legacy cache where API still returns empty revisions=[{}] / imageinfo=[{}] fails closed.
+            bad_cache_path = Path(tmp) / "legacy_still_bad.json"
+            bad_cache_path.write_text(json.dumps(legacy_payload) + "\n", encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "42"):
+                cd.fetch_commons_metadata(
+                    [42], bad_cache_path, sleep_sec=0.0, api_query_fn=unverified_api, strict=True
+                )
+            bad_saved = json.loads(bad_cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(bad_saved["schema_version"], 1)
+            self.assertFalse(bad_saved["pages"]["42"]["has_revisions_content"])
+            self.assertFalse(bad_saved["pages"]["42"]["has_imageinfo_extmetadata"])
+
+            # Mixed cache (1 verified + 1 unverified legacy entry) keeps schema_version=1 on save (strict=False).
+            mixed_cache_path = Path(tmp) / "mixed.json"
+            mixed_cache_path.write_text(
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "pages": {
+                            "99": {
+                                "pageid": 99,
+                                "title": "File:LegacyOther.jpg",
+                                "missing": False,
+                                "wikitext": "",
+                                "extmetadata": {},
+                            }
+                        },
+                    }
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+            cd.fetch_commons_metadata(
+                [42], mixed_cache_path, sleep_sec=0.0, api_query_fn=valid_empty_api, strict=False
+            )
+            mixed_saved = json.loads(mixed_cache_path.read_text(encoding="utf-8"))
+            self.assertEqual(mixed_saved["schema_version"], 1)
+            self.assertTrue(mixed_saved["pages"]["42"]["has_revisions_content"])
+            self.assertTrue(mixed_saved["pages"]["42"]["has_imageinfo_extmetadata"])
+
+    def test_single_sided_empty_legacy_and_non_bool_flags_rejected(self) -> None:
+        cases = [
+            (
+                "missing_extmetadata_flag_empty_em",
+                {
+                    "pageid": 51,
+                    "title": "File:OnlyWiki.jpg",
+                    "missing": False,
+                    "wikitext": "{{Information|description=hello}}",
+                    "extmetadata": {},
+                },
+                51,
+                "missing_imageinfo_extmetadata",
+                lambda p: {
+                    "query": {
+                        "pages": [
+                            {
+                                "pageid": 51,
+                                "title": "File:OnlyWiki.jpg",
+                                "revisions": [{"slots": {"main": {"content": "{{Information|description=hello}}"}}}],
+                                "imageinfo": [{}],
+                            }
+                        ]
+                    }
+                },
+            ),
+            (
+                "missing_revisions_flag_empty_wikitext",
+                {
+                    "pageid": 52,
+                    "title": "File:OnlyEM.jpg",
+                    "missing": False,
+                    "wikitext": "",
+                    "extmetadata": {"Artist": "A"},
+                },
+                52,
+                "missing_revisions_content",
+                lambda p: {
+                    "query": {
+                        "pages": [
+                            {
+                                "pageid": 52,
+                                "title": "File:OnlyEM.jpg",
+                                "revisions": [{}],
+                                "imageinfo": [{"extmetadata": {"Artist": {"value": "A"}}}],
+                            }
+                        ]
+                    }
+                },
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, entry, pid, expected_err, bad_api in cases:
+                self.assertTrue(cd._is_unverified_empty_commons_entry(entry), name)
+                self.assertEqual(
+                    cd._validate_complete_commons_metadata([pid], {str(pid): entry}),
+                    [(pid, "unverified_empty_legacy_entry")],
+                )
+                calls: list[str] = []
+
+                def counting_bad_api(params: dict[str, str], _fn=bad_api, _calls=calls) -> dict[str, object]:
+                    _calls.append(params["pageids"])
+                    return _fn(params)
+
+                cache_path = Path(tmp) / f"{name}.json"
+                cache_path.write_text(
+                    json.dumps({"schema_version": 1, "pages": {str(pid): entry}}) + "\n",
+                    encoding="utf-8",
+                )
+                with self.assertRaisesRegex(RuntimeError, f"{pid}.*{expected_err}"):
+                    cd.fetch_commons_metadata(
+                        [pid], cache_path, sleep_sec=0.0, api_query_fn=counting_bad_api, strict=True
+                    )
+                self.assertEqual(calls, [str(pid)], name)
+
+            # New-format entry with True flags and empty wikitext/extmetadata hits cache without re-fetch.
+            valid_empty_entry = {
+                "pageid": 53,
+                "title": "File:VerifiedEmpty.jpg",
+                "missing": False,
+                "has_revisions_content": True,
+                "has_imageinfo_extmetadata": True,
+                "wikitext": "",
+                "extmetadata": {},
+            }
+            self.assertFalse(cd._is_unverified_empty_commons_entry(valid_empty_entry))
+            valid_calls: list[str] = []
+            valid_cache = Path(tmp) / "verified_empty.json"
+            valid_cache.write_text(
+                json.dumps({"schema_version": 2, "pages": {"53": valid_empty_entry}}) + "\n",
+                encoding="utf-8",
+            )
+            cd.fetch_commons_metadata(
+                [53],
+                valid_cache,
+                sleep_sec=0.0,
+                api_query_fn=lambda p: (valid_calls.append(p["pageids"]), {})[1],
+                strict=True,
+            )
+            self.assertEqual(valid_calls, [])
+
+            # Non-bool values (None, "yes") must be rejected and trigger re-fetch.
+            for bad_val in (None, "yes"):
+                bad_entry = {
+                    **valid_empty_entry,
+                    "pageid": 54,
+                    "has_revisions_content": bad_val,
+                }
+                self.assertTrue(cd._is_unverified_empty_commons_entry(bad_entry))
+                self.assertEqual(
+                    cd._validate_complete_commons_metadata([54], {"54": bad_entry}),
+                    [(54, "unverified_empty_legacy_entry")],
+                )
+
+
+class TestReconstructFromManifest(unittest.TestCase):
+    @staticmethod
+    def _make_synthetic_raw_png(path: Path, *, offset: int) -> str:
+        import numpy as np
+        from PIL import Image
+
+        side = 800
+        yi, xi = np.mgrid[0:side, 0:side]
+        yy, xx = yi.astype(np.float32), xi.astype(np.float32)
+        arr = np.zeros((side, side, 3), dtype=np.uint8)
+        arr[..., 0] = np.clip(40 + (xx * 180.0 / side) + ((yy + offset) % 29), 0, 255).astype(np.uint8)
+        arr[..., 1] = np.clip(50 + (yy * 160.0 / side) + ((xx * 3 + offset) % 23), 0, 255).astype(np.uint8)
+        arr[..., 2] = np.clip(60 + ((xx + yy) * 85.0 / side) + ((xi ^ yi) % 19) + offset, 0, 255).astype(np.uint8)
+        img = Image.fromarray(arr, mode="RGB")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        return cd._save_lossless_png(img, path)
+
+    def _build_two_parent_fixture(self, root: Path) -> tuple[Path, Path, dict[str, bytes]]:
+        import numpy as np
+        from PIL import Image, ImageOps
+        from experiments.vision import preflight
+
+        raw_dir = root / "raw_src"
+        build_dir = root / "build_src"
+        seed = 2026123199
+        specs = [
+            {
+                "split": "dev",
+                "stratum": "indoor",
+                "parent_id": "P_syn_dev_indoor_000",
+                "pageid": 90001,
+                "mirrored": False,
+                "tier": "tier2_moderate",
+                "perm": {
+                    "redness": "top_left",
+                    "brightness": "top_right",
+                    "contrast": "bottom_left",
+                    "detail": "bottom_right",
+                },
+                "offset": 3,
+            },
+            {
+                "split": "v5_eval",
+                "stratum": "street",
+                "parent_id": "P_syn_v5_eval_street_000",
+                "pageid": 90002,
+                "mirrored": True,
+                "tier": "tier1_subtle",
+                "perm": {
+                    "redness": "bottom_right",
+                    "brightness": "bottom_left",
+                    "contrast": "top_right",
+                    "detail": "top_left",
+                },
+                "offset": 17,
+            },
+        ]
+
+        entries: list[dict[str, object]] = []
+        dev_hashes: dict[str, dict[str, str]] = {t: {} for t in ("natural_768", "controlled_768", "natural_448", "controlled_448")}
+        eval_hashes: dict[str, dict[str, str]] = {t: {} for t in ("natural_768", "controlled_768")}
+        raw_bytes_by_url: dict[str, bytes] = {}
+
+        for sp in specs:
+            raw_path = raw_dir / f"{sp['pageid']}_sample.png"
+            raw_sha = self._make_synthetic_raw_png(raw_path, offset=int(sp["offset"]))
+            dl_url = f"https://example.invalid/{sp['pageid']}_sample.png"
+            raw_bytes_by_url[dl_url] = raw_path.read_bytes()
+
+            crop_sq = cd.load_validated_srgb_rgb(
+                raw_path, side=None, min_side=cd.IMAGE_SIDE_MAIN, max_aspect=cd.MAX_ASPECT_RATIO, center_square=True
+            )
+            if sp["mirrored"]:
+                crop_sq = ImageOps.mirror(crop_sq)
+            crop_sq.info.pop("icc_profile", None)
+            nat_768 = crop_sq.resize((cd.IMAGE_SIDE_MAIN, cd.IMAGE_SIDE_MAIN), Image.Resampling.BICUBIC)
+            nat_768.info.pop("icc_profile", None)
+            ctrl_768, _, ctrl_meta = cd.build_controlled_stimulus(
+                nat_768, sp["perm"], str(sp["tier"]), str(sp["parent_id"]), seed, stimulus_version="v2"
+            )
+
+            task_imgs = {
+                "natural_768": (nat_768, f"natural_768/{sp['parent_id']}_n768.png", f"{sp['parent_id']}_n768", None),
+                "controlled_768": (ctrl_768, f"controlled_768/{sp['parent_id']}_c768.png", f"{sp['parent_id']}_c768", ctrl_meta),
+            }
+            if sp["split"] == "dev":
+                nat_448 = crop_sq.resize((cd.IMAGE_SIDE_DEV_SMALL, cd.IMAGE_SIDE_DEV_SMALL), Image.Resampling.BICUBIC)
+                nat_448.info.pop("icc_profile", None)
+                ctrl_448 = ctrl_768.resize((cd.IMAGE_SIDE_DEV_SMALL, cd.IMAGE_SIDE_DEV_SMALL), Image.Resampling.BICUBIC)
+                ctrl_448.info.pop("icc_profile", None)
+                task_imgs["natural_448"] = (nat_448, f"natural_448/{sp['parent_id']}_n448.png", f"{sp['parent_id']}_n448", None)
+                task_imgs["controlled_448"] = (
+                    ctrl_448,
+                    f"controlled_448/{sp['parent_id']}_c448.png",
+                    f"{sp['parent_id']}_c448",
+                    {"assigned_permutation": dict(sp["perm"]), "tier": sp["tier"], "stimulus_version": "v2"},
+                )
+
+            for task, (img, relpath, child_id, edit_meta) in task_imgs.items():
+                out_path = build_dir / relpath
+                png_sha = cd._save_lossless_png(img, out_path)
+                with Image.open(out_path) as im_chk:
+                    arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+                rgb_sha = cd._sha256_bytes(arr.tobytes())
+                oracle = preflight.quadrant_pixel_features(arr)
+                if sp["split"] == "dev":
+                    dev_hashes[task][child_id] = rgb_sha
+                else:
+                    eval_hashes[task][child_id] = rgb_sha
+                entries.append(
+                    {
+                        "parent_id": sp["parent_id"],
+                        "child_id": child_id,
+                        "split": sp["split"],
+                        "stratum": sp["stratum"],
+                        "task": task,
+                        "margin_tier": sp["tier"],
+                        "wikimedia_pageid": sp["pageid"],
+                        "download_url": dl_url,
+                        "download_kind": "original",
+                        "mime": "image/png",
+                        "raw_file_sha256": raw_sha,
+                        "mirrored": sp["mirrored"],
+                        "relpath": relpath,
+                        "png_sha256": png_sha,
+                        "rgb_sha256": rgb_sha,
+                        "edit_meta": edit_meta,
+                        "oracles": oracle,
+                    }
+                )
+
+        manifest_path = root / "synthetic_manifest.json"
+        manifest = {
+            "schema_version": 2,
+            "stimulus_version": "v2",
+            "seed": seed,
+            "image_side_main": cd.IMAGE_SIDE_MAIN,
+            "image_side_dev_small": cd.IMAGE_SIDE_DEV_SMALL,
+            "dev_rgb_merkle_sha256": {t: cd.canonical_rgb_merkle_sha256(d) for t, d in dev_hashes.items()},
+            "v5_eval_rgb_merkle_sha256": {t: cd.canonical_rgb_merkle_sha256(d) for t, d in eval_hashes.items()},
+            "entries": entries,
+        }
+        cd._write_json_lf(manifest_path, manifest)
+        return manifest_path, raw_dir, raw_bytes_by_url
+
+    def test_reconstruct_from_manifest_cli_reuse_download_and_tamper_guards(self) -> None:
+        import contextlib
+        import io
+        import shutil
+        import numpy as np
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_dir, raw_bytes_by_url = self._build_two_parent_fixture(root)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            out_root = root / "recon_out"
+            res = cd.reconstruct_from_manifest(
+                manifest_path,
+                out_root,
+                raw_cache_dirs=[raw_dir],
+                fetch_missing_raw=False,
+                sleep_sec=0.0,
+            )
+            self.assertEqual(res["total_requested"], 6)
+            self.assertEqual(res["rebuilt_entries"], 6)
+            self.assertEqual(res["reused_entries"], 0)
+            self.assertEqual(res["downloaded_raw_files"], 0)
+            self.assertFalse(res["gate_verdict_allowed"])
+            self.assertEqual(res["verified_merkle_roots"]["dev_rgb_merkle_sha256"], manifest["dev_rgb_merkle_sha256"])
+            self.assertEqual(res["verified_merkle_roots"]["v5_eval_rgb_merkle_sha256"], manifest["v5_eval_rgb_merkle_sha256"])
+            for entry in manifest["entries"]:
+                with Image.open(out_root / entry["relpath"]) as im_chk:
+                    arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+                self.assertEqual(cd._sha256_bytes(arr.tobytes()), entry["rgb_sha256"])
+
+            # Subset task reconstruction (only controlled_448) accesses controlled_768 edit_meta.
+            subset_root = root / "recon_subset"
+            subset_res = cd.reconstruct_from_manifest(
+                manifest_path,
+                subset_root,
+                raw_cache_dirs=[raw_dir],
+                splits=["dev"],
+                tasks=["controlled_448"],
+                fetch_missing_raw=False,
+                sleep_sec=0.0,
+            )
+            self.assertEqual(subset_res["total_requested"], 1)
+            self.assertEqual(subset_res["rebuilt_entries"], 1)
+            self.assertEqual(
+                subset_res["verified_merkle_roots"],
+                {"dev_rgb_merkle_sha256": {"controlled_448": manifest["dev_rgb_merkle_sha256"]["controlled_448"]}},
+            )
+
+            # Empty filter raises ValueError.
+            with self.assertRaises(ValueError):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    root / "recon_empty",
+                    splits=["v5_eval"],
+                    tasks=["natural_448"],
+                    fetch_missing_raw=False,
+                )
+
+            # Tampered local raw bytes raise RuntimeError when fetch_missing_raw=False.
+            tampered_raw = root / "tampered_raw"
+            shutil.copytree(raw_dir, tampered_raw)
+            first_raw = next(tampered_raw.glob("90001_*"))
+            first_raw.write_bytes(first_raw.read_bytes() + b"tampered")
+            with self.assertRaisesRegex(RuntimeError, "SHA-256 mismatch"):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    root / "recon_tampered_raw",
+                    raw_cache_dirs=[tampered_raw],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+            # Tampered manifest rgb_sha256 raises RuntimeError.
+            tampered_manifest = json.loads(json.dumps(manifest))
+            tampered_manifest["entries"][0]["rgb_sha256"] = "0" * 64
+            tampered_manifest_path = root / "tampered_manifest.json"
+            cd._write_json_lf(tampered_manifest_path, tampered_manifest)
+            with self.assertRaisesRegex(RuntimeError, "RGB SHA-256 mismatch"):
+                cd.reconstruct_from_manifest(
+                    tampered_manifest_path,
+                    root / "recon_tampered_manifest",
+                    raw_cache_dirs=[raw_dir],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+            # Tampered Merkle root in manifest raises RuntimeError even when PNGs match.
+            tampered_merkle = json.loads(json.dumps(manifest))
+            tampered_merkle["dev_rgb_merkle_sha256"]["natural_768"] = "f" * 64
+            tampered_merkle_path = root / "tampered_merkle.json"
+            cd._write_json_lf(tampered_merkle_path, tampered_merkle)
+            with self.assertRaisesRegex(RuntimeError, "Merkle SHA-256 mismatch"):
+                cd.reconstruct_from_manifest(
+                    tampered_merkle_path,
+                    out_root,
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+            # Download path succeeds with valid bytes and fails closed on tampered downloaded bytes.
+            dl_root = root / "recon_dl"
+            dl_res = cd.reconstruct_from_manifest(
+                manifest_path,
+                dl_root,
+                fetch_missing_raw=True,
+                sleep_sec=0.0,
+                download_fn=lambda url: raw_bytes_by_url[url],
+            )
+            self.assertEqual(dl_res["downloaded_raw_files"], 2)
+            self.assertEqual(dl_res["rebuilt_entries"], 6)
+
+            bad_dl_root = root / "recon_bad_dl"
+            with self.assertRaisesRegex(RuntimeError, "Downloaded raw file SHA-256 mismatch"):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    bad_dl_root,
+                    fetch_missing_raw=True,
+                    sleep_sec=0.0,
+                    download_fn=lambda url: b"corrupt",
+                )
+            self.assertEqual(list((bad_dl_root / "raw").glob("*")), [])
+
+            # Remove raw_dir completely: missing out_root raises FileNotFoundError, existing out_root reuses via CLI.
+            shutil.rmtree(raw_dir)
+            with self.assertRaises(FileNotFoundError):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    root / "recon_missing",
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                cd.main(
+                    [
+                        "reconstruct-from-manifest",
+                        "--manifest",
+                        str(manifest_path),
+                        "--cache-root",
+                        str(out_root),
+                        "--no-fetch-missing-raw",
+                    ]
+                )
+            cli_res = json.loads(stdout_buf.getvalue())
+            self.assertEqual(cli_res["total_requested"], 6)
+            self.assertEqual(cli_res["rebuilt_entries"], 0)
+            self.assertEqual(cli_res["reused_entries"], 6)
+            self.assertEqual(cli_res["verified_merkle_roots"]["dev_rgb_merkle_sha256"], manifest["dev_rgb_merkle_sha256"])
+            self.assertEqual(cli_res["verified_merkle_roots"]["v5_eval_rgb_merkle_sha256"], manifest["v5_eval_rgb_merkle_sha256"])
+
+    def test_reconstruct_full_scan_handles_multiple_non_pageid_filenames(self) -> None:
+        import contextlib
+        import io
+        import shutil
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_dir, _ = self._build_two_parent_fixture(root)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            renamed_raw = root / "arbitrary_raw"
+            renamed_raw.mkdir()
+            shutil.copy2(next(raw_dir.glob("90001_*")), renamed_raw / "custom_alpha.bin")
+            shutil.copy2(next(raw_dir.glob("90002_*")), renamed_raw / "custom_beta.bin")
+            shutil.rmtree(raw_dir)
+
+            out_root = root / "recon_arbitrary"
+            stdout_buf = io.StringIO()
+            with contextlib.redirect_stdout(stdout_buf):
+                cd.main(
+                    [
+                        "reconstruct-from-manifest",
+                        "--manifest",
+                        str(manifest_path),
+                        "--cache-root",
+                        str(out_root),
+                        "--raw-cache-dirs",
+                        str(renamed_raw),
+                        "--no-fetch-missing-raw",
+                    ]
+                )
+            cli_res = json.loads(stdout_buf.getvalue())
+            self.assertEqual(cli_res["total_requested"], 6)
+            self.assertEqual(cli_res["rebuilt_entries"], 6)
+            self.assertEqual(cli_res["reused_entries"], 0)
+            self.assertEqual(cli_res["downloaded_raw_files"], 0)
+            self.assertEqual(cli_res["verified_merkle_roots"]["dev_rgb_merkle_sha256"], manifest["dev_rgb_merkle_sha256"])
+            self.assertEqual(cli_res["verified_merkle_roots"]["v5_eval_rgb_merkle_sha256"], manifest["v5_eval_rgb_merkle_sha256"])
+
+    def test_reconstruct_rejects_path_traversal_and_unverified_merkle_on_full_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_dir, _ = self._build_two_parent_fixture(root)
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+            for bad_rel in ("../escape.png", "", str(root / "abs.png")):
+                bad_m = json.loads(json.dumps(manifest))
+                bad_m["entries"][0]["relpath"] = bad_rel
+                bad_m_path = root / "bad_rel_manifest.json"
+                cd._write_json_lf(bad_m_path, bad_m)
+                with self.assertRaises(ValueError, msg=bad_rel):
+                    cd.reconstruct_from_manifest(
+                        bad_m_path,
+                        root / "recon_escape",
+                        raw_cache_dirs=[raw_dir],
+                        fetch_missing_raw=False,
+                        sleep_sec=0.0,
+                    )
+
+            # Unfiltered reconstruction raises RuntimeError if a manifest Merkle root has zero matching entries.
+            missing_task_m = json.loads(json.dumps(manifest))
+            missing_task_m["entries"] = [
+                e for e in missing_task_m["entries"] if not (e["split"] == "dev" and e["task"] == "natural_448")
+            ]
+            missing_task_path = root / "missing_task_manifest.json"
+            cd._write_json_lf(missing_task_path, missing_task_m)
+            with self.assertRaisesRegex(RuntimeError, "Unfiltered reconstruction skipped Merkle verification"):
+                cd.reconstruct_from_manifest(
+                    missing_task_path,
+                    root / "recon_missing_task",
+                    raw_cache_dirs=[raw_dir],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+            # Deleting v5_eval_rgb_merkle_sha256 or its controlled_768 key fails closed.
+            no_eval_merkle_m = json.loads(json.dumps(manifest))
+            del no_eval_merkle_m["v5_eval_rgb_merkle_sha256"]
+            no_eval_merkle_path = root / "no_eval_merkle_manifest.json"
+            cd._write_json_lf(no_eval_merkle_path, no_eval_merkle_m)
+            with self.assertRaisesRegex(RuntimeError, "Manifest missing v5_eval_rgb_merkle_sha256"):
+                cd.reconstruct_from_manifest(
+                    no_eval_merkle_path,
+                    root / "recon_no_eval_merkle",
+                    raw_cache_dirs=[raw_dir],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+            no_ctrl_key_m = json.loads(json.dumps(manifest))
+            del no_ctrl_key_m["v5_eval_rgb_merkle_sha256"]["controlled_768"]
+            no_ctrl_key_path = root / "no_ctrl_key_manifest.json"
+            cd._write_json_lf(no_ctrl_key_path, no_ctrl_key_m)
+            with self.assertRaisesRegex(RuntimeError, r"Manifest missing v5_eval_rgb_merkle_sha256\['controlled_768'\]"):
+                cd.reconstruct_from_manifest(
+                    no_ctrl_key_path,
+                    root / "recon_no_ctrl_key",
+                    raw_cache_dirs=[raw_dir],
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+
+    @staticmethod
+    def _build_single_jpeg_fixture(
+        root: Path,
+        *,
+        pageid: int = 59495275,
+        stratum: str = "indoor",
+    ) -> tuple[Path, bytes, str]:
+        import numpy as np
+        from PIL import Image
+        from experiments.vision import preflight
+
+        src_dir = root / "jpeg_src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = src_dir / f"{pageid}_sample.jpg"
+        side = 800
+        yi, xi = np.mgrid[0:side, 0:side]
+        yy, xx = yi.astype(np.float32), xi.astype(np.float32)
+        arr = np.zeros((side, side, 3), dtype=np.uint8)
+        arr[..., 0] = np.clip(35 + (xx * 185.0 / side) + ((yy + 7) % 29), 0, 255).astype(np.uint8)
+        arr[..., 1] = np.clip(45 + (yy * 165.0 / side) + ((xx * 3 + 7) % 23), 0, 255).astype(np.uint8)
+        arr[..., 2] = np.clip(55 + ((xx + yy) * 90.0 / side) + ((xi ^ yi) % 19) + 7, 0, 255).astype(np.uint8)
+        Image.fromarray(arr, mode="RGB").save(raw_path, format="JPEG", quality=95)
+        raw_bytes = raw_path.read_bytes()
+        raw_sha = cd._sha256_bytes(raw_bytes)
+
+        seed = 2026123199
+        parent_id = f"P_syn_v5_eval_{stratum}_000"
+        perm = {
+            "redness": "top_left",
+            "brightness": "top_right",
+            "contrast": "bottom_left",
+            "detail": "bottom_right",
+        }
+        tier = "tier2_moderate"
+        crop_sq = cd.load_validated_srgb_rgb(
+            raw_path, side=None, min_side=cd.IMAGE_SIDE_MAIN, max_aspect=cd.MAX_ASPECT_RATIO, center_square=True
+        )
+        crop_sq.info.pop("icc_profile", None)
+        nat_768 = crop_sq.resize((cd.IMAGE_SIDE_MAIN, cd.IMAGE_SIDE_MAIN), Image.Resampling.BICUBIC)
+        nat_768.info.pop("icc_profile", None)
+        ctrl_768, _, ctrl_meta = cd.build_controlled_stimulus(
+            nat_768, perm, tier, parent_id, seed, stimulus_version="v2"
+        )
+
+        dl_url = f"https://example.invalid/{pageid}_sample.jpg"
+        build_dir = root / "jpeg_build"
+        entries: list[dict[str, object]] = []
+        eval_hashes: dict[str, dict[str, str]] = {"natural_768": {}, "controlled_768": {}}
+        for task, img, relpath, child_id, edit_meta in (
+            ("natural_768", nat_768, f"natural_768/{parent_id}_n768.png", f"{parent_id}_n768", None),
+            ("controlled_768", ctrl_768, f"controlled_768/{parent_id}_c768.png", f"{parent_id}_c768", ctrl_meta),
+        ):
+            out_path = build_dir / relpath
+            png_sha = cd._save_lossless_png(img, out_path)
+            with Image.open(out_path) as im_chk:
+                out_arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+            rgb_sha = cd._sha256_bytes(out_arr.tobytes())
+            eval_hashes[task][child_id] = rgb_sha
+            entries.append(
+                {
+                    "parent_id": parent_id,
+                    "child_id": child_id,
+                    "split": "v5_eval",
+                    "stratum": stratum,
+                    "task": task,
+                    "margin_tier": tier,
+                    "wikimedia_pageid": pageid,
+                    "download_url": dl_url,
+                    "download_kind": "thumb_1024",
+                    "mime": "image/jpeg",
+                    "raw_file_sha256": raw_sha,
+                    "mirrored": False,
+                    "relpath": relpath,
+                    "png_sha256": png_sha,
+                    "rgb_sha256": rgb_sha,
+                    "edit_meta": edit_meta,
+                    "oracles": preflight.quadrant_pixel_features(out_arr),
+                }
+            )
+
+        manifest_path = root / "synthetic_jpg_manifest.json"
+        manifest = {
+            "schema_version": 2,
+            "stimulus_version": "v2",
+            "seed": seed,
+            "image_side_main": cd.IMAGE_SIDE_MAIN,
+            "image_side_dev_small": cd.IMAGE_SIDE_DEV_SMALL,
+            "v5_eval_rgb_merkle_sha256": {t: cd.canonical_rgb_merkle_sha256(d) for t, d in eval_hashes.items()},
+            "entries": entries,
+        }
+        cd._write_json_lf(manifest_path, manifest)
+        return manifest_path, raw_bytes, raw_sha
+
+    def test_reconstruct_download_mismatch_preserves_existing_raw_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, _raw_bytes, _raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_mismatch"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            existing_path = raw_dir / "indoor_59495275.jpg"
+            original_bytes = b"existing-different-version-jpg-bytes"
+            existing_path.write_bytes(original_bytes)
+
+            with self.assertRaisesRegex(RuntimeError, "Downloaded raw file SHA-256 mismatch"):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    out_root,
+                    fetch_missing_raw=True,
+                    sleep_sec=0.0,
+                    download_fn=lambda url: b"corrupt-download-bytes",
+                )
+            self.assertEqual(existing_path.read_bytes(), original_bytes)
+            self.assertEqual(sorted(p.name for p in raw_dir.iterdir()), ["indoor_59495275.jpg"])
+
+    def test_reconstruct_download_collision_uses_sha12_and_fast_glob_rediscovery(self) -> None:
+        import shutil
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_bytes, raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_sha12"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            existing_path = raw_dir / "indoor_59495275.jpg"
+            original_bytes = b"existing-different-version-jpg-bytes"
+            existing_path.write_bytes(original_bytes)
+
+            res = cd.reconstruct_from_manifest(
+                manifest_path,
+                out_root,
+                fetch_missing_raw=True,
+                sleep_sec=0.0,
+                download_fn=lambda url: raw_bytes,
+            )
+            self.assertEqual(res["downloaded_raw_files"], 1)
+            self.assertEqual(res["rebuilt_entries"], 2)
+            self.assertEqual(res["reused_entries"], 0)
+            self.assertEqual(existing_path.read_bytes(), original_bytes)
+            sha12_path = raw_dir / f"indoor_59495275_{raw_sha[:12]}.jpg"
+            self.assertTrue(sha12_path.is_file())
+            self.assertEqual(cd._sha256_file(sha12_path), raw_sha)
+            self.assertEqual(
+                sorted(p.name for p in raw_dir.iterdir()),
+                sorted(["indoor_59495275.jpg", sha12_path.name]),
+            )
+
+            shutil.rmtree(out_root / "natural_768")
+            shutil.rmtree(out_root / "controlled_768")
+            raw_dir_resolved = raw_dir.resolve()
+            real_iterdir = Path.iterdir
+            scanned_raw: list[Path] = []
+
+            def guarded_iterdir(path_self: Path):
+                if path_self.resolve() == raw_dir_resolved:
+                    scanned_raw.append(path_self)
+                return real_iterdir(path_self)
+
+            with mock.patch.object(Path, "iterdir", autospec=True, side_effect=guarded_iterdir):
+                res2 = cd.reconstruct_from_manifest(
+                    manifest_path,
+                    out_root,
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+            self.assertEqual(scanned_raw, [])
+            self.assertEqual(res2["downloaded_raw_files"], 0)
+            self.assertEqual(res2["rebuilt_entries"], 2)
+            self.assertEqual(res2["reused_entries"], 0)
+            self.assertEqual(existing_path.read_bytes(), original_bytes)
+
+    def test_reconstruct_download_double_collision_falls_back_to_sha64(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_bytes, raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_sha64"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            base_path = raw_dir / "indoor_59495275.jpg"
+            sha12_path = raw_dir / f"indoor_59495275_{raw_sha[:12]}.jpg"
+            orig_base = b"existing-base-collision"
+            orig_sha12 = b"existing-sha12-collision"
+            base_path.write_bytes(orig_base)
+            sha12_path.write_bytes(orig_sha12)
+
+            res = cd.reconstruct_from_manifest(
+                manifest_path,
+                out_root,
+                fetch_missing_raw=True,
+                sleep_sec=0.0,
+                download_fn=lambda url: raw_bytes,
+            )
+            self.assertEqual(res["downloaded_raw_files"], 1)
+            self.assertEqual(res["rebuilt_entries"], 2)
+            self.assertEqual(base_path.read_bytes(), orig_base)
+            self.assertEqual(sha12_path.read_bytes(), orig_sha12)
+            sha64_path = raw_dir / f"indoor_59495275_{raw_sha}.jpg"
+            self.assertTrue(sha64_path.is_file())
+            self.assertEqual(cd._sha256_file(sha64_path), raw_sha)
+            self.assertEqual(
+                sorted(p.name for p in raw_dir.iterdir()),
+                sorted([base_path.name, sha12_path.name, sha64_path.name]),
+            )
+
+    def test_reconstruct_download_triple_collision_raises_runtime_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_bytes, raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_triple"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            base_path = raw_dir / "indoor_59495275.jpg"
+            sha12_path = raw_dir / f"indoor_59495275_{raw_sha[:12]}.jpg"
+            sha64_path = raw_dir / f"indoor_59495275_{raw_sha}.jpg"
+            orig_base = b"existing-base-collision"
+            orig_sha12 = b"existing-sha12-collision"
+            orig_sha64 = b"existing-sha64-collision"
+            base_path.write_bytes(orig_base)
+            sha12_path.write_bytes(orig_sha12)
+            sha64_path.write_bytes(orig_sha64)
+
+            with self.assertRaisesRegex(RuntimeError, "all candidate paths collided"):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    out_root,
+                    fetch_missing_raw=True,
+                    sleep_sec=0.0,
+                    download_fn=lambda url: raw_bytes,
+                )
+            self.assertEqual(base_path.read_bytes(), orig_base)
+            self.assertEqual(sha12_path.read_bytes(), orig_sha12)
+            self.assertEqual(sha64_path.read_bytes(), orig_sha64)
+            self.assertEqual(
+                sorted(p.name for p in raw_dir.iterdir()),
+                sorted([base_path.name, sha12_path.name, sha64_path.name]),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

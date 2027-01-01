@@ -3,12 +3,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 import hashlib
 import io
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -3227,6 +3228,21 @@ def extract_dedup_keys(
     }
 
 
+def _is_unverified_empty_commons_entry(entry: Mapping[str, Any]) -> bool:
+    """Return True if a Commons metadata cache entry lacks proof of fetched revisions/extmetadata."""
+    if "has_revisions_content" in entry:
+        if entry.get("has_revisions_content") is not True:
+            return True
+    elif entry.get("wikitext") == "":
+        return True
+    if "has_imageinfo_extmetadata" in entry:
+        if entry.get("has_imageinfo_extmetadata") is not True:
+            return True
+    elif entry.get("extmetadata") == {}:
+        return True
+    return False
+
+
 def _validate_complete_commons_metadata(
     pageids: list[int] | set[int],
     meta_map: dict[str, dict[str, Any]],
@@ -3250,6 +3266,9 @@ def _validate_complete_commons_metadata(
         if "extmetadata" not in entry or not isinstance(entry.get("extmetadata"), dict):
             bad.append((pid, "missing_extmetadata_key"))
             continue
+        if _is_unverified_empty_commons_entry(entry):
+            bad.append((pid, "unverified_empty_legacy_entry"))
+            continue
     return bad
 
 
@@ -3268,7 +3287,7 @@ def fetch_commons_metadata(
     is missing/omitted, or lacks `revisions`/`imageinfo` metadata.
     """
     query_fn = api_query_fn if api_query_fn is not None else _api_query
-    cache: dict[str, Any] = {"schema_version": 1, "pages": {}, "errors": []}
+    cache: dict[str, Any] = {"schema_version": 2, "pages": {}, "errors": []}
     if cache_path.is_file():
         loaded = json.loads(cache_path.read_text(encoding="utf-8"))
         if isinstance(loaded, dict) and isinstance(loaded.get("pages"), dict):
@@ -3285,6 +3304,8 @@ def fetch_commons_metadata(
         if "wikitext" not in entry or not isinstance(entry.get("wikitext"), str):
             return True
         if "extmetadata" not in entry or not isinstance(entry.get("extmetadata"), dict):
+            return True
+        if _is_unverified_empty_commons_entry(entry):
             return True
         return False
 
@@ -3303,6 +3324,11 @@ def fetch_commons_metadata(
     total_batches = (len(wanted) + batch_size - 1) // batch_size
 
     def _save() -> None:
+        has_unverified = any(
+            (not isinstance(v, Mapping)) or _is_unverified_empty_commons_entry(v)
+            for v in pages_map.values()
+        )
+        cache["schema_version"] = 1 if has_unverified else 2
         cache["errors"] = errors
         cache["page_count"] = len(pages_map)
         _write_json_lf(cache_path, cache)
@@ -3336,6 +3362,8 @@ def fetch_commons_metadata(
                     "title": "",
                     "missing": False,
                     "fetch_error": err_msg,
+                    "has_revisions_content": False,
+                    "has_imageinfo_extmetadata": False,
                     "wikitext": "",
                     "extmetadata": {},
                 }
@@ -3380,6 +3408,8 @@ def fetch_commons_metadata(
                 "pageid": pid,
                 "title": str(page.get("title", "")),
                 "missing": missing,
+                "has_revisions_content": bool(has_rev_content),
+                "has_imageinfo_extmetadata": bool(has_em_mapping),
                 "wikitext": wikitext,
                 "extmetadata": em_clean,
             }
@@ -3401,6 +3431,8 @@ def fetch_commons_metadata(
                     "title": "",
                     "missing": True,
                     "fetch_error": "omitted_from_response",
+                    "has_revisions_content": False,
+                    "has_imageinfo_extmetadata": False,
                     "wikitext": "",
                     "extmetadata": {},
                 }
@@ -5083,6 +5115,373 @@ def build_v3_dataset(
     return audit
 
 
+_RECONSTRUCT_TASKS = ("natural_768", "controlled_768", "natural_448", "controlled_448")
+
+
+def reconstruct_from_manifest(
+    manifest_path: Path,
+    cache_root: Path,
+    *,
+    raw_cache_dirs: Sequence[Path] = (),
+    splits: Sequence[str] | None = None,
+    tasks: Sequence[str] | None = None,
+    fetch_missing_raw: bool = True,
+    sleep_sec: float = 0.15,
+    download_fn=None,
+) -> dict[str, Any]:
+    """Reconstruct dataset PNGs deterministically from a frozen manifest and verify RGB SHA-256, oracles, and Merkle roots."""
+    import numpy as np
+    from PIL import Image, ImageOps
+
+    manifest_path = Path(manifest_path)
+    cache_root = Path(cache_root)
+    manifest_sha256 = _sha256_file(manifest_path)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    seed = int(manifest["seed"])
+    stimulus_version = str(manifest.get("stimulus_version", "v2"))
+    image_side_main = int(manifest.get("image_side_main", IMAGE_SIDE_MAIN))
+    image_side_dev_small = int(manifest.get("image_side_dev_small", IMAGE_SIDE_DEV_SMALL))
+
+    all_entries: list[dict[str, Any]] = list(manifest["entries"])
+    cache_root_resolved = cache_root.resolve()
+
+    def _safe_cache_output_path(relpath_val: Any) -> Path:
+        if not isinstance(relpath_val, str) or not relpath_val.strip():
+            raise ValueError(f"Invalid empty relpath in manifest: {relpath_val!r}")
+        rel_p = Path(relpath_val)
+        if rel_p.is_absolute() or rel_p.drive or rel_p.root:
+            raise ValueError(f"Absolute relpath not allowed in manifest: {relpath_val!r}")
+        resolved = (cache_root / rel_p).resolve()
+        try:
+            resolved.relative_to(cache_root_resolved)
+        except ValueError as exc:
+            raise ValueError(
+                f"Manifest relpath escapes cache_root ({cache_root_resolved}): {relpath_val!r}"
+            ) from exc
+        if resolved == cache_root_resolved:
+            raise ValueError(f"Manifest relpath must point to a file inside cache_root: {relpath_val!r}")
+        return resolved
+
+    for e in all_entries:
+        _safe_cache_output_path(e.get("relpath"))
+
+    split_filter = set(splits) if splits else None
+    task_filter = set(tasks) if tasks else None
+    selected = [
+        e
+        for e in all_entries
+        if (split_filter is None or str(e["split"]) in split_filter)
+        and (task_filter is None or str(e["task"]) in task_filter)
+    ]
+    if not selected:
+        raise ValueError("No manifest entries matched the requested splits/tasks filters")
+
+    all_by_parent_task: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    full_child_ids_by_split_task: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for e in all_entries:
+        all_by_parent_task[str(e["parent_id"])][str(e["task"])] = e
+        full_child_ids_by_split_task[(str(e["split"]), str(e["task"]))].add(str(e["child_id"]))
+
+    selected_by_parent: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in selected:
+        selected_by_parent[str(e["parent_id"])].append(e)
+
+    raw_dir = cache_root / "raw"
+    search_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for d in (raw_dir, *(Path(p) for p in raw_cache_dirs)):
+        key = d.resolve()
+        if key not in seen_dirs:
+            seen_dirs.add(key)
+            search_dirs.append(d)
+
+    full_scan_done = False
+    scanned_sha_to_path: dict[str, Path] = {}
+
+    def _find_local_raw(pageid: int, stratum: str, expected_sha: str) -> tuple[Path | None, list[Path]]:
+        mismatched: list[Path] = []
+        checked: set[Path] = set()
+        for d in search_dirs:
+            if not d.is_dir():
+                continue
+            for pattern in (
+                f"{pageid}_*",
+                f"{stratum}_{pageid}.*",
+                f"{stratum}_{pageid}_*",
+                f"*_{pageid}.*",
+                f"*_{pageid}_*",
+            ):
+                for cand in sorted(d.glob(pattern)):
+                    if not cand.is_file() or cand in checked:
+                        continue
+                    checked.add(cand)
+                    got_sha = _sha256_file(cand)
+                    scanned_sha_to_path[got_sha] = cand
+                    if got_sha == expected_sha:
+                        return cand, mismatched
+                    mismatched.append(cand)
+        nonlocal full_scan_done
+        cached = scanned_sha_to_path.get(expected_sha)
+        if cached is not None and cached.is_file() and _sha256_file(cached) == expected_sha:
+            return cached, mismatched
+        if not full_scan_done:
+            for d in search_dirs:
+                if not d.is_dir():
+                    continue
+                for cand in sorted(d.iterdir()):
+                    if not cand.is_file() or cand in checked:
+                        continue
+                    checked.add(cand)
+                    got_sha = _sha256_file(cand)
+                    scanned_sha_to_path.setdefault(got_sha, cand)
+            full_scan_done = True
+        cached = scanned_sha_to_path.get(expected_sha)
+        if cached is not None and cached.is_file() and _sha256_file(cached) == expected_sha:
+            return cached, mismatched
+        return None, mismatched
+
+    def _read_and_check_png(png_path: Path, entry: Mapping[str, Any]) -> tuple[bool, str]:
+        if not png_path.is_file():
+            return False, ""
+        try:
+            with Image.open(png_path) as im_chk:
+                arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+        except Exception:  # noqa: BLE001
+            return False, ""
+        rgb_sha = _sha256_bytes(arr.tobytes())
+        if rgb_sha != str(entry["rgb_sha256"]):
+            return False, rgb_sha
+        if preflight.quadrant_pixel_features(arr) != entry["oracles"]:
+            return False, rgb_sha
+        return True, rgb_sha
+
+    rgb_hashes_by_split_task: dict[str, dict[str, dict[str, str]]] = defaultdict(lambda: defaultdict(dict))
+    reused_entries = 0
+    rebuilt_entries = 0
+    downloaded_raw_files = 0
+
+    for parent_id in sorted(selected_by_parent):
+        p_entries = selected_by_parent[parent_id]
+        reuse_checks: list[tuple[dict[str, Any], bool, str]] = []
+        for e in p_entries:
+            out_path = _safe_cache_output_path(e["relpath"])
+            ok, rgb_sha = _read_and_check_png(out_path, e)
+            reuse_checks.append((e, ok, rgb_sha))
+        if all(ok for _, ok, _ in reuse_checks):
+            for e, _, rgb_sha in reuse_checks:
+                rgb_hashes_by_split_task[str(e["split"])][str(e["task"])][str(e["child_id"])] = rgb_sha
+                reused_entries += 1
+            continue
+
+        sample = p_entries[0]
+        pageid = int(sample["wikimedia_pageid"])
+        stratum = str(sample.get("stratum", "item"))
+        expected_raw_sha = str(sample["raw_file_sha256"])
+        raw_path, mismatched_paths = _find_local_raw(pageid, stratum, expected_raw_sha)
+        if raw_path is None:
+            if not fetch_missing_raw:
+                if mismatched_paths:
+                    raise RuntimeError(
+                        f"Local raw file SHA-256 mismatch for {parent_id} (pageid={pageid}); "
+                        f"expected {expected_raw_sha}, checked {[str(p) for p in mismatched_paths]}"
+                    )
+                raise FileNotFoundError(
+                    f"Raw file matching sha256={expected_raw_sha} not found for {parent_id} (pageid={pageid}) "
+                    f"under {[str(d) for d in search_dirs]}"
+                )
+            dl_url = str(sample.get("download_url") or "")
+            if not dl_url:
+                raise RuntimeError(f"Missing download_url in manifest for {parent_id} (pageid={pageid})")
+            mime = str(sample.get("mime", "")).lower()
+            dl_kind = str(sample.get("download_kind", ""))
+            ext = ".png" if mime == "image/png" else ".jpg"
+            url_base = dl_url.lower().split("?")[0]
+            if dl_kind.startswith("thumb_") and ".jpg" in url_base:
+                ext = ".jpg"
+            elif url_base.endswith(".png"):
+                ext = ".png"
+            if sleep_sec > 0:
+                time.sleep(sleep_sec)
+            if download_fn is not None:
+                raw_bytes = download_fn(dl_url)
+            else:
+                raw_bytes = _http_get_bytes(dl_url, timeout=30.0, max_retries=4)
+            actual_raw_sha = _sha256_bytes(raw_bytes)
+            if actual_raw_sha != expected_raw_sha:
+                raise RuntimeError(
+                    f"Downloaded raw file SHA-256 mismatch for {parent_id} (pageid={pageid}): "
+                    f"got {actual_raw_sha} != expected {expected_raw_sha}"
+                )
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            candidates = (
+                raw_dir / f"{stratum}_{pageid}{ext}",
+                raw_dir / f"{stratum}_{pageid}_{expected_raw_sha[:12]}{ext}",
+                raw_dir / f"{stratum}_{pageid}_{expected_raw_sha}{ext}",
+            )
+            raw_path = None
+            for cand in candidates:
+                if os.path.lexists(cand):
+                    if cand.is_file() and not cand.is_symlink() and _sha256_file(cand) == expected_raw_sha:
+                        raw_path = cand
+                        break
+                    continue
+                tmp_path: Path | None = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb",
+                        dir=raw_dir,
+                        prefix=f".{cand.name}.",
+                        delete=False,
+                    ) as tmp_file:
+                        tmp_path = Path(tmp_file.name)
+                        tmp_file.write(raw_bytes)
+                    os.replace(tmp_path, cand)
+                    tmp_path = None
+                    raw_path = cand
+                    break
+                finally:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+            if raw_path is None:
+                raise RuntimeError(
+                    f"Unable to place verified raw file for {parent_id} (pageid={pageid}): "
+                    f"all candidate paths collided with differing or non-regular entries "
+                    f"{[str(c) for c in candidates]}"
+                )
+            scanned_sha_to_path[actual_raw_sha] = raw_path
+            downloaded_raw_files += 1
+
+        crop_sq = load_validated_srgb_rgb(
+            raw_path,
+            side=None,
+            min_side=image_side_main,
+            max_aspect=MAX_ASPECT_RATIO,
+            center_square=True,
+        )
+        if bool(sample.get("mirrored", False)):
+            crop_sq = ImageOps.mirror(crop_sq)
+        crop_sq.info.pop("icc_profile", None)
+        nat_768 = crop_sq.resize((image_side_main, image_side_main), Image.Resampling.BICUBIC)
+        nat_768.info.pop("icc_profile", None)
+
+        requested_tasks = {str(e["task"]) for e in p_entries}
+        rendered: dict[str, Any] = {}
+        if "natural_768" in requested_tasks:
+            rendered["natural_768"] = nat_768
+        if "natural_448" in requested_tasks:
+            nat_448 = crop_sq.resize((image_side_dev_small, image_side_dev_small), Image.Resampling.BICUBIC)
+            nat_448.info.pop("icc_profile", None)
+            rendered["natural_448"] = nat_448
+        if "controlled_768" in requested_tasks or "controlled_448" in requested_tasks:
+            ctrl768_entry = all_by_parent_task[parent_id].get("controlled_768")
+            if ctrl768_entry is None:
+                raise RuntimeError(f"Missing controlled_768 manifest entry for parent_id={parent_id}")
+            edit_meta = ctrl768_entry.get("edit_meta") or {}
+            assigned_perm = dict(
+                edit_meta.get("assigned_permutation")
+                or {f: ctrl768_entry["oracles"][f]["argmax"] for f in FEATURES}
+            )
+            ctrl_768, _, _ = build_controlled_stimulus(
+                nat_768,
+                assigned_perm,
+                str(ctrl768_entry["margin_tier"]),
+                parent_id,
+                seed,
+                stimulus_version=stimulus_version,
+            )
+            if "controlled_768" in requested_tasks:
+                rendered["controlled_768"] = ctrl_768
+            if "controlled_448" in requested_tasks:
+                ctrl_448 = ctrl_768.resize((image_side_dev_small, image_side_dev_small), Image.Resampling.BICUBIC)
+                ctrl_448.info.pop("icc_profile", None)
+                rendered["controlled_448"] = ctrl_448
+
+        for e in p_entries:
+            task = str(e["task"])
+            split = str(e["split"])
+            child_id = str(e["child_id"])
+            out_path = _safe_cache_output_path(e["relpath"])
+            _save_lossless_png(rendered[task], out_path)
+            with Image.open(out_path) as im_chk:
+                arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+            rgb_sha = _sha256_bytes(arr.tobytes())
+            if rgb_sha != str(e["rgb_sha256"]):
+                out_path.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"Reconstructed RGB SHA-256 mismatch for {child_id} ({task}): "
+                    f"got {rgb_sha} != expected {e['rgb_sha256']}"
+                )
+            oracle = preflight.quadrant_pixel_features(arr)
+            if oracle != e["oracles"]:
+                out_path.unlink(missing_ok=True)
+                raise RuntimeError(
+                    f"Reconstructed oracle mismatch for {child_id} ({task}): "
+                    f"got {oracle} != expected {e['oracles']}"
+                )
+            rgb_hashes_by_split_task[split][task][child_id] = rgb_sha
+            rebuilt_entries += 1
+
+    verified_merkle_roots: dict[str, dict[str, str]] = {}
+    is_unfiltered = split_filter is None and task_filter is None
+    for split_name, merkle_field in (
+        ("dev", "dev_rgb_merkle_sha256"),
+        ("v5_eval", "v5_eval_rgb_merkle_sha256"),
+    ):
+        expected_map = manifest.get(merkle_field)
+        manifest_tasks_for_split = sorted(
+            {t for (sp, t), ids in full_child_ids_by_split_task.items() if sp == split_name and ids}
+        )
+        if is_unfiltered and isinstance(expected_map, Mapping):
+            extra_tasks = sorted(set(expected_map.keys()) - set(manifest_tasks_for_split))
+            if extra_tasks:
+                raise RuntimeError(
+                    f"Unfiltered reconstruction skipped Merkle verification for {merkle_field} extra task(s): "
+                    f"{extra_tasks}"
+                )
+        for task_name in manifest_tasks_for_split:
+            full_ids = full_child_ids_by_split_task[(split_name, task_name)]
+            got_map = rgb_hashes_by_split_task.get(split_name, {}).get(task_name, {})
+            must_verify = (
+                (set(got_map.keys()) == full_ids)
+                or is_unfiltered
+                or (
+                    (split_filter is None or split_name in split_filter)
+                    and (task_filter is None or task_name in task_filter)
+                )
+            )
+            if not must_verify:
+                continue
+            if set(got_map.keys()) != full_ids:
+                raise RuntimeError(
+                    f"Incomplete entries for Merkle verification of {merkle_field}[{task_name!r}]: "
+                    f"got {len(got_map)}/{len(full_ids)} entries"
+                )
+            expected_root = expected_map.get(task_name) if isinstance(expected_map, Mapping) else None
+            if not isinstance(expected_root, str) or not expected_root:
+                raise RuntimeError(
+                    f"Manifest missing {merkle_field}[{task_name!r}] required for Merkle verification"
+                )
+            actual_root = canonical_rgb_merkle_sha256(got_map)
+            if actual_root != expected_root:
+                raise RuntimeError(
+                    f"Merkle SHA-256 mismatch for {merkle_field}[{task_name}]: "
+                    f"got {actual_root} != expected {expected_root}"
+                )
+            verified_merkle_roots.setdefault(merkle_field, {})[task_name] = actual_root
+
+    return {
+        "manifest_sha256": manifest_sha256,
+        "cache_root": str(cache_root),
+        "total_requested": len(selected),
+        "rebuilt_entries": rebuilt_entries,
+        "reused_entries": reused_entries,
+        "downloaded_raw_files": downloaded_raw_files,
+        "verified_merkle_roots": verified_merkle_roots,
+        "gate_verdict_allowed": False,
+    }
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -5140,8 +5539,31 @@ def main(argv: list[str] | None = None) -> None:
     p_build_v3.add_argument("--mean-abs-diff-threshold", type=float, default=MEAN_ABS_DIFF_MIN)
     p_build_v3.add_argument("--skip-tarballs", action="store_true")
 
+    p_recon = sub.add_parser(
+        "reconstruct-from-manifest",
+        help="Reconstruct dataset PNGs from a frozen manifest and verify raw SHA-256, RGB SHA-256, oracles, and Merkle roots",
+    )
+    p_recon.add_argument("--manifest", type=Path, default=DEFAULT_V3_MANIFEST_OUT)
+    p_recon.add_argument("--cache-root", type=Path, required=True)
+    p_recon.add_argument("--raw-cache-dirs", type=Path, nargs="*", default=())
+    p_recon.add_argument("--splits", nargs="*", choices=tuple(SPLIT_PARENT_TARGETS), default=None)
+    p_recon.add_argument("--tasks", nargs="*", choices=_RECONSTRUCT_TASKS, default=None)
+    p_recon.add_argument("--no-fetch-missing-raw", action="store_true")
+    p_recon.add_argument("--sleep-sec", type=float, default=0.15)
+
     args = parser.parse_args(argv)
-    if args.cmd == "fetch-v3":
+    if args.cmd == "reconstruct-from-manifest":
+        result = reconstruct_from_manifest(
+            args.manifest,
+            args.cache_root,
+            raw_cache_dirs=args.raw_cache_dirs,
+            splits=args.splits,
+            tasks=args.tasks,
+            fetch_missing_raw=not args.no_fetch_missing_raw,
+            sleep_sec=args.sleep_sec,
+        )
+        print(json.dumps(result, indent=2, ensure_ascii=False))
+    elif args.cmd == "fetch-v3":
         ledger = fetch_v3_candidates(
             args.cache_root,
             base_ledger_path=args.base_ledger,
