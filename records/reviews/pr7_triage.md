@@ -1,11 +1,13 @@
 # PR #7 外部レビュー対応記録
 
-研究者は PR #7（`study/v5-direct-layer12-pr7`）の Stage 1 統合コミット `7e77bb965b703d0a8624bc804958185e5d279099` を対象に、GPT-6.3-Astra と Claude Fable 5.2 へ Round 1 外部コードレビューを依頼した。両レビューの全指摘は、本記録と同じコミット（`fix(vision): address PR7 Round 1 external code review findings`）で修正された。凍結済みの PR #1〜#6 の成果物（`records/preregistration_V5_receiver_input_pr6.md`、`results/vision/v5_study/**`、`results/vision/v5_colab/{v5c_r2,v5c_pr5,v5c_pr6}/**`、`experiments/vision/models_colab.json`）は変更されていない。
+研究者は PR #7（`study/v5-direct-layer12-pr7`）の Stage 1 統合コミット `7e77bb965b703d0a8624bc804958185e5d279099` を対象に GPT-6.3-Astra と Claude Fable 5.2 へ Round 1 外部コードレビューを依頼し、コミット `37a50673ed188d819c8b15a7ce6a2c3ad16526dc` で修正した後、同コミットに対して Round 2 差分コードレビューを依頼した。Round 2 の残件（Astra `P1` 1件および Fable `P3` 2件）はコミット `fix(vision): isolate force-diagnostic eval checkpoints and record PR7 Round 2 review` で修正された。凍結済みの PR #1〜#6 の成果物（`records/preregistration_V5_receiver_input_pr6.md`、`results/vision/v5_study/**`、`results/vision/v5_colab/{v5c_r2,v5c_pr5,v5c_pr6}/**`、`experiments/vision/models_colab.json`）は変更されていない。
 
 ## 対象レビュー（原文リンク）
 
 - [PR7 R1 Code Review Astra](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:d09eb646-ac45-4b8e-82ef-d8bc6c5c0a8e)
 - [PR7 R1 Code Review Fable](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:2074bb77-4477-4927-95f3-70f5032e1d04)
+- [PR7 R2 Delta Review Astra](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:f4346f5b-81bc-409e-b855-44d901c7f830)
+- [PR7 R2 Delta Review Fable](t3-thread://v2/02339952-7e5d-419f-93de-fe40a3f60db8/mcp:8453844d-2744-49a6-84c2-af29309dcca2)
 
 ## Astra Round 1 の指摘と対応
 
@@ -36,9 +38,17 @@
 | `P3-8` | 作者欄が空の親22件（`train` 10、`dev` 3、`v5_eval` 9）の件数が監査ファイルに記録されない | 採択・修正済み。[colab_dataset.py](../../experiments/vision/colab_dataset.py)の `build_v4_dataset` に `unknown_artist_parents_by_split` が追加され、`dataset_audit_v4.json` に `{"smoke": 0, "train": 10, "dev": 3, "v5_eval": 9}` が記録された。マニフェストの `artist` 欄と Commons メタデータキャッシュの `Artist` 欄から算出された件数は一致した。 |
 | `P3-9` | 利用者名を含むローカル絶対パスが `v5_colab_v4_manifest.json` と `dataset_audit_v4.json` に残る | 採択・`v4` のみ修正済み。`_portable_path_label` が追加され、`cache_root` と `commons_metadata_cache` は `~/.cache/beyond-tokens-vision-data/colab_v5_v4` 形式で保存される。既存の[v5_colab_v4_manifest.json](../../experiments/vision/v5_colab_v4_manifest.json)は `cache_root` だけが書き換えられ、`entries` と11個の Merkle 根は保持された。マニフェストの SHA-256 は `b8a742d05f6054217d153c81b6f960893d82f40be51ff7b32df3d35b695adfd5`（`18,671,040` B）となり、監査ファイルの `manifest_sha256` と `manifest_bytes` も更新された。凍結済みの `v3` マニフェストは同じ形式のパスを含むが、PR #5・#6 の照合対象であるため変更されていない。 |
 
+## Round 2 差分レビューの指摘と対応
+
+| ID | レビュー元 | 指摘概要 | 判定・修正内容 |
+| --- | --- | --- | --- |
+| `P1` | Astra | `--force-diagnostic` で生成した評価チェックポイント（`direct_layer12_ckpts_*`）が `force_diagnostic` 状態を結合しておらず、後続の非診断評価で再推論なしに再利用されて `adoption_status="adopted"` が出力される | 採択・修正済み。[colab_v5.py](../../experiments/vision/colab_v5.py)に `_inspect_eval_ckpt_taint` と `_ckpt_meta_rejects_untainted` を追加した。`_run_direct_layer12_eval` ではチェックポイント作成前に `extract_summary_v5_eval.json` の診断履歴が検査され、診断実行または汚染履歴がある場合は保存先が `direct_layer12_ckpts_<split>_diag` へ分離される。さらに `ckpt_meta`（および `dev` の `mappers_ckpt_meta`）へ `force_diagnostic` と `force_diagnostic_history` が記録され、非診断実行では `force_diagnostic` が `false` でない、または履歴が空でないチェックポイント（区切りファイル `__partNNN.pt` を含む）は読込時に拒否される。同じ分離・結合規則は `_build_arm_ckpt_meta` を介して `_run_train_and_eval`（`arm_ckpts_*_diag`）、`_run_bottleneck_compare`（`bottleneck_ckpts_*_diag`）、`_run_receiver_input_eval`（`receiver_input_ckpts_*_diag`）にも適用された。回帰テスト `test_r2_astra_p1_diagnostic_eval_checkpoints_never_reused_by_adopted_eval` で、診断評価後の非診断評価が `forward_last_logits` を全件再実行すること、および非診断ディレクトリへ複製した `force_diagnostic=true` チェックポイントが拒否されることが確認された。 |
+| `P3-1` | Fable | README の `reconstruct-from-manifest` 実行例に `--raw-cache-dirs /content/colab_v5_v4_raw --no-fetch-missing-raw` が直書きされており、事前キャッシュを持たない標準 Colab 実行とオフライン実行の使い分けが分かりにくい | 採択・修正済み。研究者は[README.md](../../experiments/vision/README.md)の実行ブロックを標準の Colab コマンド（`--cache-root /content/colab_v5_v4 --splits ...`）へ戻し、事前取得済みの原画像ディレクトリを使うオフライン復元オプションとして `--raw-cache-dirs <raw_dir> --no-fetch-missing-raw` を本文に明記した。 |
+| `P3-2` | Fable | `controlled_768_bri2_alt` 派生画像の読込が `task == "controlled_768"` で限定されておらず、`natural_768` など他課題を指定した場合にも `controlled_768` 用の主画像 ID 照合が走る | 採択・修正済み。`_run_extract_and_generate`、`_run_direct_layer12_eval`、`verify_direct_layer12_summary` の3か所で、`task == "controlled_768"` の場合だけ `_load_direct_l12_bri2_alt_entries` が呼ばれ、他課題では空リスト `[]` が返される。派生対が存在しない課題の `--verify` では `unseen_bri2_pairs` が空配列であることも検査される。 |
+
 ## 検証結果
 
-- `tests.test_vision_colab_pr7` の全12件（Round 1 回帰テスト4件を含む）と `tests.test_vision_colab_dataset_v4` の全12件を含む全単体テスト180件および `node tests/test_tracker.js` の検査が通過した。
+- `tests.test_vision_colab_pr7` の全13件（Round 1 回帰テスト4件・Round 2 回帰テスト1件を含む）と `tests.test_vision_colab_dataset_v4` の全12件を含む全単体テスト181件および `node tests/test_tracker.js` の検査が通過した。
 - 凍結済みの `v5_study`、`v5c_r2`、`v5c_pr5`、`v5c_pr6` の `--verify` では4件とも `verified=true` が返された。
 - `reconstruct-from-manifest --no-fetch-missing-raw` では更新後のマニフェストで `2,688` 件が再利用され、再生成 `0` 件、取得 `0` 件、Merkle 根 `11/11` 一致が確認された。
 - GPU 上の `dev`・`v5_eval` 評価は未実施の計画であり、本対応の範囲では CPU 上の小規模モデルによる検査だけが実施された。実モデルと実画像を用いた通信正答率は、この検査結果から判断できない。

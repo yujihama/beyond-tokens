@@ -1285,6 +1285,100 @@ class TestPR7Round1ReviewFixes(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "force-diagnostic"):
                 _fx_eval(fx, "v5_eval", prereg=pr_p)
 
+    def test_r2_astra_p1_diagnostic_eval_checkpoints_never_reused_by_adopted_eval(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            fx = _build_direct_l12_fixture(Path(td))
+            _fx_extract(fx, ["smoke", "train"])
+            _fx_extract(fx, ["dev"])
+            dev_doc = _fx_eval(fx, "dev")
+            pr_p = _fx_freeze_prereg(fx, dev_doc)
+            ex_ev = _fx_extract(fx, ["v5_eval"], prereg=pr_p)
+            self.assertFalse(ex_ev["force_diagnostic_used"])
+
+            fwd_calls = 0
+            orig_fwd = cv5.forward_last_logits
+
+            def _spy_fwd(*a, **k):
+                nonlocal fwd_calls
+                fwd_calls += 1
+                return orig_fwd(*a, **k)
+
+            # 1) Diagnostic eval on untainted extraction writes isolated *_diag checkpoints with force_diagnostic=True.
+            spy_patch = patch.object(cv5, "forward_last_logits", side_effect=_spy_fwd)
+            fd_sum = _fx_eval(fx, "v5_eval", prereg=pr_p, force=True, extra_patches=(spy_patch,))
+            diag_calls = fwd_calls
+            self.assertGreater(diag_calls, 0)
+            self.assertEqual(fd_sum["adoption_status"], "diagnostic_non_adopted")
+            self.assertTrue(fd_sum["force_diagnostic_used"])
+            ck_diag_dir = fx["cache_task"] / "direct_layer12_ckpts_v5_eval_diag"
+            ck_clean_dir = fx["cache_task"] / "direct_layer12_ckpts_v5_eval"
+            self.assertTrue(ck_diag_dir.is_dir())
+            self.assertFalse(ck_clean_dir.exists())
+            diag_nl_pt = ck_diag_dir / f"arm_{_FX_NL_ARM}.pt"
+            diag_obj = torch.load(diag_nl_pt, map_location="cpu", weights_only=True)
+            self.assertIs(diag_obj["ckpt_meta"]["force_diagnostic"], True)
+
+            # 2) Subsequent non-diagnostic eval must NOT reuse any diagnostic checkpoint (100% re-inference).
+            fwd_calls = 0
+            ad_sum = _fx_eval(fx, "v5_eval", prereg=pr_p, force=False, extra_patches=(spy_patch,))
+            adopted_calls = fwd_calls
+            self.assertEqual(adopted_calls, diag_calls)
+            self.assertGreater(adopted_calls, 0)
+            self.assertEqual(ad_sum["adoption_status"], "adopted")
+            self.assertFalse(ad_sum["force_diagnostic_used"])
+            sum_p = fx["out_task"] / "summary.json"
+            v_ok = cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])
+            self.assertTrue(v_ok["verified"])
+            self.assertEqual(v_ok["adoption_status"], "adopted")
+
+            # Clean non-diagnostic rerun reuses untainted checkpoints (0 forward calls).
+            fwd_calls = 0
+            _fx_eval(fx, "v5_eval", prereg=pr_p, force=False, extra_patches=(spy_patch,))
+            self.assertEqual(fwd_calls, 0)
+
+            # 3) Copying/planting a force_diagnostic=True checkpoint inside direct_layer12_ckpts_v5_eval is refused.
+            for p_clean in ck_clean_dir.glob(f"arm_{_FX_NL_ARM}*.pt"):
+                p_diag = ck_diag_dir / p_clean.name
+                shutil.copyfile(p_diag, p_clean)
+            planted = torch.load(ck_clean_dir / f"arm_{_FX_NL_ARM}.pt", map_location="cpu", weights_only=True)
+            self.assertIs(planted["ckpt_meta"]["force_diagnostic"], True)
+            fwd_calls = 0
+            ad_sum2 = _fx_eval(fx, "v5_eval", prereg=pr_p, force=False, extra_patches=(spy_patch,))
+            self.assertGreater(fwd_calls, 0)
+            self.assertEqual(ad_sum2["adoption_status"], "adopted")
+            refreshed = torch.load(ck_clean_dir / f"arm_{_FX_NL_ARM}.pt", map_location="cpu", weights_only=True)
+            self.assertIs(refreshed["ckpt_meta"]["force_diagnostic"], False)
+            self.assertTrue(cv5.verify_colab_summary(sum_p, manifest_path=fx["man_p"])["verified"])
+
+            # 4) Fable R2 P3-2: non-controlled_768 tasks skip controlled_768_bri2_alt companion entries.
+            nat_smoke = _mk_v4_split_entries("smoke", 2, 200, task="natural_768")
+            nat_eval = _mk_v4_split_entries("v5_eval", 2, 210, task="natural_768")
+            man_doc = json.loads(fx["man_p"].read_text(encoding="utf-8"))
+            man_nat = fx["root"] / "man_with_nat768.json"
+            m_nat_sha = cv5._write_json_lf(man_nat, dict(man_doc, entries=[*man_doc["entries"], *nat_smoke, *nat_eval]))
+            cv5._write_json_lf(fx["out_task"].parent / "dev_start_check.json", {
+                "protocol": cv5.START_CHECK_PROTOCOL, "gate_verdict_allowed": False,
+                "exp_id": _FX_EXP_ID, "model_key": "gemma4_12b", "manifest_sha256": m_nat_sha,
+                "tasks": {"natural_768": {
+                    "task": "natural_768", "gate_verdict_allowed": False,
+                    "direct_ge_075": True, "numeric_ge_090": True, "none_ci_lower_le_025": True, "adopted": True,
+                }},
+            })
+            with patch.object(cv5, "_load_colab_model", return_value=(fx["model"], fx["proc"], fx["snap"], fx["spec"])), \
+                 patch.object(cv5, "_load_png_verified", side_effect=lambda d, e: f"img_{e['child_id']}"), \
+                 patch.object(cv5, "_encode_image_batch", return_value={}), \
+                 patch.object(cv5, "extract_direct_layer_signals", side_effect=fx["fake_extract"]), \
+                 patch.object(cv5, "_check_vram", return_value=20_000_000_000), \
+                 patch("torch.cuda.empty_cache"):
+                ex_nat = cv5.main([
+                    "--stage", "extract-and-generate", "--prereq-mode", "direct-layer12",
+                    "--exp-id", _FX_EXP_ID, "--model-key", "gemma4_12b", "--model-dir", str(fx["root"] / "m"),
+                    "--manifest", str(man_nat), "--image-dir", str(fx["root"] / "img"),
+                    "--out-dir", str(fx["root"] / "out"), "--cache-dir", str(fx["root"] / "cache"),
+                    "--task", "natural_768", "--splits", "smoke", "--skip-shard-hash",
+                ], return_result=True)
+            self.assertIsNone(ex_nat.get("companion_bri2_alt"))
+
 
 if __name__ == "__main__":
     unittest.main()

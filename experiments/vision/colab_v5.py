@@ -513,13 +513,9 @@ def _summary_taint_fields(out_dir: Path, *, start_ok: bool, force_diag: bool) ->
     makes the run ``diagnostic_non_adopted`` even when dev start conditions passed. Untainted runs keep the
     legacy key set (no ``force_diagnostic_*`` keys) so frozen summaries stay byte-compatible.
     """
-    ex_p = out_dir / "extract_summary_v5_eval.json"
-    ex_used = False
-    ex_hist: list[dict[str, Any]] = []
-    if ex_p.is_file():
-        ex_d, _ = _read_json_no_cr(ex_p, label=str(ex_p))
-        ex_used, ex_hist = _inspect_force_diagnostic_state(ex_d, str(ex_p), reject=not force_diag)
-    tainted = bool(force_diag or ex_used or ex_hist)
+    tainted, ex_used, ex_hist = _inspect_eval_ckpt_taint(
+        out_dir, split_mode="v5_eval", force_diag=force_diag, require_extract_summary=False,
+    )
     out: dict[str, Any] = {
         "adoption_status": "adopted" if (start_ok and not tainted) else "diagnostic_non_adopted",
         "start_conditions_met": bool(start_ok),
@@ -528,6 +524,39 @@ def _summary_taint_fields(out_dir: Path, *, start_ok: bool, force_diag: bool) ->
         out["force_diagnostic_used"] = bool(force_diag or ex_used)
         out["force_diagnostic_history"] = list(ex_hist)
     return out
+
+
+def _inspect_eval_ckpt_taint(
+    out_dir: Path,
+    *,
+    split_mode: str,
+    force_diag: bool,
+    require_extract_summary: bool = False,
+) -> tuple[bool, bool, list[dict[str, Any]]]:
+    """Inspect ``--force-diagnostic`` taint before opening evaluation checkpoints.
+
+    Returns ``(is_tainted, ex_fd_used, ex_fd_hist)``. Non-diagnostic runs reject any tainted
+    ``extract_summary_v5_eval.json`` up front and never share checkpoint state with diagnostic runs.
+    """
+    if split_mode != "v5_eval":
+        return bool(force_diag), False, []
+    ex_p = out_dir / "extract_summary_v5_eval.json"
+    ex_used = False
+    ex_hist: list[dict[str, Any]] = []
+    if require_extract_summary or ex_p.is_file():
+        ex_d, _ = _read_json_no_cr(ex_p, label="extract_summary_v5_eval.json")
+        ex_used, ex_hist = _inspect_force_diagnostic_state(
+            ex_d, "extract_summary_v5_eval.json", reject=not force_diag,
+        )
+    return bool(force_diag or ex_used or ex_hist), bool(ex_used), list(ex_hist)
+
+
+def _ckpt_meta_rejects_untainted(cm: Any, *, allow_tainted: bool) -> bool:
+    if allow_tainted:
+        return False
+    if not isinstance(cm, Mapping):
+        return True
+    return (cm.get("force_diagnostic") is not False) or bool(cm.get("force_diagnostic_history"))
 
 
 def _verify_taint_aware_adoption(
@@ -4809,7 +4838,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
     sig_dir = cache_root / sig_dir_name
     gen_dir = cache_root / gen_dir_name
     companion_bri2_alt: list[dict[str, Any]] = []
-    if prereq_mode == "direct-layer12" and "v5_eval" in target_splits:
+    if prereq_mode == "direct-layer12" and "v5_eval" in target_splits and task == "controlled_768":
         eval_entries_primary = sorted([e for e in entries if e["split"] == "v5_eval"], key=lambda x: x["child_id"])
         companion_bri2_alt = _load_direct_l12_bri2_alt_entries(args.manifest, eval_entries_primary)
     prereg_sha = None
@@ -5489,6 +5518,8 @@ def _build_arm_ckpt_meta(
     gen_batch_size: int = 1,
     post_image_tail_sha256: str = "",
     receiver_schedule_sha256: str | None = None,
+    force_diagnostic: bool = False,
+    force_diagnostic_history: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
     return {
         "env_sig": dict(env_sig), "manifest_sha256": manifest_sha256, "model_key": model_key, "task": task,
@@ -5499,6 +5530,8 @@ def _build_arm_ckpt_meta(
         "post_image_tail_sha256": str(post_image_tail_sha256),
         "question_bank_sha256": _canonical_json_sha(_receiver_question_bank_signature()),
         "receiver_schedule_sha256": receiver_schedule_sha256,
+        "force_diagnostic": bool(force_diagnostic),
+        "force_diagnostic_history": [dict(x) for x in force_diagnostic_history],
     }
 
 
@@ -5674,7 +5707,10 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         loaded_step_peaks.append(sig_sp)
         sig_loaded[cid] = {k: v for k, v in obj.items() if not k.startswith("_")}
 
-    ckpt_dir = cache_root / f"arm_ckpts_{split_mode}"
+    is_std_fd_tainted, _, std_ex_fd_hist = _inspect_eval_ckpt_taint(
+        out_dir, split_mode=split_mode, force_diag=bool(args.force_diagnostic),
+    )
+    ckpt_dir = cache_root / (f"arm_ckpts_{split_mode}_diag" if is_std_fd_tainted else f"arm_ckpts_{split_mode}")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     recv_sched_sha = _receiver_input_schedule_signature(model, processor, slot_id, 16)
     if split_mode == "v5_eval" and saved_adapters.get("receiver_schedule_sha256") != recv_sched_sha:
@@ -5689,13 +5725,20 @@ def _run_train_and_eval(args) -> dict[str, Any]:
         eval_batch_size=eval_bs, recv_bs=recv_bs, gen_batch_size=gen_bs,
         post_image_tail_sha256=prompt_hashes["post_image_tail"],
         receiver_schedule_sha256=recv_sched_sha,
+        force_diagnostic=is_std_fd_tainted,
+        force_diagnostic_history=std_ex_fd_hist,
     )
 
     def _load_ckpt(stem: str, validator=None):
         cp = ckpt_dir / f"{stem}.pt"
         if cp.is_file():
             obj = torch.load(cp, map_location="cpu", weights_only=True)
-            if obj.get("ckpt_meta") == ckpt_meta and (validator is None or validator(obj)):
+            if (
+                isinstance(obj, Mapping)
+                and not _ckpt_meta_rejects_untainted(obj.get("ckpt_meta"), allow_tainted=is_std_fd_tainted)
+                and obj.get("ckpt_meta") == ckpt_meta
+                and (validator is None or validator(obj))
+            ):
                 if obj.get("step_peak_reserved_bytes") is None:
                     return None
                 sp = _check_step_peak_value(
@@ -5867,7 +5910,9 @@ def _run_train_and_eval(args) -> dict[str, Any]:
             loaded_j = None
             if ck_j.is_file():
                 cand = json.loads(ck_j.read_text(encoding="utf-8"))
-                if (cand.get("ckpt_meta") == ckpt_meta
+                if (isinstance(cand, Mapping)
+                        and not _ckpt_meta_rejects_untainted(cand.get("ckpt_meta"), allow_tainted=is_std_fd_tainted)
+                        and cand.get("ckpt_meta") == ckpt_meta
                         and cand.get("ja_arm_input_sha256") == ja_input_sha
                         and cand.get("ja_scorer_version") == JA_SCORER_VERSION):
                     if cand.get("step_peak_reserved_bytes") is not None:
@@ -7141,7 +7186,11 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
         loaded_step_peaks.append(sig_sp)
         sig_loaded[cid] = {k: v for k, v in obj.items() if not k.startswith("_")}
 
-    ckpt_dir = cache_root / f"bottleneck_ckpts_{split_mode}"
+    is_bn_fd_tainted, _, bn_ex_fd_hist = _inspect_eval_ckpt_taint(
+        out_dir, split_mode=split_mode, force_diag=bool(args.force_diagnostic),
+        require_extract_summary=(split_mode == "v5_eval"),
+    )
+    ckpt_dir = cache_root / (f"bottleneck_ckpts_{split_mode}_diag" if is_bn_fd_tainted else f"bottleneck_ckpts_{split_mode}")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     recv_sched_sha = _receiver_input_schedule_signature(model, processor, slot_id, 16)
     if split_mode == "v5_eval" and saved_adapters.get("receiver_schedule_sha256") != recv_sched_sha:
@@ -7156,6 +7205,8 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
         eval_batch_size=eval_bs, recv_bs=recv_bs, gen_batch_size=gen_bs,
         post_image_tail_sha256=prompt_hashes["post_image_tail"],
         receiver_schedule_sha256=recv_sched_sha,
+        force_diagnostic=is_bn_fd_tainted,
+        force_diagnostic_history=bn_ex_fd_hist,
     )
     ckpt_meta["derangement_seed"] = der_seed
     ckpt_meta["derangement_map_sha256"] = der_map_sha
@@ -7169,7 +7220,12 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
         cp = ckpt_dir / f"{stem}.pt"
         if cp.is_file():
             obj = torch.load(cp, map_location="cpu", weights_only=True)
-            if obj.get("ckpt_meta") == ckpt_meta and (validator is None or validator(obj)):
+            if (
+                isinstance(obj, Mapping)
+                and not _ckpt_meta_rejects_untainted(obj.get("ckpt_meta"), allow_tainted=is_bn_fd_tainted)
+                and obj.get("ckpt_meta") == ckpt_meta
+                and (validator is None or validator(obj))
+            ):
                 if obj.get("step_peak_reserved_bytes") is None:
                     return None
                 sp = _check_step_peak_value(
@@ -8793,7 +8849,11 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         loaded_step_peaks.append(sig_sp)
         sig_loaded[cid] = {k: v for k, v in obj.items() if not k.startswith("_")}
 
-    ckpt_dir = cache_root / f"receiver_input_ckpts_{split_mode}"
+    is_ri_fd_tainted, _, ri_ex_fd_hist = _inspect_eval_ckpt_taint(
+        out_dir, split_mode=split_mode, force_diag=bool(args.force_diagnostic),
+        require_extract_summary=(split_mode == "v5_eval"),
+    )
+    ckpt_dir = cache_root / (f"receiver_input_ckpts_{split_mode}_diag" if is_ri_fd_tainted else f"receiver_input_ckpts_{split_mode}")
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     ckpt_meta = _build_arm_ckpt_meta(
         env_sig=esig, manifest_sha256=manifest_sha, model_key=mk, task=task,
@@ -8802,6 +8862,8 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         eval_batch_size=eval_bs, recv_bs=recv_bs, gen_batch_size=0,
         post_image_tail_sha256=prompt_hashes["post_image_tail"],
         receiver_schedule_sha256=recv_sched_sha,
+        force_diagnostic=is_ri_fd_tainted,
+        force_diagnostic_history=ri_ex_fd_hist,
     )
     ckpt_meta["derangement_seed"] = der_seed
     ckpt_meta["derangement_map_sha256"] = der_map_sha
@@ -8817,7 +8879,12 @@ def _run_receiver_input_eval(args) -> dict[str, Any]:
         cp = ckpt_dir / f"{stem}.pt"
         if cp.is_file():
             obj = torch.load(cp, map_location="cpu", weights_only=True)
-            if obj.get("ckpt_meta") == ckpt_meta and (validator is None or validator(obj)):
+            if (
+                isinstance(obj, Mapping)
+                and not _ckpt_meta_rejects_untainted(obj.get("ckpt_meta"), allow_tainted=is_ri_fd_tainted)
+                and obj.get("ckpt_meta") == ckpt_meta
+                and (validator is None or validator(obj))
+            ):
                 if obj.get("step_peak_reserved_bytes") is None:
                     return None
                 sp = _check_step_peak_value(
@@ -12242,7 +12309,11 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
     eval_entries = sorted(by_split["v5_eval"], key=lambda x: x["child_id"])
     if split_mode == "v5_eval":
         _validate_primary_v5_eval_entries(eval_entries, expected_task=task)
-    bri2_alt_entries = _load_direct_l12_bri2_alt_entries(args.manifest, eval_entries) if split_mode == "v5_eval" else []
+    bri2_alt_entries = (
+        _load_direct_l12_bri2_alt_entries(args.manifest, eval_entries)
+        if (split_mode == "v5_eval" and task == "controlled_768")
+        else []
+    )
     target_entries = dev_entries if split_mode == "dev" else eval_entries
     if not target_entries or not train_entries:
         raise ValueError(f"Missing train or {split_mode} entries for task={task!r}")
@@ -12394,7 +12465,15 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
         "primary": _msgs_digest(ja_msgs_by_arm),
         "bri2_alt": _msgs_digest(alt_ja_msgs_by_arm),
     })
-    ckpt_dir = cache_root / f"direct_layer12_ckpts_{split_mode}"
+    is_eval_fd_tainted, ex_fd_used_pre, ex_fd_hist_pre = _inspect_eval_ckpt_taint(
+        out_dir, split_mode=split_mode, force_diag=force_diag,
+        require_extract_summary=(split_mode == "v5_eval"),
+    )
+    ckpt_dir = cache_root / (
+        f"direct_layer12_ckpts_{split_mode}_diag"
+        if is_eval_fd_tainted
+        else f"direct_layer12_ckpts_{split_mode}"
+    )
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     ckpt_meta = {
         "env_sig": esig,
@@ -12417,6 +12496,8 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
         "receiver_schedule_256_sha256": recv_sched_256,
         "primary_ja": primary_ja,
         "messages_sha256": messages_sha,
+        "force_diagnostic": bool(is_eval_fd_tainted),
+        "force_diagnostic_history": list(ex_fd_hist_pre),
     }
 
     def _require_bound_mappers_sha(stem: str) -> None:
@@ -12436,6 +12517,7 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
         obj = torch.load(cp, map_location="cpu", weights_only=True)
         if (
             not isinstance(obj, Mapping)
+            or _ckpt_meta_rejects_untainted(obj.get("ckpt_meta"), allow_tainted=is_eval_fd_tainted)
             or obj.get("ckpt_meta") != ckpt_meta
             or obj.get("arm_input_sha256") != arm_input_sha
             or obj.get("step_peak_reserved_bytes") is None
@@ -12566,6 +12648,7 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
                     "receiver_schedule_sha256": recv_sched_16,
                     "tr_pool_sha256": _direct_l12_tensor_map_sha(tr_pool, [e["child_id"] for e in train_entries]),
                     "tgt_pool_sha256": _direct_l12_tensor_map_sha(tgt_pool, tgt_cids),
+                    "force_diagnostic": bool(force_diag),
                 }
                 mc_path = ckpt_dir / "mappers_and_codecs.pt"
                 ck_m = None
@@ -12573,6 +12656,7 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
                     obj_m = torch.load(mc_path, map_location="cpu", weights_only=True)
                     if (
                         isinstance(obj_m, Mapping)
+                        and not _ckpt_meta_rejects_untainted(obj_m.get("ckpt_meta"), allow_tainted=is_eval_fd_tainted)
                         and obj_m.get("ckpt_meta") == mappers_ckpt_meta
                         and obj_m.get("step_peak_reserved_bytes") is not None
                         and _is_sha256_hex(obj_m.get("mappers_sha256"))
@@ -13206,10 +13290,14 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
         draws=DIRECT_L12_BOOTSTRAP_DRAWS, seed=DIRECT_L12_BOOTSTRAP_SEED, m_bonferroni=DIRECT_L12_BONFERRONI_M,
     )
     ex_eval_doc, _ = _read_json_no_cr(out_dir / "extract_summary_v5_eval.json", label="extract_summary_v5_eval.json")
-    ex_fd_used, ex_fd_hist = _inspect_force_diagnostic_state(ex_eval_doc, "extract_summary_v5_eval.json", reject=not force_diag)
+    ex_fd_used_post, ex_fd_hist_post = _inspect_force_diagnostic_state(
+        ex_eval_doc, "extract_summary_v5_eval.json", reject=not force_diag,
+    )
+    ex_fd_used = bool(ex_fd_used_pre or ex_fd_used_post)
+    ex_fd_hist = _merge_force_diagnostic_history(ex_fd_hist_pre, ex_fd_hist_post)
     # Any --force-diagnostic invocation or inherited override history taints the run: it is never adopted
     # and never claims support, even when dev start conditions passed.
-    is_fd_tainted = bool(force_diag or ex_fd_used or ex_fd_hist)
+    is_fd_tainted = bool(is_eval_fd_tainted or force_diag or ex_fd_used or ex_fd_hist)
     eff_adopted = bool(start_ok and not is_fd_tainted)
     support_flags = compute_direct_l12_support_flags(boot, allow_support=eff_adopted)
 
@@ -13421,7 +13509,11 @@ def verify_direct_layer12_summary(
         raise ValueError(f"No v5_eval entries found in manifest for task {task!r}")
     eval_by_cid = {e["child_id"]: e for e in eval_entries}
     expected_eval_meta = _validate_primary_v5_eval_entries(eval_entries, expected_task=task)
-    bri2_alt_entries = _load_direct_l12_bri2_alt_entries(manifest_path, eval_entries)
+    bri2_alt_entries = (
+        _load_direct_l12_bri2_alt_entries(manifest_path, eval_entries)
+        if task == "controlled_768"
+        else []
+    )
     bri2_by_cid = {e["child_id"]: e for e in bri2_alt_entries}
     pair_specs = [(ae["paired_primary_child_id"], ae["child_id"]) for ae in bri2_alt_entries]
     if meta.get("independent_parents") != len(eval_entries):
@@ -13805,6 +13897,9 @@ def verify_direct_layer12_summary(
                 _assert_nested_close(u_pair_meta.get(an), exp_ps, f"unseen_bri2.pair_summaries.{an}")
             if src_name == det_name:
                 det_pair_recs = {"a_norm": a_norm, "p_sw": p_sw, "a_sw": a_sw}
+    else:
+        if det_doc.get("unseen_bri2_pairs") != [] or ja_det_doc.get("unseen_bri2_pairs") != []:
+            raise ValueError("unseen_bri2_pairs must be empty when task has no companion bri2_alt entries")
 
     recomp_pair_boot = None
     if pair_specs:
