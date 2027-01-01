@@ -20,12 +20,13 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import csv
 import errno
 import gc
 import hashlib
 import io
+import itertools
 import json
 import math
 import os
@@ -34,10 +35,12 @@ import platform
 import random
 import re
 import shutil
+import statistics
 import struct
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from typing import Any, Callable, Mapping, Sequence
 
@@ -151,6 +154,87 @@ RECEIVER_INPUT_CONTINUOUS_ARMS = (
     ("linear16", "pred16_linear_slots_to_b", "pred16_linear_slots_swapped"),
     ("mlp16_rms", "pred16_mlp_slots_to_b", "pred16_mlp_slots_swapped"),
 )
+
+DIRECT_L12_SENDER_PROMPT = "この画像の内容を把握してください。"
+DIRECT_L12_SCHEMA_VERSION = "colab_v5_direct_layer12_v1"
+DIRECT_L12_DEV_SELECTION_PROTOCOL = "v5_colab_direct_layer12_dev_selection_v1"
+DIRECT_L12_DETAILS_PROTOCOL = "v5_colab_direct_layer12_details_v1"
+DIRECT_L12_JA_DETAILS_PROTOCOL = "v5_colab_direct_layer12_ja_details_v1"
+DIRECT_L12_MESSAGE_STATS_PROTOCOL = "v5_colab_direct_layer12_message_stats_v1"
+DIRECT_L12_BONFERRONI_M = 3
+DIRECT_L12_BOOTSTRAP_DRAWS = 10_000
+DIRECT_L12_BOOTSTRAP_SEED = 20261231
+DIRECT_L12_POWER_DRAWS = 10_000
+DIRECT_L12_POWER_SEED = 20261231
+DIRECT_L12_POWER_SAMPLE_SIZES = (128, 256, 384, 512)
+DIRECT_L12_UNSEEN_QUESTION_FEATURE = "brightness_second"
+DIRECT_L12_UNSEEN_QUESTION_JA = "2番目に明るい領域はどこですか"
+DIRECT_L12_BRI2_ALT_TASK = "controlled_768_bri2_alt"
+DIRECT_L12_TOKEN_LIMITS = (32, 256, 2048, 8192)
+DIRECT_L12_REGEN_LIMITS = (32, 256, 2048)
+DIRECT_L12_BYTE_BUDGETS = (520, 2056)
+DIRECT_L12_QUANT_DIMS = (32, 128)
+DIRECT_L12_JA_ARMS = (
+    *[f"free_ja_{lim}" for lim in DIRECT_L12_TOKEN_LIMITS],
+    *[f"free_ja_regen_{lim}" for lim in DIRECT_L12_REGEN_LIMITS],
+    *[f"structured_ja_{lim}" for lim in DIRECT_L12_TOKEN_LIMITS],
+    *[f"structured_ja_regen_{lim}" for lim in DIRECT_L12_REGEN_LIMITS],
+)
+DIRECT_L12_BYTE_BUDGET_JA_ARMS = (
+    *[f"free_ja_bytes_{b}" for b in DIRECT_L12_BYTE_BUDGETS],
+    *[f"structured_ja_bytes_{b}" for b in DIRECT_L12_BYTE_BUDGETS],
+)
+DIRECT_L12_QUANT_ARMS = (
+    "quant_32_linear",
+    "quant_32_nonlinear",
+    "quant_128_linear",
+    "quant_128_nonlinear",
+)
+DIRECT_L12_MAPPER_LR = 1e-3
+DIRECT_L12_MAPPER_WEIGHT_DECAY = 1e-2
+DIRECT_L12_MAPPER_EFF_BATCH = 32
+DIRECT_L12_MAPPER_MAX_EPOCHS = 30
+DIRECT_L12_MAPPER_PATIENCE = 6
+WINNER_REGIMES = ("bijection", "shared_pair")
+_CYCLIC_4_PERMS: tuple[tuple[int, int, int, int], ...] = (
+    (0, 1, 2, 3),
+    (1, 2, 3, 0),
+    (2, 3, 0, 1),
+    (3, 0, 1, 2),
+)
+ALL_24_PERMS: tuple[tuple[int, int, int, int], ...] = (
+    *_CYCLIC_4_PERMS,
+    *tuple(p for p in itertools.permutations(range(4)) if p not in _CYCLIC_4_PERMS),
+)
+_DIRECT_L12_ISOLATION_TL = threading.local()
+_DIRECT_L12_FORBIDDEN_PROMPT_TERMS = (
+    "赤み", "明るさ", "明暗差", "濃淡", "輝度", "色調", "コントラスト", "質感",
+    "左上", "右上", "左下", "右下",
+    "redness", "brightness", "contrast", "detail",
+    "top_left", "top_right", "bottom_left", "bottom_right",
+)
+
+
+def _is_direct_l12_isolation_active() -> bool:
+    return bool(getattr(_DIRECT_L12_ISOLATION_TL, "active", False))
+
+
+def _guard_legacy_pred16_path(func_name: str) -> None:
+    if _is_direct_l12_isolation_active():
+        raise RuntimeError(
+            f"Direct layer-12 isolation violation: legacy helper {func_name!r} "
+            "cannot be called inside direct layer-12 training or evaluation."
+        )
+
+
+@contextmanager
+def _direct_l12_isolation():
+    prev = _is_direct_l12_isolation_active()
+    _DIRECT_L12_ISOLATION_TL.active = True
+    try:
+        yield
+    finally:
+        _DIRECT_L12_ISOLATION_TL.active = prev
 
 CORE_FAMILIES = (
     "vision_input_4x4",
@@ -328,6 +412,79 @@ def _write_csv_lf(path: Path, fieldnames: Sequence[str], rows: Sequence[Mapping[
         if tmp.exists():
             tmp.unlink(missing_ok=True)
     return _sha256_bytes(raw)
+
+
+def _index_verified_detail_images(
+    images_raw: Any,
+    expected_cids: Sequence[str] | set[str],
+    *,
+    label: str,
+) -> dict[str, Mapping[str, Any]]:
+    if not isinstance(images_raw, list):
+        raise ValueError(f"{label} images must be a list")
+    exp_set = set(expected_cids)
+    indexed: dict[str, Mapping[str, Any]] = {}
+    for im in images_raw:
+        if not isinstance(im, Mapping):
+            raise ValueError(f"{label} image entry must be a JSON object")
+        cid = im.get("child_id")
+        if not isinstance(cid, str) or not cid:
+            raise ValueError(f"{label} image entry missing valid str child_id: {cid!r}")
+        if cid in indexed:
+            raise ValueError(f"{label} duplicate child_id detected: {cid!r}")
+        indexed[cid] = im
+    if len(images_raw) != len(exp_set) or set(indexed.keys()) != exp_set:
+        raise ValueError(
+            f"{label} child_id count/set mismatch: got {len(images_raw)} entries "
+            f"(unique={len(indexed)}), expected {len(exp_set)}"
+        )
+    return indexed
+
+
+def _inspect_force_diagnostic_state(
+    doc: Mapping[str, Any],
+    label: str,
+    *,
+    reject: bool = False,
+) -> tuple[bool, list[dict[str, Any]]]:
+    if not isinstance(doc, Mapping):
+        return False, []
+    if "force_diagnostic_used" in doc:
+        used_raw = doc["force_diagnostic_used"]
+        if type(used_raw) is not bool:
+            raise ValueError(f"{label} force_diagnostic_used must be a strict bool, got {used_raw!r}")
+        used = used_raw
+    else:
+        used = False
+    if "force_diagnostic_history" in doc:
+        hist_raw = doc["force_diagnostic_history"]
+        if not isinstance(hist_raw, list) or not all(isinstance(item, Mapping) for item in hist_raw):
+            raise ValueError(f"{label} force_diagnostic_history must be a list of objects")
+        hist = [dict(item) for item in hist_raw]
+    else:
+        hist = []
+    if reject and (used or len(hist) > 0):
+        raise ValueError(
+            f"{label} records prior --force-diagnostic override "
+            f"(force_diagnostic_used={used!r}, history_len={len(hist)}); "
+            "rejected in non-diagnostic mode or adopted verification"
+        )
+    return used, hist
+
+
+def _merge_force_diagnostic_history(
+    *histories: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for hist in histories:
+        for item in hist:
+            d = dict(item)
+            key = _canonical_json_sha(d)
+            if key not in seen:
+                seen.add(key)
+                merged.append(d)
+    return merged
 
 
 def _read_json_no_cr(path: Path, label: str | None = None) -> tuple[dict[str, Any], str]:
@@ -532,7 +689,7 @@ def _normalize_manifest_entry(
     filename = raw.get("processed_filename") or raw.get("image_filename") or f"{child_id}.png"
     tier = raw.get("tier") or raw.get("margin_tier")
     entry_id = raw.get("entry_id") or (child_id if str(task) in child_id else f"{child_id}__{task}")
-    return {
+    out: dict[str, Any] = {
         "entry_id": entry_id,
         "child_id": child_id,
         "parent_id": parent_id,
@@ -550,6 +707,16 @@ def _normalize_manifest_entry(
         "joint_comparable": bool(raw.get("joint_comparable", True)),
         "is_derived": bool(raw.get("is_derived", False)),
     }
+    for v4_key in (
+        "winner_regime",
+        "counts_as_independent_parent",
+        "paired_primary_child_id",
+        "brightness_second_quadrant",
+        "brightness_top2_minus_top3",
+    ):
+        if v4_key in raw:
+            out[v4_key] = raw[v4_key]
+    return out
 
 
 def validate_parent_disjointness(entries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
@@ -720,6 +887,7 @@ def build_numeric_table_text_from_values(
     vals_by_feat_quad: Mapping[str, Mapping[str, float]],
 ) -> tuple[str, dict[str, dict[str, float]]]:
     """Format arbitrary per-(feature, quadrant) float values using ja_6dec_v2 half-even signed 6-decimal format."""
+    _guard_legacy_pred16_path("build_numeric_table_text_from_values")
     lines = ["以下は画像を中央で4分割した各領域の画素特徴量（正確な測定値、値が大きいほどその特徴が強い。赤みは-1〜1、他は0〜1）です:"]
     rounded: dict[str, dict[str, float]] = {feat: {} for feat in FEATURES}
     for quad, ja in QUADRANTS_JA:
@@ -736,6 +904,7 @@ def build_numeric_table_text_from_values(
 
 
 def build_numeric_table_text(oracle: Mapping[str, Any]) -> str:
+    _guard_legacy_pred16_path("build_numeric_table_text")
     text, _ = build_numeric_table_text_from_values({feat: oracle[feat]["values"] for feat in FEATURES})
     return text
 
@@ -3054,6 +3223,7 @@ def fit_train_ridge_predictor(
     manifest_sha256: str = "",
 ) -> dict[str, Any]:
     """Fit float64 standardized dual ridge predictor strictly on train for all 16 (feature, quadrant) values."""
+    _guard_legacy_pred16_path("fit_train_ridge_predictor")
     import numpy as np
 
     ordered = sorted(train_entries, key=lambda x: x["child_id"])
@@ -3107,6 +3277,7 @@ def predict_ridge_values(
     sig_map: Mapping[str, Any],
 ) -> dict[str, dict[str, dict[str, float]]]:
     """Predict unrounded float64 {cid: {feat: {quad: value}}} from a saved/in-memory ridge predictor."""
+    _guard_legacy_pred16_path("predict_ridge_values")
     import numpy as np
 
     def _to_f64(x: Any) -> np.ndarray:
@@ -3686,6 +3857,9 @@ def _gen_row_matches_context(
 ) -> bool:
     if not isinstance(row, Mapping):
         return False
+    _inspect_force_diagnostic_state(
+        row, f"messages.jsonl row {row.get('child_id')!r}", reject=not force_diagnostic,
+    )
     if expected_prereg_sha is not None:
         got_pr = row.get("prereg_sha256")
         if got_pr is not None and got_pr != expected_prereg_sha:
@@ -3930,6 +4104,9 @@ def _signal_obj_matches_context(
     meta_m = obj.get("_meta_match")
     if not isinstance(meta_m, Mapping):
         return False, "missing _meta_match"
+    _inspect_force_diagnostic_state(
+        meta_m, f"signal cache {entry['child_id']!r}", reject=not force_diagnostic,
+    )
     if expected_prereg_sha is not None:
         got_pr = meta_m.get("prereg_sha256")
         if got_pr is not None and got_pr != expected_prereg_sha:
@@ -4542,14 +4719,35 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         if mk not in catalog_ext:
             raise ValueError(f"Unknown model_key {mk!r}; expected one of {sorted(catalog_ext)}")
         _bottleneck_arm_spec_for_spec(catalog_ext[mk], mk)
+    elif prereq_mode == "direct-layer12":
+        catalog_ext = load_models_catalog(args.models_json)
+        if mk not in catalog_ext:
+            raise ValueError(f"Unknown model_key {mk!r}; expected one of {sorted(catalog_ext)}")
+        _direct_layer_arm_spec_for_spec(catalog_ext[mk], mk)
+        _validate_direct_l12_sender_prompt(DIRECT_L12_SENDER_PROMPT)
+        signals_only = signals_only or bool(getattr(args, "skip_ja_gen", False))
     _, entries, manifest_sha = load_colab_manifest(args.manifest, task_filter=task)
     sel_entries = sorted([e for e in entries if e["split"] in target_splits], key=lambda x: (x["split"], x["child_id"]))
     if not sel_entries:
         raise ValueError(f"No manifest entries matched task={task!r}, splits={target_splits!r}")
     out_dir = Path(args.out_dir) / args.exp_id / mk / task
     cache_root = Path(args.cache_dir) / args.exp_id / mk / task
+    direct_prompt_sha = (
+        _sha256_bytes(DIRECT_L12_SENDER_PROMPT.encode("utf-8"))
+        if prereq_mode == "direct-layer12" else None
+    )
+    sig_dir_name = f"signals_direct_{direct_prompt_sha[:12]}" if prereq_mode == "direct-layer12" else "signals"
+    gen_dir_name = f"generations_direct_{direct_prompt_sha[:12]}" if prereq_mode == "direct-layer12" else "generations"
+    sig_dir = cache_root / sig_dir_name
+    gen_dir = cache_root / gen_dir_name
+    companion_bri2_alt: list[dict[str, Any]] = []
+    if prereq_mode == "direct-layer12" and "v5_eval" in target_splits:
+        eval_entries_primary = sorted([e for e in entries if e["split"] == "v5_eval"], key=lambda x: x["child_id"])
+        companion_bri2_alt = _load_direct_l12_bri2_alt_entries(args.manifest, eval_entries_primary)
     prereg_sha = None
     force_diag = bool(getattr(args, "force_diagnostic", False))
+    force_diag_used = False
+    force_diag_history: list[dict[str, Any]] = []
     if "v5_eval" in target_splits:
         if prereq_mode == "bottleneck":
             gen_bs_pre = int(getattr(args, "gen_batch_size", 1))
@@ -4599,6 +4797,32 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                 require_extract_summary=False,
                 expected_dev_n_images=dev_entries_count,
             )
+        elif prereq_mode == "direct-layer12":
+            gen_bs_pre = int(getattr(args, "gen_batch_size", 1))
+            if gen_bs_pre < 1:
+                raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs_pre}")
+            eval_entries_all = sorted([e for e in entries if e["split"] == "v5_eval"], key=lambda x: x["child_id"])
+            d_seed = int(getattr(args, "derangement_seed", DERANGEMENT_SEED))
+            d_sha = _canonical_json_sha(build_cross_parent_derangement_map(eval_entries_all, seed=d_seed))
+            prereq = _check_direct_layer12_eval_prereqs(
+                out_dir=out_dir,
+                exp_out_model_dir=Path(args.out_dir) / args.exp_id / mk,
+                mapper_path=cache_root / f"direct_l12_mappers_{mk}_{task}.pt",
+                manifest_sha=manifest_sha,
+                model_key=mk,
+                task=task,
+                prereg_path_arg=args.prereg_path,
+                derangement_seed=d_seed,
+                derangement_map_sha256=d_sha,
+                gen_batch_size=None if signals_only else gen_bs_pre,
+                eval_batch_size=None,
+                mapper_micro_batch=None,
+                full256_batch_size=None,
+                exp_id=args.exp_id,
+                force_diagnostic=force_diag,
+                models_json_path=args.models_json,
+                require_extract_summary=False,
+            )
         elif prereq_mode == "standard":
             prereq = _check_v5_eval_prereqs(
                 out_dir=out_dir,
@@ -4615,18 +4839,93 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         else:
             raise ValueError(f"Unsupported prereq_mode: {prereq_mode!r}")
         prereg_sha = prereq["prereg_sha"]
-        if not force_diag:
-            seen_ex: set[Path] = set()
-            for cand_ex in (out_dir / f"extract_summary_{'_'.join(target_splits)}.json", out_dir / "extract_summary_v5_eval.json"):
-                if cand_ex in seen_ex or not cand_ex.is_file():
-                    continue
-                seen_ex.add(cand_ex)
-                prev_doc, _ = _read_json_no_cr(cand_ex, label=str(cand_ex))
-                prev_pr = prev_doc.get("prereg_sha256")
-                if prev_pr not in (None, prereg_sha):
+        if force_diag and not prereq.get("start_ok", True):
+            force_diag_used = True
+        seen_ex: set[Path] = set()
+        for cand_ex in (out_dir / f"extract_summary_{'_'.join(target_splits)}.json", out_dir / "extract_summary_v5_eval.json"):
+            if cand_ex in seen_ex or not cand_ex.is_file():
+                continue
+            seen_ex.add(cand_ex)
+            prev_doc, _ = _read_json_no_cr(cand_ex, label=str(cand_ex))
+            prev_used, prev_hist = _inspect_force_diagnostic_state(
+                prev_doc, str(cand_ex), reject=not force_diag,
+            )
+            if prev_used:
+                force_diag_used = True
+            force_diag_history = _merge_force_diagnostic_history(force_diag_history, prev_hist)
+            prev_pr = prev_doc.get("prereg_sha256")
+            if prev_pr not in (None, prereg_sha):
+                if not force_diag:
                     raise ValueError(
                         f"Existing {cand_ex.name} bound to different prereg_sha256: "
                         f"{prev_pr!r} != {prereg_sha!r}"
+                    )
+                force_diag_used = True
+                force_diag_history = _merge_force_diagnostic_history(
+                    force_diag_history,
+                    [{"previous_prereg_sha256": prev_pr, "new_prereg_sha256": prereg_sha, "splits": list(target_splits)}],
+                )
+        # Also inspect existing signal caches and messages.jsonl rows so deleting extract_summary_*.json cannot hide prior force-diagnostic overrides.
+        sig_scan_pairs = [(sig_dir, e) for e in sel_entries if e["split"] == "v5_eval"]
+        if companion_bri2_alt:
+            alt_cache_scan = Path(args.cache_dir) / args.exp_id / mk / DIRECT_L12_BRI2_ALT_TASK
+            sig_scan_pairs.extend((alt_cache_scan / sig_dir_name, e) for e in companion_bri2_alt)
+        for s_dir_chk, e_chk in sig_scan_pairs:
+            pt_chk = s_dir_chk / f"{e_chk['child_id']}.pt"
+            if pt_chk.is_file():
+                obj_chk = torch.load(pt_chk, map_location="cpu", weights_only=True)
+                mm_chk = obj_chk.get("_meta_match") if isinstance(obj_chk, Mapping) else None
+                if isinstance(mm_chk, Mapping):
+                    p_u, p_h = _inspect_force_diagnostic_state(mm_chk, f"signal cache {e_chk['child_id']!r}", reject=not force_diag)
+                    if p_u:
+                        force_diag_used = True
+                    force_diag_history = _merge_force_diagnostic_history(force_diag_history, p_h)
+                    prev_pr = mm_chk.get("prereg_sha256")
+                    if prev_pr not in (None, prereg_sha):
+                        if not force_diag:
+                            raise ValueError(
+                                f"v5_eval signal cache for {e_chk['child_id']!r} bound to different prereg_sha256: "
+                                f"{prev_pr!r} != {prereg_sha!r}"
+                            )
+                        force_diag_used = True
+                        force_diag_history = _merge_force_diagnostic_history(
+                            force_diag_history,
+                            [{"previous_prereg_sha256": prev_pr, "new_prereg_sha256": prereg_sha, "splits": list(target_splits)}],
+                        )
+        gen_scan_pairs = [(gen_dir / "messages.jsonl", {e["child_id"] for e in sel_entries if e["split"] == "v5_eval"})]
+        if companion_bri2_alt:
+            alt_gen_scan = Path(args.cache_dir) / args.exp_id / mk / DIRECT_L12_BRI2_ALT_TASK / gen_dir_name / "messages.jsonl"
+            gen_scan_pairs.append((alt_gen_scan, {e["child_id"] for e in companion_bri2_alt}))
+        for gp_chk, cid_set_chk in gen_scan_pairs:
+            if not gp_chk.is_file() or not cid_set_chk:
+                continue
+            raw_blns = [bln for bln in gp_chk.read_bytes().splitlines() if bln.strip()]
+            for idx_ln, bln in enumerate(raw_blns):
+                try:
+                    row_chk = json.loads(bln.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    if idx_ln == len(raw_blns) - 1:
+                        continue
+                    raise
+                if not isinstance(row_chk, Mapping) or row_chk.get("child_id") not in cid_set_chk:
+                    continue
+                r_u, r_h = _inspect_force_diagnostic_state(
+                    row_chk, f"messages.jsonl row {row_chk.get('child_id')!r}", reject=not force_diag,
+                )
+                if r_u:
+                    force_diag_used = True
+                force_diag_history = _merge_force_diagnostic_history(force_diag_history, r_h)
+                prev_pr = row_chk.get("prereg_sha256")
+                if prev_pr not in (None, prereg_sha):
+                    if not force_diag:
+                        raise ValueError(
+                            f"v5_eval messages.jsonl row {row_chk.get('child_id')!r} bound to different prereg_sha256: "
+                            f"{prev_pr!r} != {prereg_sha!r}"
+                        )
+                    force_diag_used = True
+                    force_diag_history = _merge_force_diagnostic_history(
+                        force_diag_history,
+                        [{"previous_prereg_sha256": prev_pr, "new_prereg_sha256": prereg_sha, "splits": list(target_splits)}],
                     )
 
     model, processor, snap, spec = _load_colab_model(
@@ -4638,42 +4937,82 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
     res_key = str(sel_entries[0]["resolution"])
     grid_spec = spec["grid_specs"][res_key]
     layer_indices = [int(x) for x in spec["capture_layers_1based"]]
-    eos_ids = [] if signals_only else _eos_token_ids(model, processor, spec)
-    sig_dir = cache_root / "signals"
-    gen_dir = cache_root / "generations"
+    need_gen = (not signals_only) and (
+        prereq_mode != "direct-layer12"
+        or any(sp not in ("smoke", "train") for sp in target_splits)
+        or bool(companion_bri2_alt)
+    )
+    eos_ids = _eos_token_ids(model, processor, spec) if need_gen else []
     sig_dir.mkdir(parents=True, exist_ok=True)
-    if not signals_only:
+    if need_gen:
         gen_dir.mkdir(parents=True, exist_ok=True)
     t_dir = Path(args.image_dir) / task if (Path(args.image_dir) / task).is_dir() else Path(args.image_dir)
-    prompt_hashes = _prompt_hashes()
+    prompt_hashes = _direct_l12_prompt_hashes() if prereq_mode == "direct-layer12" else _prompt_hashes()
     expected_tail_ids = [int(x) for x in spec["post_image_tail_token_ids"]]
+    direct_ref_layer = (
+        _direct_layer_arm_spec_for_spec(spec, mk)["reference_layer_1based"]
+        if prereq_mode == "direct-layer12" else None
+    )
 
-    try:
-        t0 = time.perf_counter()
-        loaded_sig_peaks: list[int] = []
-        # 1) Signals (resumable per child_id)
-        for i, e in enumerate(sel_entries):
+    companion_summary: dict[str, Any] | None = None
+
+    def _extract_signals_group(
+        group_entries: Sequence[Mapping[str, Any]],
+        group_sig_dir: Path,
+        group_img_dir: Path,
+        group_task: str,
+        t0_ref: float,
+    ) -> list[int]:
+        group_peaks: list[int] = []
+        group_sig_dir.mkdir(parents=True, exist_ok=True)
+        for i, e in enumerate(group_entries):
             cid = e["child_id"]
-            pt_path = sig_dir / f"{cid}.pt"
-            exp_meta = {
-                "child_id": cid, "parent_id": e["parent_id"], "task": task,
-                "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
-                "layer_indices_1based": layer_indices, "tail_extraction_mode": "prompt_matched_v2",
-                "pre_norm_hook": True, "prompt_sha256": prompt_hashes["post_image_tail"],
-                "env_sig": esig,
-            }
+            pt_path = group_sig_dir / f"{cid}.pt"
             exp_sig_pr = prereg_sha if (e["split"] == "v5_eval" and prereg_sha is not None) else None
+            sig_fd_u = bool(force_diag_used) if e["split"] == "v5_eval" else False
+            sig_fd_h = list(force_diag_history) if e["split"] == "v5_eval" else []
+            if prereq_mode == "direct-layer12":
+                exp_meta = {
+                    "child_id": cid, "parent_id": e["parent_id"], "task": group_task,
+                    "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                    "prereq_mode": "direct-layer12",
+                    "reference_layer_1based": direct_ref_layer,
+                    "layer_indices_1based": [direct_ref_layer],
+                    "tail_extraction_mode": "direct_l12_image_only_v1",
+                    "pre_norm_hook": True,
+                    "prompt_sha256": direct_prompt_sha,
+                    "env_sig": esig,
+                    "force_diagnostic_used": sig_fd_u,
+                    "force_diagnostic_history": sig_fd_h,
+                }
+            else:
+                exp_meta = {
+                    "child_id": cid, "parent_id": e["parent_id"], "task": group_task,
+                    "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                    "layer_indices_1based": layer_indices, "tail_extraction_mode": "prompt_matched_v2",
+                    "pre_norm_hook": True, "prompt_sha256": prompt_hashes["post_image_tail"],
+                    "env_sig": esig,
+                    "force_diagnostic_used": sig_fd_u,
+                    "force_diagnostic_history": sig_fd_h,
+                }
             if exp_sig_pr is not None:
                 exp_meta["prereg_sha256"] = exp_sig_pr
             need = not pt_path.is_file()
             if not need:
                 obj = torch.load(pt_path, map_location="cpu", weights_only=True)
-                ok_sig, _ = _signal_obj_matches_context(
-                    obj, entry=e, model_key=mk, revision=spec["revision"], task=task,
-                    layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
-                    post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
-                    expected_prereg_sha=exp_sig_pr, force_diagnostic=force_diag,
-                )
+                if prereq_mode == "direct-layer12":
+                    ok_sig, _ = _direct_signal_obj_matches_context(
+                        obj, entry=e, model_key=mk, revision=spec["revision"], task=group_task,
+                        ref_layer_1based=direct_ref_layer, direct_prompt_sha=direct_prompt_sha,
+                        esig=esig, expected_prereg_sha=exp_sig_pr, force_diagnostic=force_diag,
+                    )
+                else:
+                    ok_sig, _ = _signal_obj_matches_context(
+                        obj, entry=e, model_key=mk, revision=spec["revision"], task=group_task,
+                        layer_indices=layer_indices, expected_tail_ids=expected_tail_ids,
+                        post_image_tail_sha=prompt_hashes["post_image_tail"], esig=esig,
+                        expected_prereg_sha=exp_sig_pr, force_diagnostic=force_diag,
+                    )
                 if not ok_sig:
                     need = True
                 else:
@@ -4682,194 +5021,299 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
                         need = True
                     else:
                         sig_sp = _check_step_peak_value(
-                            raw_sig_sp, snap["limit_bytes"], f"{mk}_{task}_extract_{cid}", required=True,
+                            raw_sig_sp, snap["limit_bytes"], f"{mk}_{group_task}_extract_{cid}", required=True,
                         )
-                        loaded_sig_peaks.append(sig_sp)
+                        group_peaks.append(sig_sp)
             if need:
-                rgb = _load_png_verified(t_dir, e)
-                batch = _encode_image_batch(processor, rgb, POST_IMAGE_TAIL_PROMPT, eff_device)
-                sigs, ext_meta = extract_sender_signals(model, processor, batch, layer_indices, grid_spec)
-                if ext_meta["tail_token_ids"] != expected_tail_ids:
-                    raise ValueError(
-                        f"Extracted tail_token_ids mismatch for {cid}: "
-                        f"{ext_meta['tail_token_ids']!r} vs {expected_tail_ids!r}"
+                rgb = _load_png_verified(group_img_dir, e)
+                if prereq_mode == "direct-layer12":
+                    batch = _encode_image_batch(processor, rgb, DIRECT_L12_SENDER_PROMPT, eff_device)
+                    sigs, ext_meta = extract_direct_layer_signals(
+                        model, processor, batch, direct_ref_layer, grid_spec,
+                        prompt_text=DIRECT_L12_SENDER_PROMPT,
                     )
-                sig_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_extract_{cid}")
+                else:
+                    batch = _encode_image_batch(processor, rgb, POST_IMAGE_TAIL_PROMPT, eff_device)
+                    sigs, ext_meta = extract_sender_signals(model, processor, batch, layer_indices, grid_spec)
+                    if ext_meta["tail_token_ids"] != expected_tail_ids:
+                        raise ValueError(
+                            f"Extracted tail_token_ids mismatch for {cid}: "
+                            f"{ext_meta['tail_token_ids']!r} vs {expected_tail_ids!r}"
+                        )
+                sig_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{group_task}_extract_{cid}")
                 ext_meta = dict(ext_meta, step_peak_reserved_bytes=sig_step_peak)
                 torch.save({"_meta_match": exp_meta, "_extract_meta": ext_meta, **sigs}, pt_path)
-                loaded_sig_peaks.append(sig_step_peak)
-            if (i + 1) % 32 == 0 or (i + 1) == len(sel_entries):
-                print(f"[colab-extract] {mk}/{task} signals {i+1}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+                group_peaks.append(sig_step_peak)
+            if (i + 1) % 32 == 0 or (i + 1) == len(group_entries):
+                print(f"[colab-extract] {mk}/{group_task} signals {i+1}/{len(group_entries)} ({time.perf_counter()-t0_ref:.1f}s)", flush=True)
+        return group_peaks
+
+    def _generate_group(
+        group_entries: Sequence[Mapping[str, Any]],
+        group_gen_dir: Path,
+        group_img_dir: Path,
+        group_task: str,
+        gen_bs: int,
+        t0_ref: float,
+    ) -> tuple[list[int], dict[str, int]]:
+        group_gen_dir.mkdir(parents=True, exist_ok=True)
+        gen_path = group_gen_dir / "messages.jsonl"
+        entries_by_cid = {e["child_id"]: e for e in group_entries}
+        planned_batches = _plan_generation_batches(group_entries, gen_bs)
+        unrelated_rows: list[dict[str, Any]] = []
+        candidates_by_cid: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        need_rewrite = False
+        if gen_path.is_file():
+            raw_byte_lines = [bln for bln in gen_path.read_bytes().splitlines() if bln.strip()]
+            for idx_ln, bln in enumerate(raw_byte_lines):
+                try:
+                    row = json.loads(bln.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    if idx_ln == len(raw_byte_lines) - 1:
+                        need_rewrite = True
+                        continue
+                    raise
+                cid_r = row.get("child_id")
+                exp_e = entries_by_cid.get(cid_r) if isinstance(cid_r, str) else None
+                if exp_e is None:
+                    unrelated_rows.append(row)
+                    continue
+                exp_gen_pr = prereg_sha if (exp_e["split"] == "v5_eval" and prereg_sha is not None) else None
+                row_ok = _gen_row_matches_context(
+                    row, manifest_sha=manifest_sha, model_key=mk, revision=spec["revision"],
+                    task=group_task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
+                    gen_batch_size=gen_bs, expected_prereg_sha=exp_gen_pr,
+                    force_diagnostic=force_diag,
+                )
+                if row_ok and prereq_mode == "direct-layer12":
+                    row_ok = (
+                        row.get("prereq_mode") == "direct-layer12"
+                        and row.get("direct_prompt_sha256") == direct_prompt_sha
+                        and "free_ja_regen_2048" in row
+                        and "structured_ja_regen_2048" in row
+                    )
+                if row_ok:
+                    if row.get("step_peak_reserved_bytes") is not None:
+                        _check_step_peak_value(
+                            row.get("step_peak_reserved_bytes"),
+                            snap["limit_bytes"], f"{mk}_{group_task}_generate_{cid_r}", required=True,
+                        )
+                    candidates_by_cid[cid_r].append(row)
+                    if len(candidates_by_cid[cid_r]) > 1:
+                        need_rewrite = True
+                else:
+                    if row.get("gen_batch_size") != gen_bs and exp_gen_pr is None:
+                        unrelated_rows.append(row)
+                    need_rewrite = True
+
+        existing: dict[str, dict[str, Any]] = {}
+        group_gen_peaks: list[int] = []
+        for sp_name, batch_idx, chunk, batch_cids in planned_batches:
+            batch_rows: dict[str, dict[str, Any]] = {}
+            batch_complete = True
+            for cid in batch_cids:
+                cands = candidates_by_cid.get(cid, [])
+                if not cands:
+                    batch_complete = False
+                    break
+                row = cands[-1]
+                if (row.get("actual_gen_batch_size") != len(chunk)
+                        or row.get("gen_batch_child_ids") != batch_cids):
+                    batch_complete = False
+                    need_rewrite = True
+                    break
+                batch_rows[cid] = row
+            if batch_complete:
+                if any(row.get("step_peak_reserved_bytes") is None for row in batch_rows.values()):
+                    batch_complete = False
+                    need_rewrite = True
+                else:
+                    for cid, row in batch_rows.items():
+                        gen_sp = _check_step_peak_value(
+                            row.get("step_peak_reserved_bytes"),
+                            snap["limit_bytes"], f"{mk}_{group_task}_generate_{cid}", required=True,
+                        )
+                        group_gen_peaks.append(gen_sp)
+                        existing[cid] = row
+            elif any(candidates_by_cid.get(cid) for cid in batch_cids):
+                need_rewrite = True
+
+        def _ordered_gen_rows() -> list[dict[str, Any]]:
+            kept = list(unrelated_rows)
+            for _, _, _, b_cids in planned_batches:
+                for b_cid in b_cids:
+                    if b_cid in existing:
+                        kept.append(existing[b_cid])
+            return kept
+
+        if gen_path.is_file() and need_rewrite:
+            _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
+
+        done_count = len(existing)
+        for sp_name, batch_idx, chunk, batch_cids in planned_batches:
+            if all(cid in existing for cid in batch_cids):
+                continue
+            if gen_bs == 1:
+                e = chunk[0]
+                rgb = _load_png_verified(group_img_dir, e)
+                if prereq_mode == "direct-layer12":
+                    frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)]
+                    sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)]
+                    fr32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)]
+                    fr256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)]
+                    fr2048s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(2048, FREE_JA_PROMPT), 2048, eos_ids, sender_forward_calls=2)]
+                    st32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)]
+                    st256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)]
+                    st2048s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(2048, STRUCTURED_JA_PROMPT_V2), 2048, eos_ids, sender_forward_calls=2)]
+                elif sp_name == "train":
+                    frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)]
+                    sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)]
+                    fr32s = fr256s = st32s = st256s = [None]
+                    fr2048s = st2048s = [None]
+                else:
+                    frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)]
+                    sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)]
+                    fr32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)]
+                    fr256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)]
+                    st32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)]
+                    st256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)]
+                    fr2048s = st2048s = [None]
+            else:
+                rgbs = [_load_png_verified(group_img_dir, e) for e in chunk]
+                if prereq_mode == "direct-layer12":
+                    frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
+                    sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
+                    fr32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)
+                    fr256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)
+                    fr2048s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(2048, FREE_JA_PROMPT), 2048, eos_ids, sender_forward_calls=2)
+                    st32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)
+                    st256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)
+                    st2048s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(2048, STRUCTURED_JA_PROMPT_V2), 2048, eos_ids, sender_forward_calls=2)
+                elif sp_name == "train":
+                    frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
+                    sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
+                    fr32s = fr256s = st32s = st256s = [None] * len(chunk)
+                    fr2048s = st2048s = [None] * len(chunk)
+                else:
+                    frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
+                    sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
+                    fr32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)
+                    fr256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)
+                    st32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)
+                    st256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)
+                    fr2048s = st2048s = [None] * len(chunk)
+            gen_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{group_task}_generate_{sp_name}_b{batch_idx}")
+            group_gen_peaks.append(gen_step_peak)
+            for b, e in enumerate(chunk):
+                cid = e["child_id"]
+                row_fd_u = bool(force_diag_used) if e["split"] == "v5_eval" else False
+                row_fd_h = list(force_diag_history) if e["split"] == "v5_eval" else []
+                row_out: dict[str, Any] = {
+                    "gen_format_version": GEN_FORMAT_VERSION,
+                    "gen_batch_size": gen_bs,
+                    "actual_gen_batch_size": len(chunk),
+                    "gen_batch_index": batch_idx,
+                    "gen_batch_child_ids": list(batch_cids),
+                    "step_peak_reserved_bytes": gen_step_peak,
+                    "manifest_sha256": manifest_sha,
+                    "env_sig": esig,
+                    "prompt_hashes": prompt_hashes,
+                    "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": group_task,
+                    "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
+                    "free_ja": frs[b], "structured_ja": sts[b],
+                    "free_ja_regen_32": fr32s[b], "free_ja_regen_256": fr256s[b],
+                    "structured_ja_regen_32": st32s[b], "structured_ja_regen_256": st256s[b],
+                    "force_diagnostic_used": row_fd_u,
+                    "force_diagnostic_history": row_fd_h,
+                }
+                if prereq_mode == "direct-layer12":
+                    row_out["prereq_mode"] = "direct-layer12"
+                    row_out["direct_prompt_sha256"] = direct_prompt_sha
+                    row_out["free_ja_regen_2048"] = fr2048s[b]
+                    row_out["structured_ja_regen_2048"] = st2048s[b]
+                if e["split"] == "v5_eval" and prereg_sha is not None:
+                    row_out["prereg_sha256"] = prereg_sha
+                existing[cid] = row_out
+                done_count += 1
+            _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
+            if gen_bs > 1 or done_count % 16 == 0 or done_count == len(group_entries):
+                print(f"[colab-gen] {mk}/{group_task} bs={gen_bs} split={sp_name} b={batch_idx} {done_count}/{len(group_entries)} ({time.perf_counter()-t0_ref:.1f}s)", flush=True)
+        hist_out = dict(sorted(
+            (str(k), v) for k, v in Counter(existing[e["child_id"]]["actual_gen_batch_size"] for e in group_entries).items()
+        ))
+        return group_gen_peaks, hist_out
+
+    try:
+        t0 = time.perf_counter()
+        loaded_sig_peaks = _extract_signals_group(sel_entries, sig_dir, t_dir, task, t0)
+        if companion_bri2_alt:
+            alt_cache_root = Path(args.cache_dir) / args.exp_id / mk / DIRECT_L12_BRI2_ALT_TASK
+            alt_sig_dir = alt_cache_root / sig_dir_name
+            alt_img_dir = (
+                Path(args.image_dir) / DIRECT_L12_BRI2_ALT_TASK
+                if (Path(args.image_dir) / DIRECT_L12_BRI2_ALT_TASK).is_dir()
+                else Path(args.image_dir)
+            )
+            alt_sig_peaks = _extract_signals_group(companion_bri2_alt, alt_sig_dir, alt_img_dir, DIRECT_L12_BRI2_ALT_TASK, t0)
+            loaded_sig_peaks.extend(alt_sig_peaks)
         live_sig = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_extract")
         peak_sig = max([live_sig, *loaded_sig_peaks])
         if snap["limit_bytes"] is not None and peak_sig > snap["limit_bytes"]:
             raise RuntimeError(f"[{mk}_{task}_extract] Aggregated peak VRAM ({peak_sig} B) exceeded limit ({snap['limit_bytes']} B)")
 
-        if signals_only:
+        gen_target_entries = (
+            [e for e in sel_entries if e["split"] not in ("smoke", "train")]
+            if prereq_mode == "direct-layer12" else list(sel_entries)
+        )
+        alt_gen_bs_hist: dict[str, int] = {}
+        alt_peak_gen = 0
+        if signals_only or (prereq_mode == "direct-layer12" and not gen_target_entries and not companion_bri2_alt):
             gen_bs_out = None
             actual_bs_hist: dict[str, int] = {}
             peak_gen = 0
         else:
-            # 2) Generations (fixed planned batches + atomic batch resume)
             gen_bs = int(getattr(args, "gen_batch_size", 1))
             if gen_bs < 1:
                 raise ValueError(f"gen_batch_size must be >= 1, got {gen_bs}")
-            gen_path = gen_dir / "messages.jsonl"
-            entries_by_cid = {e["child_id"]: e for e in sel_entries}
-            planned_batches = _plan_generation_batches(sel_entries, gen_bs)
-            unrelated_rows: list[dict[str, Any]] = []
-            candidates_by_cid: dict[str, list[dict[str, Any]]] = defaultdict(list)
-            need_rewrite = False
-            if gen_path.is_file():
-                raw_byte_lines = [bln for bln in gen_path.read_bytes().splitlines() if bln.strip()]
-                for idx_ln, bln in enumerate(raw_byte_lines):
-                    try:
-                        row = json.loads(bln.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        if idx_ln == len(raw_byte_lines) - 1:
-                            need_rewrite = True
-                            continue
-                        raise
-                    cid_r = row.get("child_id")
-                    exp_e = entries_by_cid.get(cid_r) if isinstance(cid_r, str) else None
-                    if exp_e is None:
-                        unrelated_rows.append(row)
-                        continue
-                    exp_gen_pr = prereg_sha if (exp_e["split"] == "v5_eval" and prereg_sha is not None) else None
-                    if _gen_row_matches_context(
-                        row, manifest_sha=manifest_sha, model_key=mk, revision=spec["revision"],
-                        task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=exp_e,
-                        gen_batch_size=gen_bs, expected_prereg_sha=exp_gen_pr,
-                        force_diagnostic=force_diag,
-                    ):
-                        if row.get("step_peak_reserved_bytes") is not None:
-                            _check_step_peak_value(
-                                row.get("step_peak_reserved_bytes"),
-                                snap["limit_bytes"], f"{mk}_{task}_generate_{cid_r}", required=True,
-                            )
-                        candidates_by_cid[cid_r].append(row)
-                        if len(candidates_by_cid[cid_r]) > 1:
-                            need_rewrite = True
-                    else:
-                        if row.get("gen_batch_size") != gen_bs and exp_gen_pr is None:
-                            unrelated_rows.append(row)
-                        need_rewrite = True
-
-            existing: dict[str, dict[str, Any]] = {}
             loaded_gen_peaks: list[int] = []
-            for sp_name, batch_idx, chunk, batch_cids in planned_batches:
-                batch_rows: dict[str, dict[str, Any]] = {}
-                batch_complete = True
-                for cid in batch_cids:
-                    cands = candidates_by_cid.get(cid, [])
-                    if not cands:
-                        batch_complete = False
-                        break
-                    row = cands[-1]
-                    if (row.get("actual_gen_batch_size") != len(chunk)
-                            or row.get("gen_batch_child_ids") != batch_cids):
-                        batch_complete = False
-                        need_rewrite = True
-                        break
-                    batch_rows[cid] = row
-                if batch_complete:
-                    if any(row.get("step_peak_reserved_bytes") is None for row in batch_rows.values()):
-                        batch_complete = False
-                        need_rewrite = True
-                    else:
-                        for cid, row in batch_rows.items():
-                            gen_sp = _check_step_peak_value(
-                                row.get("step_peak_reserved_bytes"),
-                                snap["limit_bytes"], f"{mk}_{task}_generate_{cid}", required=True,
-                            )
-                            loaded_gen_peaks.append(gen_sp)
-                            existing[cid] = row
-                elif any(candidates_by_cid.get(cid) for cid in batch_cids):
-                    need_rewrite = True
-
-            def _ordered_gen_rows() -> list[dict[str, Any]]:
-                kept = list(unrelated_rows)
-                for _, _, _, b_cids in planned_batches:
-                    for b_cid in b_cids:
-                        if b_cid in existing:
-                            kept.append(existing[b_cid])
-                return kept
-
-            if gen_path.is_file() and need_rewrite:
-                _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
-
-            done_count = len(existing)
-            for sp_name, batch_idx, chunk, batch_cids in planned_batches:
-                if all(cid in existing for cid in batch_cids):
-                    continue
-                if gen_bs == 1:
-                    e = chunk[0]
-                    rgb = _load_png_verified(t_dir, e)
-                    if sp_name == "train":
-                        frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)]
-                        sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)]
-                        fr32s = fr256s = st32s = st256s = [None]
-                    else:
-                        frs = [_generate_one_greedy_nocache(model, processor, rgb, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)]
-                        sts = [_generate_one_greedy_nocache(model, processor, rgb, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)]
-                        fr32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)]
-                        fr256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)]
-                        st32s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)]
-                        st256s = [_generate_one_greedy_nocache(model, processor, rgb, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)]
-                else:
-                    rgbs = [_load_png_verified(t_dir, e) for e in chunk]
-                    if sp_name == "train":
-                        frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 256, eos_ids, sender_forward_calls=1)
-                        sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 256, eos_ids, sender_forward_calls=1)
-                        fr32s = fr256s = st32s = st256s = [None] * len(chunk)
-                    else:
-                        frs = _generate_batch_greedy_nocache(model, processor, rgbs, FREE_JA_PROMPT, 8192, eos_ids, sender_forward_calls=1)
-                        sts = _generate_batch_greedy_nocache(model, processor, rgbs, STRUCTURED_JA_PROMPT_V2, 8192, eos_ids, sender_forward_calls=1)
-                        fr32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, FREE_JA_PROMPT), 32, eos_ids, sender_forward_calls=2)
-                        fr256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, FREE_JA_PROMPT), 256, eos_ids, sender_forward_calls=2)
-                        st32s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(32, STRUCTURED_JA_PROMPT_V2), 32, eos_ids, sender_forward_calls=2)
-                        st256s = _generate_batch_greedy_nocache(model, processor, rgbs, _regen_prompt(256, STRUCTURED_JA_PROMPT_V2), 256, eos_ids, sender_forward_calls=2)
-                gen_step_peak = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_generate_{sp_name}_b{batch_idx}")
-                loaded_gen_peaks.append(gen_step_peak)
-                for b, e in enumerate(chunk):
-                    cid = e["child_id"]
-                    row_out = {
-                        "gen_format_version": GEN_FORMAT_VERSION,
-                        "gen_batch_size": gen_bs,
-                        "actual_gen_batch_size": len(chunk),
-                        "gen_batch_index": batch_idx,
-                        "gen_batch_child_ids": list(batch_cids),
-                        "step_peak_reserved_bytes": gen_step_peak,
-                        "manifest_sha256": manifest_sha,
-                        "env_sig": esig,
-                        "prompt_hashes": prompt_hashes,
-                        "child_id": cid, "parent_id": e["parent_id"], "split": e["split"], "task": task,
-                        "image_sha256": e["image_sha256"], "model_key": mk, "revision": spec["revision"],
-                        "free_ja": frs[b], "structured_ja": sts[b],
-                        "free_ja_regen_32": fr32s[b], "free_ja_regen_256": fr256s[b],
-                        "structured_ja_regen_32": st32s[b], "structured_ja_regen_256": st256s[b],
-                    }
-                    if e["split"] == "v5_eval" and prereg_sha is not None:
-                        row_out["prereg_sha256"] = prereg_sha
-                    existing[cid] = row_out
-                    done_count += 1
-                _write_jsonl_lf_atomic(gen_path, _ordered_gen_rows())
-                if gen_bs > 1 or done_count % 16 == 0 or done_count == len(sel_entries):
-                    print(f"[colab-gen] {mk}/{task} bs={gen_bs} split={sp_name} b={batch_idx} {done_count}/{len(sel_entries)} ({time.perf_counter()-t0:.1f}s)", flush=True)
+            if gen_target_entries:
+                loaded_gen_peaks, actual_bs_hist = _generate_group(gen_target_entries, gen_dir, t_dir, task, gen_bs, t0)
+            else:
+                actual_bs_hist = {}
+            if companion_bri2_alt:
+                alt_gen_dir = Path(args.cache_dir) / args.exp_id / mk / DIRECT_L12_BRI2_ALT_TASK / gen_dir_name
+                alt_img_dir = (
+                    Path(args.image_dir) / DIRECT_L12_BRI2_ALT_TASK
+                    if (Path(args.image_dir) / DIRECT_L12_BRI2_ALT_TASK).is_dir()
+                    else Path(args.image_dir)
+                )
+                alt_gen_peaks, alt_gen_bs_hist = _generate_group(
+                    companion_bri2_alt, alt_gen_dir, alt_img_dir, DIRECT_L12_BRI2_ALT_TASK, gen_bs, t0,
+                )
+                alt_peak_gen = max(alt_gen_peaks) if alt_gen_peaks else 0
+                loaded_gen_peaks.extend(alt_gen_peaks)
             live_gen = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_generate")
             peak_gen = max([live_gen, *loaded_gen_peaks])
             if snap["limit_bytes"] is not None and peak_gen > snap["limit_bytes"]:
                 raise RuntimeError(f"[{mk}_{task}_generate] Aggregated peak VRAM ({peak_gen} B) exceeded limit ({snap['limit_bytes']} B)")
             gen_bs_out = gen_bs
-            actual_bs_hist = dict(sorted(
-                (str(k), v) for k, v in Counter(existing[e["child_id"]]["actual_gen_batch_size"] for e in sel_entries).items()
-            ))
+        if companion_bri2_alt:
+            companion_summary = {
+                "task": DIRECT_L12_BRI2_ALT_TASK,
+                "count": len(companion_bri2_alt),
+                "signals_namespace": sig_dir_name,
+                "generations_namespace": None if signals_only else gen_dir_name,
+                "actual_gen_batch_sizes": alt_gen_bs_hist,
+                "peak_extract_reserved_bytes": max(alt_sig_peaks) if alt_sig_peaks else 0,
+                "peak_generate_reserved_bytes": alt_peak_gen,
+                "counts_as_independent_parent": False,
+            }
     finally:
         del model, processor
         gc.collect()
         torch.cuda.empty_cache()
 
-    summary = {
+    summary: dict[str, Any] = {
         "protocol": EXTRACT_PROTOCOL,
         "gate_verdict_allowed": False,
         "gen_format_version": GEN_FORMAT_VERSION,
@@ -4879,7 +5323,7 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         "task": task,
         "repo": spec["repo"],
         "revision": spec["revision"],
-        "layer_indices_1based": layer_indices,
+        "layer_indices_1based": ([direct_ref_layer] if prereq_mode == "direct-layer12" else layer_indices),
         "manifest_sha256": manifest_sha,
         "prereg_sha256": prereg_sha,
         "prompt_hashes": prompt_hashes,
@@ -4891,7 +5335,16 @@ def _run_extract_and_generate(args) -> dict[str, Any]:
         "peak_extract_reserved_bytes": peak_sig,
         "peak_generate_reserved_bytes": peak_gen,
         "limit_bytes": snap["limit_bytes"],
+        "force_diagnostic_used": bool(force_diag_used),
+        "force_diagnostic_history": force_diag_history,
     }
+    if prereq_mode == "direct-layer12":
+        summary["prereq_mode"] = "direct-layer12"
+        summary["direct_prompt_sha256"] = direct_prompt_sha
+        summary["signals_namespace"] = sig_dir_name
+        summary["generations_namespace"] = gen_dir_name if need_gen else None
+        summary["reference_layer_1based"] = direct_ref_layer
+        summary["companion_bri2_alt"] = companion_summary
     name = f"extract_summary_{'_'.join(target_splits)}.json"
     _write_json_lf(out_dir / name, summary)
     return summary
@@ -6256,8 +6709,11 @@ def _check_bottleneck_eval_prereqs(
         if an not in prereg_text:
             raise ValueError(f"Primary bottleneck arm ({an!r}) missing from preregistration markdown")
 
+    ex_eval_path = out_dir / "extract_summary_v5_eval.json"
+    if ex_eval_path.is_file():
+        ex_doc_fd, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+        _inspect_force_diagnostic_state(ex_doc_fd, str(ex_eval_path), reject=not force_diagnostic)
     if require_extract_summary:
-        ex_eval_path = out_dir / "extract_summary_v5_eval.json"
         if not ex_eval_path.is_file():
             raise FileNotFoundError(
                 f"Missing extract_summary_v5_eval.json required for v5_eval: {ex_eval_path}"
@@ -7109,6 +7565,7 @@ def _run_bottleneck_compare(args) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 def rounded_values_to_vec16(rounded_vals: Mapping[str, Mapping[str, float]]) -> list[float]:
+    _guard_legacy_pred16_path("rounded_values_to_vec16")
     return [float(rounded_vals[feat][q]) for feat in FEATURES for q in QUADRANTS]
 
 
@@ -7435,6 +7892,7 @@ def compute_train_oof_rounded_pred16(
     n_folds: int = 8,
 ) -> tuple[dict[str, list[float]], dict[str, Any]]:
     """Deterministic stratified parent-disjoint OOF ridge predictions on train only -> 6-dec rounded vec16."""
+    _guard_legacy_pred16_path("compute_train_oof_rounded_pred16")
     ordered = sorted(train_entries, key=lambda x: x["child_id"])
     if len(ordered) < 3:
         raise ValueError(f"Need at least 3 train entries for OOF ridge predictions, got {len(ordered)}")
@@ -7493,6 +7951,7 @@ def compute_train_oof_rounded_pred16(
 
 
 def _build_pred16_slot_mapper(arch: str, out_dim: int, emb_rms: float, device: str):
+    _guard_legacy_pred16_path("_build_pred16_slot_mapper")
     import torch
     import torch.nn as nn
     import torch.nn.functional as F
@@ -7557,6 +8016,7 @@ def train_pred16_continuous_slot_mapper(
     allow_stub_tokenizer: bool = False,
 ) -> tuple[tuple[Any, Any, Any, str], dict[str, Any]]:
     """Train continuous 16-dim -> [16, D] slot mapper across all 4 cyclic shifts with AdamW + cosine LR."""
+    _guard_legacy_pred16_path("train_pred16_continuous_slot_mapper")
     import torch
     import torch.nn.functional as F
 
@@ -8066,8 +8526,11 @@ def _check_receiver_input_eval_prereqs(
         if an not in prereg_text:
             raise ValueError(f"Primary receiver-input arm ({an!r}) missing from preregistration markdown")
 
+    ex_eval_path = out_dir / "extract_summary_v5_eval.json"
+    if ex_eval_path.is_file():
+        ex_doc_fd, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+        _inspect_force_diagnostic_state(ex_doc_fd, str(ex_eval_path), reject=not force_diagnostic)
     if require_extract_summary:
-        ex_eval_path = out_dir / "extract_summary_v5_eval.json"
         if not ex_eval_path.is_file():
             raise FileNotFoundError(
                 f"Missing extract_summary_v5_eval.json required for v5_eval: {ex_eval_path}"
@@ -9118,6 +9581,10 @@ def verify_receiver_input_summary(
     if not ex_eval_path.is_file():
         raise ValueError(f"extract_summary_v5_eval.json is missing alongside summary: {ex_eval_path}")
     ex_doc, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+    _inspect_force_diagnostic_state(meta, "summary.json", reject=(meta.get("adoption_status") == "adopted"))
+    _inspect_force_diagnostic_state(
+        ex_doc, str(ex_eval_path), reject=(meta.get("adoption_status") == "adopted"),
+    )
     if ex_doc.get("gate_verdict_allowed") is not False:
         raise ValueError("extract_summary_v5_eval.json must have gate_verdict_allowed=false")
     if ex_doc.get("prereg_sha256") != meta.get("prereg_sha256"):
@@ -9187,10 +9654,9 @@ def verify_receiver_input_summary(
         or det_doc.get("reference_signal_key") != rspec["reference_signal_key"]
     ):
         raise ValueError("receiver_input_eval_details.json reference layer/signal mismatch")
-    d_imgs = det_doc.get("images")
-    if not isinstance(d_imgs, list) or {im["child_id"] for im in d_imgs} != set(eval_by_cid):
-        raise ValueError("receiver_input_eval_details.json child_id set mismatch against manifest v5_eval")
-    d_imgs_by_cid = {im["child_id"]: im for im in d_imgs}
+    d_imgs_by_cid = _index_verified_detail_images(
+        det_doc.get("images"), eval_by_cid.keys(), label="receiver_input_eval_details.json",
+    )
     raw_map: dict[str, Any] = {}
     rnd_map: dict[str, Any] = {}
     tx_records_by_arm: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -9400,6 +9866,7 @@ def verify_receiver_input_summary(
     recomp_shift_agree = 0
     recomp_q_agree = 0
     recomp_unsplit_q_agree = 0
+    recomp_4sym_max = 0.0
     recomp_split_sum = 0.0
     recomp_self_sum = 0.0
     recomp_unsplit_sum = 0.0
@@ -9409,9 +9876,15 @@ def verify_receiver_input_summary(
             sp_e = step1_eval_recs["split"][cid, feat]
             se_e = step1_eval_recs["self"][cid, feat]
             tx_e = step1_eval_recs["text"][cid, feat]
+            sp_sl = sp_e["shift_logits"]
+            se_sl = se_e["shift_logits"]
             for si in range(4):
                 if sp_e["shift_winners"][si] == se_e["shift_winners"][si]:
                     recomp_shift_agree += 1
+                for sym_i in range(4):
+                    diff_v = abs(float(sp_sl[si][sym_i]) - float(se_sl[si][sym_i]))
+                    if diff_v > recomp_4sym_max:
+                        recomp_4sym_max = diff_v
             if sp_e["avg_logit_winners"] == se_e["avg_logit_winners"]:
                 recomp_q_agree += 1
             if tx_e["avg_logit_winners"] == se_e["avg_logit_winners"]:
@@ -9436,6 +9909,15 @@ def verify_receiver_input_summary(
         raise ValueError(
             f"step1_self_embed_equivalence_eval.unsplit_vs_self_embeds_question_agreement_count mismatch: "
             f"{s1_ev['unsplit_vs_self_embeds_question_agreement_count']} vs {recomp_unsplit_q_agree}"
+        )
+    recorded_max = float(s1_ev["split_ids_vs_self_embeds_max_abs_logit_diff"])
+    if (recorded_max == 0.0 and recomp_4sym_max > 0.0) or (
+        recorded_max > 0.0 and recomp_4sym_max > recorded_max + 1e-6
+    ):
+        raise ValueError(
+            f"step1_self_embed_equivalence_eval 4-symbol shift_logits max abs diff "
+            f"({recomp_4sym_max!r}) exceeds recorded split_ids_vs_self_embeds_max_abs_logit_diff "
+            f"({recorded_max!r})"
         )
     for ak, recomp_v in (
         ("split_input_ids_accuracy", recomp_split_acc),
@@ -9653,6 +10135,10 @@ def verify_bottleneck_summary(
             f"extract_summary_v5_eval.json is missing alongside summary: {ex_eval_path}"
         )
     ex_doc, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+    _inspect_force_diagnostic_state(meta, "summary.json", reject=(meta.get("adoption_status") == "adopted"))
+    _inspect_force_diagnostic_state(
+        ex_doc, str(ex_eval_path), reject=(meta.get("adoption_status") == "adopted"),
+    )
     if ex_doc.get("gate_verdict_allowed") is not False:
         raise ValueError("extract_summary_v5_eval.json must have gate_verdict_allowed=false")
     if ex_doc.get("prereg_sha256") != meta.get("prereg_sha256"):
@@ -9733,10 +10219,9 @@ def verify_bottleneck_summary(
         raise ValueError("transmitted_messages_eval.json gate_verdict_allowed or SHA-256 mismatch")
     if trans_doc.get("derangement_map_sha256") != exp_der_sha:
         raise ValueError("transmitted_messages_eval.json derangement_map_sha256 mismatch")
-    t_imgs = trans_doc.get("images")
-    if not isinstance(t_imgs, list) or {im["child_id"] for im in t_imgs} != set(eval_by_cid):
-        raise ValueError("transmitted_messages_eval.json child_id set mismatch against manifest v5_eval")
-    t_imgs_by_cid = {im["child_id"]: im for im in t_imgs}
+    t_imgs_by_cid = _index_verified_detail_images(
+        trans_doc.get("images"), eval_by_cid.keys(), label="transmitted_messages_eval.json",
+    )
     raw_map: dict[str, Any] = {}
     rnd_map: dict[str, Any] = {}
     tx_text_arms = ("structured_ja_2048", pred_table_arm, "oracle_numeric_table_to_b")
@@ -9952,6 +10437,2909 @@ def verify_bottleneck_summary(
     }
 
 
+# ---------------------------------------------------------------------------
+# PR #7 Direct Layer-12 Communication Harness (--stage direct-layer12-eval)
+# ---------------------------------------------------------------------------
+
+def _validate_direct_l12_sender_prompt(prompt_text: str) -> None:
+    if not isinstance(prompt_text, str) or not prompt_text.strip():
+        raise ValueError("Direct layer-12 sender prompt must be a non-empty string")
+    low = prompt_text.lower()
+    for term in _DIRECT_L12_FORBIDDEN_PROMPT_TERMS:
+        if term.lower() in low:
+            raise ValueError(
+                f"Direct layer-12 sender prompt contains forbidden attribute/quadrant term: {term!r}"
+            )
+
+
+def _direct_l12_prompt_hashes() -> dict[str, str]:
+    _validate_direct_l12_sender_prompt(DIRECT_L12_SENDER_PROMPT)
+    out = {
+        "direct_l12_sender": _sha256_bytes(DIRECT_L12_SENDER_PROMPT.encode("utf-8")),
+        "free_ja": _sha256_bytes(FREE_JA_PROMPT.encode("utf-8")),
+        "structured_ja": _sha256_bytes(STRUCTURED_JA_PROMPT_V2.encode("utf-8")),
+    }
+    for lim in DIRECT_L12_REGEN_LIMITS:
+        out[f"free_ja_regen_{lim}"] = _sha256_bytes(_regen_prompt(lim, FREE_JA_PROMPT).encode("utf-8"))
+        out[f"structured_ja_regen_{lim}"] = _sha256_bytes(_regen_prompt(lim, STRUCTURED_JA_PROMPT_V2).encode("utf-8"))
+    return out
+
+
+def _bf16_tensor_sha256(tensor) -> str:
+    import torch
+
+    t = tensor.detach().cpu().contiguous().to(torch.bfloat16)
+    return _sha256_bytes(t.view(torch.uint8).numpy().tobytes())
+
+
+def _direct_layer_arm_spec_for_spec(spec: Mapping[str, Any], model_key: str) -> dict[str, Any]:
+    bspec = _bottleneck_arm_spec_for_spec(spec, model_key)
+    l_q = bspec["reference_layer_1based"]
+    prefix = f"decoder_layer{l_q}"
+    full_sig_key = f"{prefix}_full256"
+    pool_sig_key = f"{prefix}_4x4"
+    raw_arm = f"{prefix}_4x4_raw"
+    rms_arm = f"{prefix}_4x4_rms"
+    linear_arm = f"{prefix}_4x4_linear"
+    nonlinear_arm = f"{prefix}_4x4_nonlinear"
+    full_raw_arm = f"{prefix}_full256_raw"
+    raw_swap = f"{prefix}_4x4_raw_swapped"
+    rms_swap = f"{prefix}_4x4_rms_swapped"
+    linear_swap = f"{prefix}_4x4_linear_swapped"
+    nonlinear_swap = f"{prefix}_4x4_nonlinear_swapped"
+    control_arms = ("none_text", "zero_slots", "const_slots", "direct_image")
+    direct_detail_arms = (
+        raw_arm, rms_arm, linear_arm, nonlinear_arm, full_raw_arm,
+        raw_swap, rms_swap, linear_swap, nonlinear_swap,
+        *control_arms,
+    )
+    ja_detail_arms = (
+        *DIRECT_L12_JA_ARMS,
+        *DIRECT_L12_BYTE_BUDGET_JA_ARMS,
+        *DIRECT_L12_QUANT_ARMS,
+    )
+    unseen_slot_arms = (raw_arm, rms_arm, linear_arm, nonlinear_arm, full_raw_arm)
+    return {
+        "model_key": str(model_key),
+        "reference_layer_1based": l_q,
+        "full256_signal_key": full_sig_key,
+        "pooled16_signal_key": pool_sig_key,
+        "raw_arm": raw_arm,
+        "rms_arm": rms_arm,
+        "linear_arm": linear_arm,
+        "nonlinear_arm": nonlinear_arm,
+        "full256_raw_arm": full_raw_arm,
+        "swapped_arms": {
+            "raw": raw_swap,
+            "rms": rms_swap,
+            "linear": linear_swap,
+            "nonlinear": nonlinear_swap,
+        },
+        "continuous_arms": (raw_arm, rms_arm, linear_arm, nonlinear_arm),
+        "control_arms": control_arms,
+        "ja_arms": DIRECT_L12_JA_ARMS,
+        "byte_budget_ja_arms": DIRECT_L12_BYTE_BUDGET_JA_ARMS,
+        "quant_arms": DIRECT_L12_QUANT_ARMS,
+        "detail_arms_direct": direct_detail_arms,
+        "detail_arms_ja": ja_detail_arms,
+        "all_main_arms": (*direct_detail_arms, *DIRECT_L12_JA_ARMS),
+        "unseen_slot_arms": unseen_slot_arms,
+        "primary_diff_keys": (
+            "nonlinear_minus_none",
+            "nonlinear_minus_swapped",
+            "nonlinear_minus_primary_ja",
+        ),
+    }
+
+
+def _load_direct_l12_bri2_alt_entries(
+    manifest_path: Path | str,
+    primary_eval_entries: Sequence[Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    _, alt_entries, _ = load_colab_manifest(Path(manifest_path), task_filter=DIRECT_L12_BRI2_ALT_TASK)
+    if not alt_entries:
+        return []
+    primary_by_cid = {str(e["child_id"]): e for e in primary_eval_entries}
+    seen_primary: set[str] = set()
+    alt_sorted = sorted(alt_entries, key=lambda x: x["child_id"])
+    for ae in alt_sorted:
+        if ae["split"] != "v5_eval":
+            raise ValueError(f"{DIRECT_L12_BRI2_ALT_TASK} entry {ae['child_id']!r} must have split='v5_eval'")
+        if ae.get("counts_as_independent_parent") is not False:
+            raise ValueError(
+                f"{DIRECT_L12_BRI2_ALT_TASK} entry {ae['child_id']!r} must have counts_as_independent_parent=False"
+            )
+        if ae.get("is_derived") is not True:
+            raise ValueError(
+                f"{DIRECT_L12_BRI2_ALT_TASK} entry {ae['child_id']!r} must have is_derived=True"
+            )
+        p_cid = ae.get("paired_primary_child_id")
+        if not isinstance(p_cid, str) or p_cid not in primary_by_cid:
+            raise ValueError(
+                f"{DIRECT_L12_BRI2_ALT_TASK} entry {ae['child_id']!r} references missing primary {p_cid!r}"
+            )
+        if p_cid in seen_primary:
+            raise ValueError(f"Duplicate companion entry referencing primary {p_cid!r}")
+        seen_primary.add(p_cid)
+        pe = primary_by_cid[p_cid]
+        if ae["parent_id"] != pe["parent_id"]:
+            raise ValueError(
+                f"Companion {ae['child_id']!r} parent_id {ae['parent_id']!r} != primary {pe['parent_id']!r}"
+            )
+        for feat in FEATURES:
+            if ae["oracles"][feat]["argmax"] != pe["oracles"][feat]["argmax"]:
+                raise ValueError(
+                    f"Companion {ae['child_id']!r} altered top-1 argmax for {feat!r}"
+                )
+        alt_b2 = ae.get("brightness_second_quadrant")
+        pri_b2 = pe.get("brightness_second_quadrant")
+        if alt_b2 not in QUADRANTS or pri_b2 not in QUADRANTS or alt_b2 == pri_b2:
+            raise ValueError(
+                f"Companion {ae['child_id']!r} invalid brightness_second_quadrant pair: "
+                f"primary={pri_b2!r}, alt={alt_b2!r}"
+            )
+    return alt_sorted
+
+
+def _resolve_brightness_second_quadrant(entry: Mapping[str, Any]) -> str:
+    b2 = entry.get("brightness_second_quadrant")
+    if isinstance(b2, str) and b2 in QUADRANTS:
+        return b2
+    vals = entry["oracles"]["brightness"]["values"]
+    ranked = sorted(((float(vals[q]), q) for q in QUADRANTS), key=lambda t: (-t[0], t[1]))
+    if math.isclose(ranked[1][0], ranked[2][0], rel_tol=0.0, abs_tol=0.0):
+        raise ValueError(f"Tied brightness rank-2 quadrant for {entry['child_id']!r}")
+    return ranked[1][1]
+
+
+def extract_direct_layer_signals(
+    model,
+    processor,
+    batch: Mapping[str, Any],
+    ref_layer_1based: int,
+    grid_spec: Mapping[str, Any],
+    *,
+    prompt_text: str = DIRECT_L12_SENDER_PROMPT,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Capture pre-norm quarter-depth decoder layer outputs at valid image positions only (BF16)."""
+    import torch
+
+    _validate_direct_l12_sender_prompt(prompt_text)
+    cfg = model.config
+    ids = batch["input_ids"]
+    if ids.ndim != 2 or int(ids.shape[0]) != 1:
+        raise ValueError(f"Expected single-item batch (1, T), got {tuple(ids.shape)}")
+    grid_hw = (int(grid_spec["grid_hw"][0]), int(grid_spec["grid_hw"][1]))
+    valid_expected = int(grid_spec["valid_image_tokens"])
+    pad_expected = int(grid_spec.get("padding_image_tokens", 0))
+    cuts_4x4 = tuple(int(c) for c in grid_spec["cuts_4x4"])
+    img_mask = ids == int(cfg.image_token_id)
+    valid_actual = int(img_mask.sum().item())
+    if valid_actual != valid_expected:
+        raise ValueError(f"valid_image_tokens mismatch: got {valid_actual}, expected {valid_expected}")
+    pad_actual = 0
+    if is_gemma4_model(model):
+        pos_ids_img = batch["image_position_ids"]
+        valid_pos = int((pos_ids_img[0] != -1).all(dim=-1).sum().item())
+        pad_actual = int(pos_ids_img.shape[1]) - valid_pos
+        if valid_pos != valid_expected or pad_actual != pad_expected:
+            raise ValueError(
+                f"Gemma4 image_position_ids count mismatch: valid={valid_pos}/{valid_expected}, "
+                f"pad={pad_actual}/{pad_expected}"
+            )
+    else:
+        grid_thw = batch["image_grid_thw"]
+        merge = int(cfg.vision_config.spatial_merge_size)
+        if int(grid_thw.prod().item()) // (merge ** 2) != valid_expected:
+            raise ValueError(
+                f"Qwen3.5 image_grid_thw {grid_thw.tolist()} disagrees with expected valid tokens {valid_expected}"
+            )
+
+    lm_layers = model.model.language_model.layers
+    l1 = int(ref_layer_1based)
+    if not (1 <= l1 <= len(lm_layers)):
+        raise ValueError(f"ref_layer_1based {l1} out of range [1, {len(lm_layers)}]")
+    img_pos_1d = img_mask[0].nonzero(as_tuple=False).squeeze(-1)
+    if int(img_pos_1d.shape[0]) != valid_expected:
+        raise ValueError(
+            f"Captured image position count {int(img_pos_1d.shape[0])} != valid_expected {valid_expected}"
+        )
+    captured: dict[str, Any] = {}
+
+    def _hook(_module, _inp, output):
+        h = output[0] if isinstance(output, tuple) else output
+        captured["img"] = h[0, img_pos_1d, :].detach().cpu()
+
+    handle = lm_layers[l1 - 1].register_forward_hook(_hook)
+    try:
+        reset_model_state(model)
+        with torch.inference_mode():
+            model.model(
+                **batch,
+                output_hidden_states=False,
+                use_cache=False,
+                return_dict=True,
+            )
+    finally:
+        handle.remove()
+
+    if "img" not in captured:
+        raise RuntimeError(f"Hook failed to capture direct layer {l1}")
+    raw_img = captured["img"]
+    d_dim = int(cfg.text_config.hidden_size)
+    if tuple(raw_img.shape) != (valid_expected, d_dim) or not bool(torch.isfinite(raw_img).all().item()):
+        raise ValueError(f"Invalid direct layer {l1} capture shape/finiteness: {tuple(raw_img.shape)}")
+    full_bf16 = raw_img.contiguous().to(torch.bfloat16)
+    pooled_bf16 = pool_spatial_grid(raw_img, grid_hw, cuts_4x4).contiguous().to(torch.bfloat16)
+    n_4x4 = (len(cuts_4x4) - 1) ** 2
+    if tuple(pooled_bf16.shape) != (n_4x4, d_dim):
+        raise ValueError(f"Unexpected pooled16 shape: {tuple(pooled_bf16.shape)}")
+    if not bool(torch.isfinite(full_bf16.float()).all().item()) or not bool(torch.isfinite(pooled_bf16.float()).all().item()):
+        raise ValueError(f"Non-finite values after BF16 cast in direct layer {l1}")
+    prompt_sha = _sha256_bytes(prompt_text.encode("utf-8"))
+    signals = {
+        f"decoder_layer{l1}_full256": full_bf16,
+        f"decoder_layer{l1}_4x4": pooled_bf16,
+    }
+    meta = {
+        "grid_hw": list(grid_hw),
+        "valid_image_tokens": valid_actual,
+        "padding_image_tokens": pad_actual,
+        "reference_layer_1based": l1,
+        "layer_indices_1based": [l1],
+        "tail_extraction_mode": "direct_l12_image_only_v1",
+        "pre_norm_hook": True,
+        "prompt_sha256": prompt_sha,
+        "full256_bf16_sha256": _bf16_tensor_sha256(full_bf16),
+        "pooled16_bf16_sha256": _bf16_tensor_sha256(pooled_bf16),
+    }
+    return signals, meta
+
+
+def _direct_signal_obj_matches_context(
+    obj: Mapping[str, Any],
+    *,
+    entry: Mapping[str, Any],
+    model_key: str,
+    revision: str,
+    task: str,
+    ref_layer_1based: int,
+    direct_prompt_sha: str,
+    esig: Mapping[str, str] | None = None,
+    expected_prereg_sha: str | None = None,
+    force_diagnostic: bool = False,
+) -> tuple[bool, str]:
+    meta_m = obj.get("_meta_match")
+    if not isinstance(meta_m, Mapping):
+        return False, "missing _meta_match"
+    _inspect_force_diagnostic_state(
+        meta_m, f"direct signal cache {entry['child_id']!r}", reject=not force_diagnostic,
+    )
+    if expected_prereg_sha is not None:
+        got_pr = meta_m.get("prereg_sha256")
+        if got_pr is not None and got_pr != expected_prereg_sha:
+            if not force_diagnostic:
+                raise ValueError(
+                    f"v5_eval direct signal cache for {entry['child_id']!r} bound to different prereg_sha256: "
+                    f"{got_pr!r} != {expected_prereg_sha!r}"
+                )
+            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
+        if got_pr != expected_prereg_sha:
+            return False, f"_meta_match[prereg_sha256]={got_pr!r} != {expected_prereg_sha!r}"
+    checks = (
+        ("child_id", entry["child_id"]),
+        ("parent_id", entry["parent_id"]),
+        ("task", task),
+        ("image_sha256", entry["image_sha256"]),
+        ("model_key", model_key),
+        ("revision", revision),
+        ("prereq_mode", "direct-layer12"),
+        ("reference_layer_1based", int(ref_layer_1based)),
+        ("tail_extraction_mode", "direct_l12_image_only_v1"),
+        ("pre_norm_hook", True),
+        ("prompt_sha256", direct_prompt_sha),
+    )
+    for k, exp in checks:
+        if meta_m.get(k) != exp:
+            return False, f"_meta_match[{k}]={meta_m.get(k)!r} != {exp!r}"
+    if esig is not None and meta_m.get("env_sig") != dict(esig):
+        return False, f"_meta_match[env_sig] mismatch"
+    ext_meta = obj.get("_extract_meta")
+    if not isinstance(ext_meta, Mapping):
+        return False, "missing _extract_meta"
+    full_k = f"decoder_layer{int(ref_layer_1based)}_full256"
+    pool_k = f"decoder_layer{int(ref_layer_1based)}_4x4"
+    if full_k not in obj or pool_k not in obj:
+        return False, f"missing {full_k} or {pool_k}"
+    if ext_meta.get("full256_bf16_sha256") != _bf16_tensor_sha256(obj[full_k]):
+        return False, "full256_bf16_sha256 mismatch"
+    if ext_meta.get("pooled16_bf16_sha256") != _bf16_tensor_sha256(obj[pool_k]):
+        return False, "pooled16_bf16_sha256 mismatch"
+    return True, "ok"
+
+
+def build_feature_question_perm(feature: str, perm_idx: int) -> tuple[str, dict[str, str]]:
+    if not (0 <= int(perm_idx) < len(ALL_24_PERMS)):
+        raise ValueError(f"perm_idx must be in [0, 23], got {perm_idx!r}")
+    perm = ALL_24_PERMS[int(perm_idx)]
+    if feature == DIRECT_L12_UNSEEN_QUESTION_FEATURE:
+        stem = f"{DIRECT_L12_UNSEEN_QUESTION_JA}。次の4つの選択肢から選んでください。"
+    elif feature in FEATURE_JA:
+        stem = f"次の4つの領域のうち、{FEATURE_JA[feature]}が最も大きい領域はどれですか。"
+    else:
+        raise ValueError(f"Unknown feature: {feature!r}")
+    sym_to_quad: dict[str, str] = {}
+    lines = [stem, "選択肢:"]
+    for i, sym in enumerate(SYMBOLS):
+        quad, ja = QUADRANTS_JA[perm[i]]
+        sym_to_quad[sym] = quad
+        lines.append(f"{sym}: {ja}")
+    lines.append(ANSWER_INSTRUCTION)
+    return "\n".join(lines), sym_to_quad
+
+
+def _encode_valid_bits(flags: Sequence[bool]) -> str:
+    return "".join("1" if bool(f) else "0" for f in flags)
+
+
+def _decode_valid_bits(bits: Any, expected_len: int, label: str) -> list[bool]:
+    if not isinstance(bits, str) or len(bits) != expected_len or any(ch not in ("0", "1") for ch in bits):
+        raise ValueError(f"Invalid valid_bits string for {label}: expected len={expected_len} of '0'/'1'")
+    return [ch == "1" for ch in bits]
+
+
+def _round_logits_vec(vec: Sequence[float]) -> list[float]:
+    return [round(float(x), 6) for x in vec]
+
+
+def score_perm_logits(
+    perm_logits: Sequence[Sequence[float]],
+    gold_quadrant: str,
+    *,
+    perm_indices: Sequence[int] | None = None,
+    top1_valid: Sequence[bool] | None = None,
+) -> dict[str, Any]:
+    if gold_quadrant not in QUADRANTS:
+        raise ValueError(f"Invalid gold_quadrant: {gold_quadrant!r}")
+    if perm_indices is None:
+        idxs = list(range(len(perm_logits)))
+    else:
+        idxs = [int(i) for i in perm_indices]
+    if not idxs:
+        raise ValueError("perm_indices must be non-empty")
+    if top1_valid is not None and len(top1_valid) != len(perm_logits):
+        raise ValueError("top1_valid length mismatch against perm_logits")
+    acc_q = {q: 0.0 for q in QUADRANTS}
+    strict_all = True
+    valid_all = True
+    perm_scores: list[float] = []
+    for p_idx in idxs:
+        if not (0 <= p_idx < len(perm_logits)) or not (0 <= p_idx < len(ALL_24_PERMS)):
+            raise ValueError(f"perm_idx out of range: {p_idx!r}")
+        vec = perm_logits[p_idx]
+        if len(vec) != 4 or not all(
+            isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(float(v)) for v in vec
+        ):
+            raise ValueError(f"Invalid logit vector at perm {p_idx}: {vec!r}")
+        perm = ALL_24_PERMS[p_idx]
+        q_map = {QUADRANTS[perm[sym_i]]: float(vec[sym_i]) for sym_i in range(4)}
+        for q, v in q_map.items():
+            acc_q[q] += v
+        p_sc, p_ws = _tie_aware_score(q_map, gold_quadrant)
+        perm_scores.append(p_sc)
+        if p_ws != [gold_quadrant]:
+            strict_all = False
+        if top1_valid is not None and not bool(top1_valid[p_idx]):
+            valid_all = False
+    avg_q = {q: acc_q[q] / len(idxs) for q in QUADRANTS}
+    score, winners = _tie_aware_score(avg_q, gold_quadrant)
+    return {
+        "score": score,
+        "mean_perm_score": sum(perm_scores) / len(perm_scores),
+        "strict_all_correct": 1.0 if strict_all else 0.0,
+        "strict_valid_score": score if (top1_valid is not None and valid_all) else (score if top1_valid is None else 0.0),
+        "all_top1_valid": bool(valid_all),
+        "pred_quadrant": winners[0] if len(winners) == 1 else None,
+        "tied": len(winners) > 1,
+        "avg_logit_winners": list(winners),
+    }
+
+
+def _build_direct_l12_mapper(arch: str, d_dim: int, n_slots: int, emb_rms: float, device: str):
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+
+    if arch == "linear":
+        class _DirectL12LinearMapper(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.proj = nn.Linear(d_dim, d_dim, bias=True)
+                nn.init.normal_(self.proj.weight, mean=0.0, std=emb_rms / math.sqrt(float(d_dim)))
+                nn.init.zeros_(self.proj.bias)
+
+            def forward(self, z):
+                return self.proj(z)
+
+        return _DirectL12LinearMapper().to(device=device, dtype=torch.float32)
+
+    if arch == "nonlinear":
+        class _DirectL12NonlinearMapper(nn.Module):
+            def __init__(self) -> None:
+                super().__init__()
+                self.fc1 = nn.Linear(d_dim, 128, bias=True)
+                self.pos_mix = nn.Linear(n_slots, n_slots, bias=False)
+                self.fc2 = nn.Linear(128, d_dim, bias=True)
+                self.slot_scale = nn.Parameter(torch.full((1, n_slots, 1), float(emb_rms), dtype=torch.float32))
+                nn.init.normal_(self.fc1.weight, mean=0.0, std=1.0 / math.sqrt(float(d_dim)))
+                nn.init.zeros_(self.fc1.bias)
+                nn.init.eye_(self.pos_mix.weight)
+                nn.init.normal_(self.fc2.weight, mean=0.0, std=1.0 / math.sqrt(128.0))
+                nn.init.zeros_(self.fc2.bias)
+
+            def forward(self, z):
+                h = F.gelu(self.fc1(z))
+                h = self.pos_mix(h.transpose(1, 2)).transpose(1, 2)
+                h = self.fc2(h)
+                rms = torch.sqrt(h.pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+                return (h / rms) * self.slot_scale
+
+        return _DirectL12NonlinearMapper().to(device=device, dtype=torch.float32)
+
+    raise ValueError(f"Unsupported direct layer-12 mapper arch: {arch!r}")
+
+
+def _direct_l12_apply_rms(vec_t, emb_rms: float):
+    import torch
+
+    xf = vec_t.detach().float()
+    rms = torch.sqrt(xf.pow(2).mean(dim=-1, keepdim=True) + 1e-6)
+    return ((xf / rms) * float(emb_rms)).contiguous().to(torch.bfloat16)
+
+
+def train_direct_l12_mapper(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    slot_token_id: int,
+    arch: str,
+    train_entries: Sequence[Mapping[str, Any]],
+    dev_entries: Sequence[Mapping[str, Any]],
+    train_sig_map: Mapping[str, Any],
+    dev_sig_map: Mapping[str, Any],
+    *,
+    lr: float = DIRECT_L12_MAPPER_LR,
+    weight_decay: float = DIRECT_L12_MAPPER_WEIGHT_DECAY,
+    micro_batch: int = 4,
+    eff_batch: int = DIRECT_L12_MAPPER_EFF_BATCH,
+    max_epochs: int | None = None,
+    patience: int | None = None,
+    seed: int = TRAIN_SEED,
+    device: str | None = None,
+    allow_stub_tokenizer: bool = False,
+) -> tuple[tuple[Any, Any, Any, str], dict[str, Any]]:
+    """Train direct layer-12 slot mapper strictly on B's 4-choice CE over train (cyclic4 only)."""
+    import torch
+    import torch.nn.functional as F
+
+    with _direct_l12_isolation():
+        if arch not in ("linear", "nonlinear"):
+            raise ValueError(f"Unsupported direct layer-12 arch: {arch!r}")
+        eff_max_epochs = int(DIRECT_L12_MAPPER_MAX_EPOCHS if max_epochs is None else max_epochs)
+        eff_patience = int(DIRECT_L12_MAPPER_PATIENCE if patience is None else patience)
+        tok = getattr(processor, "tokenizer", processor) if processor is not None else None
+        use_real_tok = processor is not None and hasattr(tok, "apply_chat_template") and hasattr(tok, "encode")
+        if not use_real_tok and not allow_stub_tokenizer:
+            raise ValueError("Tokenizer with apply_chat_template and encode is required")
+        eff_device = _infer_device(model) if device is None else device
+        torch.manual_seed(seed)
+        cfg = model.config
+        emb_layer = model.get_input_embeddings()
+        model_dtype = next(model.parameters()).dtype
+        emb_rms = get_scaled_emb_rms(model)
+        sym_t = torch.tensor(list(sym_ids), dtype=torch.long, device=eff_device)
+
+        sample_tr = train_sig_map[train_entries[0]["child_id"]]
+        n_slots, d_dim = int(sample_tr.shape[0]), int(sample_tr.shape[1])
+        all_tr = torch.stack(
+            [train_sig_map[e["child_id"]].detach().float().cpu() for e in train_entries],
+            dim=0,
+        )
+        if all_tr.ndim != 3 or not bool(torch.isfinite(all_tr).all().item()):
+            raise ValueError(f"Invalid train signal tensor shape/values: {tuple(all_tr.shape)}")
+        flat_tr = all_tr.reshape(-1, d_dim)
+        mu = flat_tr.mean(dim=0)
+        sd = flat_tr.std(dim=0)
+        sd = torch.where(sd < 1e-6, torch.ones_like(sd), sd)
+        mu_d = mu.view(1, 1, d_dim).to(device=eff_device, dtype=torch.float32)
+        sd_d = sd.view(1, 1, d_dim).to(device=eff_device, dtype=torch.float32)
+
+        mapper = _build_direct_l12_mapper(arch, d_dim, n_slots, emb_rms, eff_device)
+        param_count = int(sum(p.numel() for p in mapper.parameters()))
+        opt = torch.optim.AdamW(mapper.parameters(), lr=lr, weight_decay=weight_decay)
+        sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=max(1, eff_max_epochs), eta_min=lr * 0.1)
+
+        q_cache: dict[tuple[str, int], list[int]] = {}
+        slot_start = slot_end = None
+        if use_real_tok:
+            pad_id = tok.pad_token_id if type(tok.pad_token_id) is int else (tok.eos_token_id or 0)
+            for feat in FEATURES:
+                for shift in range(4):
+                    qt, _ = build_feature_question(feat, shift)
+                    ids, s0, s1 = _build_slot_receiver_ids(tok, cfg, slot_token_id, n_slots, qt)
+                    if slot_start is None:
+                        slot_start, slot_end = s0, s1
+                    elif (s0, s1) != (slot_start, slot_end):
+                        raise ValueError("Inconsistent slot span across direct layer-12 mapper prompts")
+                    q_cache[feat, shift] = ids
+        else:
+            pad_id = 0
+            slot_start, slot_end = 2, 2 + n_slots
+            for feat in FEATURES:
+                for shift in range(4):
+                    q_cache[feat, shift] = [7, 8, *([slot_token_id] * n_slots), 9]
+
+        def _loss_on_items(items, *, use_grad: bool):
+            id_lists = [q_cache[f, p] for _, f, p in items]
+            inp, mask, width = _left_pad_batch(id_lists, pad_id, eff_device)
+            labels = []
+            sig_rows = []
+            src_map = train_sig_map if use_grad else dev_sig_map
+            for e, feat, shift in items:
+                gold = e["oracles"][feat]["argmax"]
+                _, sym_map = build_feature_question(feat, shift)
+                labels.append(next(i for i, sym in enumerate(SYMBOLS) if sym_map[sym] == gold))
+                sig_rows.append(src_map[e["child_id"]].detach().float())
+            raw_t = torch.stack(sig_rows, dim=0).to(device=eff_device, dtype=torch.float32)
+            z = (raw_t - mu_d) / sd_d
+            mapped = mapper(z).to(dtype=model_dtype)
+            with torch.no_grad():
+                base_emb = emb_layer(inp)
+            rows = []
+            for b, ids in enumerate(id_lists):
+                off = width - len(ids)
+                s0 = off + slot_start
+                s1 = off + slot_end
+                rows.append(torch.cat([base_emb[b:b + 1, :s0, :], mapped[b:b + 1], base_emb[b:b + 1, s1:, :]], dim=1))
+            full_emb = torch.cat(rows, dim=0)
+            pos = _make_masked_text_position_ids(model, mask)
+            logits_full = forward_last_logits(
+                model, inputs_embeds=full_emb, attention_mask=mask, position_ids=pos,
+                mm_token_type_ids=None, use_grad=use_grad,
+            )
+            y = torch.tensor(labels, dtype=torch.long, device=eff_device)
+            return F.cross_entropy(logits_full[:, sym_t], y)
+
+        # Strictly 4 main attributes x 4 cyclic shifts (never unused20, never unseen brightness_second)
+        dev_items = [(e, feat, shift) for e in dev_entries for feat in FEATURES for shift in range(4)]
+        base_tr_items = [(e, feat, shift) for e in train_entries for feat in FEATURES for shift in range(4)]
+        best_dev_loss = float("inf")
+        best_epoch = 0
+        train_loss_at_best = float("inf")
+        final_train_loss = float("inf")
+        best_state = {k: v.detach().cpu().clone() for k, v in mapper.state_dict().items()}
+        bad_epochs = 0
+        history: list[dict[str, Any]] = []
+        accum_steps = max(1, int(eff_batch) // max(1, int(micro_batch)))
+        gen = torch.Generator().manual_seed(seed)
+
+        for epoch in range(1, eff_max_epochs + 1):
+            perm = torch.randperm(len(base_tr_items), generator=gen).tolist()
+            tr_items = [base_tr_items[i] for i in perm]
+            mapper.train()
+            opt.zero_grad(set_to_none=True)
+            epoch_loss = 0.0
+            n_batches = 0
+            for step_idx, start in enumerate(range(0, len(tr_items), micro_batch)):
+                chunk = tr_items[start:start + micro_batch]
+                loss = _loss_on_items(chunk, use_grad=True) / accum_steps
+                loss.backward()
+                epoch_loss += float(loss.item()) * accum_steps
+                n_batches += 1
+                if (step_idx + 1) % accum_steps == 0 or (start + micro_batch) >= len(tr_items):
+                    torch.nn.utils.clip_grad_norm_(mapper.parameters(), 1.0)
+                    opt.step()
+                    opt.zero_grad(set_to_none=True)
+            cur_lr = float(opt.param_groups[0]["lr"])
+            sched.step()
+            mapper.eval()
+            dev_loss_sum = 0.0
+            dev_n = 0
+            with torch.inference_mode():
+                for start in range(0, len(dev_items), micro_batch):
+                    chunk = dev_items[start:start + micro_batch]
+                    lval = float(_loss_on_items(chunk, use_grad=False).item())
+                    dev_loss_sum += lval * len(chunk)
+                    dev_n += len(chunk)
+            dev_loss = dev_loss_sum / max(1, dev_n)
+            tr_loss = epoch_loss / max(1, n_batches)
+            final_train_loss = tr_loss
+            history.append({
+                "epoch": epoch,
+                "lr": round(cur_lr, 8),
+                "train_loss": round(tr_loss, 6),
+                "dev_loss": round(dev_loss, 6),
+            })
+            if dev_loss < best_dev_loss:
+                best_dev_loss = dev_loss
+                best_epoch = epoch
+                train_loss_at_best = tr_loss
+                best_state = {k: v.detach().cpu().clone() for k, v in mapper.state_dict().items()}
+                bad_epochs = 0
+            else:
+                bad_epochs += 1
+                if bad_epochs >= eff_patience:
+                    break
+
+        mapper.load_state_dict(best_state)
+        mapper.eval()
+        slot_scale_stats = None
+        pos_mix_stats = None
+        if arch == "nonlinear":
+            sc = mapper.slot_scale.detach().cpu().float().reshape(-1)
+            slot_scale_stats = {
+                "init_emb_rms": float(emb_rms),
+                "mean": float(sc.mean().item()),
+                "min": float(sc.min().item()),
+                "max": float(sc.max().item()),
+            }
+            pm = mapper.pos_mix.weight.detach().cpu().float()
+            eye = torch.eye(n_slots, dtype=torch.float32)
+            diff_pm = pm - eye
+            off_mask = ~eye.bool()
+            pos_mix_stats = {
+                "frobenius_dist_from_eye": float(torch.linalg.norm(diff_pm).item()),
+                "diag_mean": float(torch.diag(pm).mean().item()),
+                "off_diag_max_abs": float(pm[off_mask].abs().max().item()) if n_slots > 1 else 0.0,
+            }
+        meta = {
+            "arch": arch,
+            "n_slots": n_slots,
+            "d_dim": d_dim,
+            "param_count": param_count,
+            "lr": float(lr),
+            "weight_decay": float(weight_decay),
+            "micro_batch": int(micro_batch),
+            "eff_batch": int(eff_batch),
+            "max_epochs": eff_max_epochs,
+            "patience": eff_patience,
+            "loss_fn": "cross_entropy_4choice_only",
+            "train_perms": "cyclic4_only",
+            "epochs_run": len(history),
+            "best_epoch": best_epoch,
+            "best_dev_loss": float(best_dev_loss),
+            "train_loss_at_best": float(train_loss_at_best),
+            "final_train_loss": float(final_train_loss),
+            "slot_scale_stats": slot_scale_stats,
+            "pos_mix_stats": pos_mix_stats,
+            "history": history,
+        }
+        return (mapper.cpu(), mu.cpu(), sd.cpu(), arch), meta
+
+
+def _serialize_direct_l12_bundle(bundle, *, receiver_schedule_sha256: str | None = None) -> dict[str, Any]:
+    mapper, mu, sd, arch = bundle
+    out: dict[str, Any] = {
+        "arch": str(arch),
+        "state_dict": {k: v.detach().cpu().clone() for k, v in mapper.state_dict().items()},
+        "mu": mu.detach().cpu().clone(),
+        "sd": sd.detach().cpu().clone(),
+        "d_dim": int(mu.shape[0]),
+        "n_slots": (
+            int(mapper.pos_mix.weight.shape[0])
+            if hasattr(mapper, "pos_mix")
+            else 16
+        ),
+    }
+    if receiver_schedule_sha256 is not None:
+        out["receiver_schedule_sha256"] = str(receiver_schedule_sha256)
+    return out
+
+
+def _deserialize_direct_l12_bundle(saved: Mapping[str, Any], device: str = "cpu"):
+    import torch
+
+    arch = str(saved["arch"])
+    d_dim = int(saved["d_dim"])
+    n_slots = int(saved.get("n_slots", 16))
+    mapper = _build_direct_l12_mapper(arch, d_dim, n_slots, 1.0, device)
+    mapper.load_state_dict(saved["state_dict"])
+    mapper.eval()
+    return (mapper, saved["mu"].detach().cpu().clone(), saved["sd"].detach().cpu().clone(), arch)
+
+
+def _build_pre_question_direct_slot_map(
+    mode: str,
+    raw_sig_map: Mapping[str, Any],
+    *,
+    emb_rms: float | None = None,
+    mapper_bundle=None,
+    device: str = "cpu",
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Build each image's BF16 receiver input tensor ONCE strictly before any question/perm/label."""
+    import torch
+
+    with _direct_l12_isolation():
+        vec_map: dict[str, Any] = {}
+        sha_map: dict[str, str] = {}
+        if mode == "raw":
+            for cid in sorted(raw_sig_map):
+                t = raw_sig_map[cid].detach().cpu().contiguous().to(torch.bfloat16)
+                vec_map[cid] = t
+                sha_map[cid] = _bf16_tensor_sha256(t)
+        elif mode == "rms":
+            if emb_rms is None:
+                raise ValueError("emb_rms is required for mode='rms'")
+            for cid in sorted(raw_sig_map):
+                t = _direct_l12_apply_rms(raw_sig_map[cid], float(emb_rms))
+                vec_map[cid] = t
+                sha_map[cid] = _bf16_tensor_sha256(t)
+        elif mode in ("linear", "nonlinear"):
+            if mapper_bundle is None:
+                raise ValueError(f"mapper_bundle is required for mode={mode!r}")
+            mapper, mu, sd, arch = mapper_bundle
+            if arch != mode:
+                raise ValueError(f"Mapper arch {arch!r} != mode {mode!r}")
+            mapper = mapper.to(device=device).eval()
+            mu_d = mu.view(1, 1, -1).to(device=device, dtype=torch.float32)
+            sd_d = sd.view(1, 1, -1).to(device=device, dtype=torch.float32)
+            with torch.inference_mode():
+                for cid in sorted(raw_sig_map):
+                    x = raw_sig_map[cid].detach().to(device=device, dtype=torch.float32).unsqueeze(0)
+                    z = (x - mu_d) / sd_d
+                    out = mapper(z)[0].detach().cpu().contiguous().to(torch.bfloat16)
+                    vec_map[cid] = out
+                    sha_map[cid] = _bf16_tensor_sha256(out)
+        else:
+            raise ValueError(f"Unsupported pre-question slot mode: {mode!r}")
+        return vec_map, sha_map
+
+
+def _eval_direct_slot_receiver_perms(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    slot_token_id: int,
+    n_slots: int,
+    entries: Sequence[Mapping[str, Any]],
+    signal_map: Mapping[str, Any],
+    *,
+    features: Sequence[str] = FEATURES,
+    perm_indices: Sequence[int] = tuple(range(24)),
+    batch_size: int = 4,
+    device: str | None = None,
+    gold_overrides: Mapping[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    import torch
+
+    with _direct_l12_isolation():
+        eff_device = _infer_device(model) if device is None else device
+        tok = processor.tokenizer
+        cfg = model.config
+        emb_layer = model.get_input_embeddings()
+        pad_id = tok.pad_token_id if type(tok.pad_token_id) is int else (tok.eos_token_id or 0)
+        q_ids: dict[tuple[str, int], list[int]] = {}
+        slot_start = slot_end = None
+        for feat in features:
+            for p_idx in perm_indices:
+                qt, _ = build_feature_question_perm(feat, p_idx)
+                ids, s0, s1 = _build_slot_receiver_ids(tok, cfg, slot_token_id, n_slots, qt)
+                if slot_start is None:
+                    slot_start, slot_end = s0, s1
+                elif (s0, s1) != (slot_start, slot_end):
+                    raise ValueError("Inconsistent slot span across direct layer-12 receiver prompts")
+                q_ids[feat, int(p_idx)] = ids
+        queries = []
+        for e in entries:
+            cid = e["child_id"]
+            sig = signal_map[cid]
+            for feat in features:
+                for p_idx in perm_indices:
+                    queries.append((cid, feat, int(p_idx), sig, q_ids[feat, int(p_idx)]))
+        per_q: dict[tuple[str, str], dict[int, tuple[list[float], bool, float]]] = defaultdict(dict)
+        for first in range(0, len(queries), batch_size):
+            chunk = queries[first:first + batch_size]
+            inp, mask, width = _left_pad_batch([item[4] for item in chunk], pad_id, eff_device)
+            with torch.inference_mode():
+                base_emb = emb_layer(inp)
+                for b, item in enumerate(chunk):
+                    off = width - len(item[4])
+                    base_emb[b] = inject_slots(
+                        base_emb[b:b + 1], off + slot_start, off + slot_end, item[3]
+                    )[0]
+                pos = _make_masked_text_position_ids(model, mask)
+                lg_b = forward_last_logits(
+                    model, inputs_embeds=base_emb, attention_mask=mask, position_ids=pos, mm_token_type_ids=None
+                )
+            for b, (cid, feat, p_idx, _, _) in enumerate(chunk):
+                vals, top1_ok, vmass = _logits_stats(lg_b[b], sym_ids)
+                per_q[cid, feat][p_idx] = (_round_logits_vec(vals), bool(top1_ok), float(vmass))
+        records: list[dict[str, Any]] = []
+        max_p = max(perm_indices) + 1
+        for e in entries:
+            cid = e["child_id"]
+            for feat in features:
+                if gold_overrides is not None and feat == DIRECT_L12_UNSEEN_QUESTION_FEATURE:
+                    gold = gold_overrides[cid]
+                elif feat == DIRECT_L12_UNSEEN_QUESTION_FEATURE:
+                    gold = _resolve_brightness_second_quadrant(e)
+                else:
+                    gold = e["oracles"][feat]["argmax"]
+                p_logits: list[list[float]] = []
+                p_valid: list[bool] = []
+                vmass_sum = 0.0
+                for p_idx in range(max_p):
+                    if p_idx in per_q[cid, feat]:
+                        lv, ok, vm = per_q[cid, feat][p_idx]
+                        p_logits.append(lv)
+                        p_valid.append(ok)
+                        vmass_sum += vm
+                    else:
+                        p_logits.append([0.0, 0.0, 0.0, 0.0])
+                        p_valid.append(False)
+                cyc_idxs = [i for i in (0, 1, 2, 3) if i in perm_indices]
+                un_idxs = [i for i in range(4, 24) if i in perm_indices]
+                cyc = score_perm_logits(p_logits, gold, perm_indices=cyc_idxs, top1_valid=p_valid) if cyc_idxs else None
+                un = score_perm_logits(p_logits, gold, perm_indices=un_idxs, top1_valid=p_valid) if un_idxs else None
+                rec: dict[str, Any] = {
+                    "child_id": cid,
+                    "parent_id": e["parent_id"],
+                    "stratum": e["stratum"],
+                    "tier": e.get("tier"),
+                    "winner_regime": e.get("winner_regime"),
+                    "feature": feat,
+                    "gold_quadrant": gold,
+                    "perm_logits": [p_logits[i] for i in perm_indices],
+                    "perm_indices": [int(i) for i in perm_indices],
+                    "valid_bits": _encode_valid_bits([p_valid[i] for i in perm_indices]),
+                    "full_vocab_valid_mass": vmass_sum / max(1, len(perm_indices)),
+                }
+                if cyc is not None:
+                    rec["score"] = cyc["score"]
+                    rec["strict_all4"] = cyc["strict_all_correct"]
+                    rec["strict_valid_score"] = cyc["strict_valid_score"]
+                    rec["full_vocab_top1_is_valid"] = cyc["all_top1_valid"]
+                    rec["pred_quadrant"] = cyc["pred_quadrant"]
+                    rec["tied"] = cyc["tied"]
+                if un is not None:
+                    rec["unused20_score"] = un["score"]
+                    rec["unused20_strict_all20"] = un["strict_all_correct"]
+                    rec["unused20_strict_valid_score"] = un["strict_valid_score"]
+                    rec["unused20_top1_valid"] = un["all_top1_valid"]
+                records.append(rec)
+        return records
+
+
+def _eval_direct_text_prompts_perms(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    entries: Sequence[Mapping[str, Any]],
+    prefix_by_cid: Mapping[str, str],
+    *,
+    features: Sequence[str] = FEATURES,
+    perm_indices: Sequence[int] = tuple(range(24)),
+    batch_size: int = 4,
+    device: str | None = None,
+    gold_overrides: Mapping[str, str] | None = None,
+) -> tuple[list[dict[str, Any]], list[int]]:
+    import torch
+
+    eff_device = _infer_device(model) if device is None else device
+    tok = processor.tokenizer
+    pad_id = tok.pad_token_id if type(tok.pad_token_id) is int else (tok.eos_token_id or 0)
+    queries = []
+    for e in entries:
+        cid = e["child_id"]
+        pfx = prefix_by_cid[cid]
+        for feat in features:
+            for p_idx in perm_indices:
+                qt, _ = build_feature_question_perm(feat, p_idx)
+                rendered = render_chat(processor, [{"role": "user", "content": pfx + qt}], add_generation_prompt=True)
+                ids = tok.encode(rendered, add_special_tokens=False)
+                queries.append((cid, feat, int(p_idx), ids))
+    per_q: dict[tuple[str, str], dict[int, tuple[list[float], bool, float]]] = defaultdict(dict)
+    total_prompt_lens: list[int] = [len(item[3]) for item in queries]
+    for first in range(0, len(queries), batch_size):
+        chunk = queries[first:first + batch_size]
+        inp, mask, _ = _left_pad_batch([item[3] for item in chunk], pad_id, eff_device)
+        pos = _make_masked_text_position_ids(model, mask)
+        with torch.inference_mode():
+            lg_b = forward_last_logits(
+                model, input_ids=inp, attention_mask=mask, position_ids=pos, mm_token_type_ids=None
+            )
+        for b, (cid, feat, p_idx, _) in enumerate(chunk):
+            vals, top1_ok, vmass = _logits_stats(lg_b[b], sym_ids)
+            per_q[cid, feat][p_idx] = (_round_logits_vec(vals), bool(top1_ok), float(vmass))
+    records: list[dict[str, Any]] = []
+    max_p = max(perm_indices) + 1
+    for e in entries:
+        cid = e["child_id"]
+        for feat in features:
+            if gold_overrides is not None and feat == DIRECT_L12_UNSEEN_QUESTION_FEATURE:
+                gold = gold_overrides[cid]
+            elif feat == DIRECT_L12_UNSEEN_QUESTION_FEATURE:
+                gold = _resolve_brightness_second_quadrant(e)
+            else:
+                gold = e["oracles"][feat]["argmax"]
+            p_logits: list[list[float]] = []
+            p_valid: list[bool] = []
+            vmass_sum = 0.0
+            for p_idx in range(max_p):
+                if p_idx in per_q[cid, feat]:
+                    lv, ok, vm = per_q[cid, feat][p_idx]
+                    p_logits.append(lv)
+                    p_valid.append(ok)
+                    vmass_sum += vm
+                else:
+                    p_logits.append([0.0, 0.0, 0.0, 0.0])
+                    p_valid.append(False)
+            cyc_idxs = [i for i in (0, 1, 2, 3) if i in perm_indices]
+            un_idxs = [i for i in range(4, 24) if i in perm_indices]
+            cyc = score_perm_logits(p_logits, gold, perm_indices=cyc_idxs, top1_valid=p_valid) if cyc_idxs else None
+            un = score_perm_logits(p_logits, gold, perm_indices=un_idxs, top1_valid=p_valid) if un_idxs else None
+            rec: dict[str, Any] = {
+                "child_id": cid,
+                "parent_id": e["parent_id"],
+                "stratum": e["stratum"],
+                "tier": e.get("tier"),
+                "winner_regime": e.get("winner_regime"),
+                "feature": feat,
+                "gold_quadrant": gold,
+                "perm_logits": [p_logits[i] for i in perm_indices],
+                "perm_indices": [int(i) for i in perm_indices],
+                "valid_bits": _encode_valid_bits([p_valid[i] for i in perm_indices]),
+                "full_vocab_valid_mass": vmass_sum / max(1, len(perm_indices)),
+            }
+            if cyc is not None:
+                rec["score"] = cyc["score"]
+                rec["strict_all4"] = cyc["strict_all_correct"]
+                rec["strict_valid_score"] = cyc["strict_valid_score"]
+                rec["full_vocab_top1_is_valid"] = cyc["all_top1_valid"]
+                rec["pred_quadrant"] = cyc["pred_quadrant"]
+                rec["tied"] = cyc["tied"]
+            if un is not None:
+                rec["unused20_score"] = un["score"]
+                rec["unused20_strict_all20"] = un["strict_all_correct"]
+                rec["unused20_strict_valid_score"] = un["strict_valid_score"]
+                rec["unused20_top1_valid"] = un["all_top1_valid"]
+            records.append(rec)
+    return records, total_prompt_lens
+
+
+def _eval_direct_image_perms(
+    model,
+    processor,
+    sym_ids: Sequence[int],
+    entries: Sequence[Mapping[str, Any]],
+    image_dir: Path,
+    *,
+    features: Sequence[str] = FEATURES,
+    perm_indices: Sequence[int] = tuple(range(24)),
+    device: str | None = None,
+) -> list[dict[str, Any]]:
+    eff_device = _infer_device(model) if device is None else device
+    records: list[dict[str, Any]] = []
+    max_p = max(perm_indices) + 1
+    for e in entries:
+        t_dir = image_dir / e["task"] if (image_dir / e["task"]).is_dir() else image_dir
+        rgb = _load_png_verified(t_dir, e)
+        cid = e["child_id"]
+        for feat in features:
+            gold = (
+                _resolve_brightness_second_quadrant(e)
+                if feat == DIRECT_L12_UNSEEN_QUESTION_FEATURE
+                else e["oracles"][feat]["argmax"]
+            )
+            p_logits: list[list[float]] = []
+            p_valid: list[bool] = []
+            vmass_sum = 0.0
+            by_idx: dict[int, tuple[list[float], bool, float]] = {}
+            for p_idx in perm_indices:
+                qt, _ = build_feature_question_perm(feat, p_idx)
+                batch = _encode_image_batch(processor, rgb, qt, eff_device)
+                lg = forward_last_logits(model, **batch)
+                vals, top1_ok, vmass = _logits_stats(lg[0], sym_ids)
+                by_idx[int(p_idx)] = (_round_logits_vec(vals), bool(top1_ok), float(vmass))
+            for p_idx in range(max_p):
+                if p_idx in by_idx:
+                    lv, ok, vm = by_idx[p_idx]
+                    p_logits.append(lv)
+                    p_valid.append(ok)
+                    vmass_sum += vm
+                else:
+                    p_logits.append([0.0, 0.0, 0.0, 0.0])
+                    p_valid.append(False)
+            cyc_idxs = [i for i in (0, 1, 2, 3) if i in perm_indices]
+            un_idxs = [i for i in range(4, 24) if i in perm_indices]
+            cyc = score_perm_logits(p_logits, gold, perm_indices=cyc_idxs, top1_valid=p_valid) if cyc_idxs else None
+            un = score_perm_logits(p_logits, gold, perm_indices=un_idxs, top1_valid=p_valid) if un_idxs else None
+            rec: dict[str, Any] = {
+                "child_id": cid,
+                "parent_id": e["parent_id"],
+                "stratum": e["stratum"],
+                "tier": e.get("tier"),
+                "winner_regime": e.get("winner_regime"),
+                "feature": feat,
+                "gold_quadrant": gold,
+                "perm_logits": [p_logits[i] for i in perm_indices],
+                "perm_indices": [int(i) for i in perm_indices],
+                "valid_bits": _encode_valid_bits([p_valid[i] for i in perm_indices]),
+                "full_vocab_valid_mass": vmass_sum / max(1, len(perm_indices)),
+            }
+            if cyc is not None:
+                rec["score"] = cyc["score"]
+                rec["strict_all4"] = cyc["strict_all_correct"]
+                rec["strict_valid_score"] = cyc["strict_valid_score"]
+                rec["full_vocab_top1_is_valid"] = cyc["all_top1_valid"]
+                rec["pred_quadrant"] = cyc["pred_quadrant"]
+                rec["tied"] = cyc["tied"]
+            if un is not None:
+                rec["unused20_score"] = un["score"]
+                rec["unused20_strict_all20"] = un["strict_all_correct"]
+                rec["unused20_strict_valid_score"] = un["strict_valid_score"]
+                rec["unused20_top1_valid"] = un["all_top1_valid"]
+            records.append(rec)
+    return records
+
+
+def _build_direct_l12_ja_messages(
+    tok,
+    gen_rows_by_cid: Mapping[str, Mapping[str, Any]],
+    entries: Sequence[Mapping[str, Any]],
+    eos_ids: Sequence[int],
+) -> dict[str, dict[str, dict[str, Any]]]:
+    out: dict[str, dict[str, dict[str, Any]]] = {
+        an: {} for an in (*DIRECT_L12_JA_ARMS, *DIRECT_L12_BYTE_BUDGET_JA_ARMS)
+    }
+    for e in entries:
+        cid = e["child_id"]
+        row = gen_rows_by_cid[cid]
+        for stem in ("free_ja", "structured_ja"):
+            for lim in DIRECT_L12_TOKEN_LIMITS:
+                mv = _message_variant(tok, row[stem], token_limit=lim, eos_token_ids=eos_ids)
+                if mv is None:
+                    raise ValueError(f"Missing {stem} generation for {cid!r}")
+                out[f"{stem}_{lim}"][cid] = mv
+            for lim in DIRECT_L12_REGEN_LIMITS:
+                rk = f"{stem}_regen_{lim}"
+                mv = _message_variant(tok, row.get(rk), token_limit=None, eos_token_ids=eos_ids)
+                if mv is None:
+                    raise ValueError(f"Missing {rk} generation for {cid!r}")
+                out[rk][cid] = mv
+            for b in DIRECT_L12_BYTE_BUDGETS:
+                mv = _message_variant(tok, row[stem], byte_limit=b, eos_token_ids=eos_ids)
+                if mv is None:
+                    raise ValueError(f"Missing {stem} byte-budget {b} for {cid!r}")
+                out[f"{stem}_bytes_{b}"][cid] = mv
+    return out
+
+
+def _select_primary_ja_arm(dev_ja_summaries: Mapping[str, Mapping[str, Any]]) -> str:
+    missing = [a for a in DIRECT_L12_JA_ARMS if a not in dev_ja_summaries]
+    if missing:
+        raise ValueError(f"Missing dev JA arm summaries for primary_ja selection: {missing!r}")
+    return max(
+        DIRECT_L12_JA_ARMS,
+        key=lambda a: (float(dev_ja_summaries[a]["cyclic4_accuracy"]), -DIRECT_L12_JA_ARMS.index(a)),
+    )
+
+
+def _summarize_direct_l12_arm_records(
+    records: Sequence[Mapping[str, Any]],
+    entries_by_id: Mapping[str, Mapping[str, Any]],
+    *,
+    has_unused20: bool = True,
+) -> dict[str, Any]:
+    if not records:
+        raise ValueError("Cannot summarize empty direct layer-12 record list")
+    pmap = _parent_scores_from_records(records)
+    pmap_strict_v = _parent_scores_from_records(records, strict_valid=True)
+    cyc_acc = sum(v["mean_score"] for v in pmap.values()) / len(pmap)
+    cyc_sv = sum(v["mean_score"] for v in pmap_strict_v.values()) / len(pmap_strict_v)
+    cyc_all4 = sum(float(r["strict_all4"]) for r in records) / len(records)
+    cyc_valid = sum(bool(r["full_vocab_top1_is_valid"]) for r in records) / len(records)
+
+    def _subset_stats(sub: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "questions": len(sub),
+            "cyclic4_accuracy": sum(float(r["score"]) for r in sub) / len(sub),
+            "cyclic4_strict_all4_accuracy": sum(float(r["strict_all4"]) for r in sub) / len(sub),
+        }
+        if has_unused20:
+            d["unused20_accuracy"] = sum(float(r["unused20_score"]) for r in sub) / len(sub)
+            d["unused20_strict_all20_accuracy"] = sum(float(r["unused20_strict_all20"]) for r in sub) / len(sub)
+        return d
+
+    per_feat = {
+        feat: _subset_stats([r for r in records if r["feature"] == feat])
+        for feat in FEATURES
+        if any(r["feature"] == feat for r in records)
+    }
+    per_tier: dict[str, dict[str, Any]] = {}
+    for tier in TIERS:
+        sub = [r for r in records if (r.get("tier") or entries_by_id[r["child_id"]].get("tier")) == tier]
+        if sub:
+            per_tier[tier] = _subset_stats(sub)
+    per_regime: dict[str, dict[str, Any]] = {}
+    for reg in WINNER_REGIMES:
+        sub = [r for r in records if (r.get("winner_regime") or entries_by_id[r["child_id"]].get("winner_regime")) == reg]
+        if sub:
+            per_regime[reg] = _subset_stats(sub)
+
+    out: dict[str, Any] = {
+        "questions": len(records),
+        "images": len({r["child_id"] for r in records}),
+        "parents": len(pmap),
+        "accuracy": cyc_acc,
+        "parent_mean_accuracy": cyc_acc,
+        "cyclic4_accuracy": cyc_acc,
+        "cyclic4_strict_all4_accuracy": cyc_all4,
+        "cyclic4_strict_valid_accuracy": cyc_sv,
+        "full_vocab_top1_is_valid_rate": cyc_valid,
+        "per_feature": per_feat,
+        "per_tier": per_tier,
+        "per_regime": per_regime,
+    }
+    if has_unused20:
+        un_p: dict[str, list[float]] = defaultdict(list)
+        un_sv_p: dict[str, list[float]] = defaultdict(list)
+        for r in records:
+            un_p[r["parent_id"]].append(float(r["unused20_score"]))
+            un_sv_p[r["parent_id"]].append(float(r["unused20_strict_valid_score"]))
+        out["unused20_accuracy"] = sum(sum(vs) / len(vs) for vs in un_p.values()) / len(un_p)
+        out["unused20_strict_all20_accuracy"] = sum(float(r["unused20_strict_all20"]) for r in records) / len(records)
+        out["unused20_strict_valid_accuracy"] = sum(sum(vs) / len(vs) for vs in un_sv_p.values()) / len(un_sv_p)
+        out["unused20_full_vocab_top1_is_valid_rate"] = sum(bool(r["unused20_top1_valid"]) for r in records) / len(records)
+    return out
+
+
+def compute_direct_l12_power_analysis(
+    parent_by_arm: Mapping[str, Mapping[str, Mapping[str, Any]]],
+    pids: Sequence[str],
+    strata: Sequence[str],
+    *,
+    primary_ja: str,
+    nonlinear_arm: str,
+    swapped_arm: str,
+    draws: int = DIRECT_L12_POWER_DRAWS,
+    seed: int = DIRECT_L12_POWER_SEED,
+    sample_sizes: Sequence[int] = DIRECT_L12_POWER_SAMPLE_SIZES,
+) -> dict[str, Any]:
+    """Stratified paired-parent power analysis per docs/plan.md Section 18 using dev paired variance."""
+    import numpy as np
+
+    z_9833 = float(statistics.NormalDist().inv_cdf(1.0 - 0.05 / (2.0 * DIRECT_L12_BONFERRONI_M)))
+    targets = (
+        ("nonlinear_minus_none", nonlinear_arm, "none_text", 0.10),
+        ("nonlinear_minus_swapped", nonlinear_arm, swapped_arm, 0.10),
+        ("nonlinear_minus_primary_ja", nonlinear_arm, primary_ja, 0.05),
+    )
+    by_st: dict[str, list[int]] = defaultdict(list)
+    for idx, st in enumerate(strata):
+        by_st[str(st)].append(idx)
+    st_names = sorted(by_st)
+    n_dev = len(pids)
+    st_props = {st: len(by_st[st]) / n_dev for st in st_names}
+    rng = np.random.default_rng(seed)
+
+    comp_diffs: dict[str, np.ndarray] = {}
+    emp_deltas: dict[str, float] = {}
+    paired_stds: dict[str, float] = {}
+    for dk, arm_a, arm_b, _ in targets:
+        arr = np.array(
+            [float(parent_by_arm[arm_a][p]["mean_score"]) - float(parent_by_arm[arm_b][p]["mean_score"]) for p in pids],
+            dtype=np.float64,
+        )
+        comp_diffs[dk] = arr
+        emp_deltas[dk] = float(arr.mean())
+        paired_stds[dk] = float(arr.std(ddof=1)) if n_dev > 1 else 0.0
+
+    by_n: dict[str, dict[str, Any]] = {}
+    rec_n: int | None = None
+    for n_sim in sample_sizes:
+        n_sim = int(n_sim)
+        counts: dict[str, int] = {}
+        rem = n_sim
+        for idx_s, st in enumerate(st_names):
+            if idx_s == len(st_names) - 1:
+                counts[st] = rem
+            else:
+                c = max(1, int(round(n_sim * st_props[st])))
+                c = min(c, rem - (len(st_names) - 1 - idx_s)) if rem > (len(st_names) - 1 - idx_s) else rem
+                counts[st] = c
+                rem -= c
+        per_comp_ok_target: dict[str, np.ndarray] = {}
+        per_comp_ok_emp: dict[str, np.ndarray] = {}
+        comp_summary: dict[str, dict[str, Any]] = {}
+        # Share the exact same stratified parent index draw across all 3 comparisons for joint power.
+        idx_parts = [
+            np.asarray(by_st[st], dtype=np.int64)[rng.integers(0, len(by_st[st]), size=(draws, counts[st]))]
+            for st in st_names if counts[st] > 0
+        ]
+        draw_idx = np.concatenate(idx_parts, axis=1)
+        for dk, _, _, target_delta in targets:
+            arr = comp_diffs[dk]
+            resid = arr - emp_deltas[dk]
+            samp_r = resid[draw_idx]
+            mean_r = samp_r.mean(axis=1)
+            se_r = samp_r.std(axis=1, ddof=1) / math.sqrt(n_sim) if n_sim > 1 else np.zeros(draws)
+            ok_target = ((target_delta + mean_r) - z_9833 * se_r) > 0.0
+            ok_emp = ((emp_deltas[dk] + mean_r) - z_9833 * se_r) > 0.0
+            per_comp_ok_target[dk] = ok_target
+            per_comp_ok_emp[dk] = ok_emp
+            comp_summary[dk] = {
+                "target_delta": target_delta,
+                "empirical_dev_delta": round(emp_deltas[dk], 8),
+                "paired_dev_std": round(paired_stds[dk], 8),
+                "power_target_lower98_33_gt_0": round(float(ok_target.mean()), 6),
+                "power_empirical_lower98_33_gt_0": round(float(ok_emp.mean()), 6),
+            }
+        joint_target = float((per_comp_ok_target["nonlinear_minus_none"] & per_comp_ok_target["nonlinear_minus_swapped"] & per_comp_ok_target["nonlinear_minus_primary_ja"]).mean())
+        joint_comm = float((per_comp_ok_target["nonlinear_minus_none"] & per_comp_ok_target["nonlinear_minus_swapped"]).mean())
+        if rec_n is None and joint_target >= 0.80:
+            rec_n = n_sim
+        by_n[str(n_sim)] = {
+            "sample_size": n_sim,
+            "joint_power_comm_target_delta": round(joint_comm, 6),
+            "joint_power_all3_target_delta": round(joint_target, 6),
+            "comparisons": comp_summary,
+        }
+    return {
+        "method": "stratified_paired_dev_residual_resample_bonferroni_m3",
+        "draws": int(draws),
+        "seed": int(seed),
+        "bonferroni_m": DIRECT_L12_BONFERRONI_M,
+        "z_9833": round(z_9833, 8),
+        "dev_parents": n_dev,
+        "recommended_min_n_80pct_all3": rec_n,
+        "by_sample_size": by_n,
+    }
+
+
+def compute_direct_l12_support_flags(boot_doc: Mapping[str, Any]) -> dict[str, Any]:
+    bonf_lo_k = boot_doc.get("bonf_lower_key")
+    if bonf_lo_k != "lower98_33":
+        raise ValueError(f"Expected bonf_lower_key='lower98_33', got {bonf_lo_k!r}")
+    diffs = boot_doc["differences"]
+    none_d = diffs["nonlinear_minus_none"]
+    swap_d = diffs["nonlinear_minus_swapped"]
+    ja_d = diffs["nonlinear_minus_primary_ja"]
+    comm_ok = bool(
+        float(none_d["mean"]) >= 0.10
+        and float(none_d[bonf_lo_k]) > 0.0
+        and float(swap_d["mean"]) >= 0.10
+        and float(swap_d[bonf_lo_k]) > 0.0
+    )
+    ja_ok = bool(
+        comm_ok
+        and float(ja_d["mean"]) >= 0.05
+        and float(ja_d[bonf_lo_k]) > 0.0
+    )
+    return {
+        "communication_effect_supported": comm_ok,
+        "beats_primary_ja_supported": ja_ok,
+        "gate_verdict_allowed": False,
+    }
+
+
+def _summarize_direct_l12_bri2_pairs(
+    primary_recs: Sequence[Mapping[str, Any]],
+    alt_recs: Sequence[Mapping[str, Any]],
+    pair_specs: Sequence[tuple[str, str]],
+    *,
+    primary_swap_recs: Sequence[Mapping[str, Any]] | None = None,
+    alt_swap_recs: Sequence[Mapping[str, Any]] | None = None,
+) -> dict[str, Any]:
+    p_by = {r["child_id"]: r for r in primary_recs}
+    a_by = {r["child_id"]: r for r in alt_recs}
+    n_pairs = len(pair_specs)
+    if n_pairs == 0:
+        return {"pair_count": 0, "normal": None, "within_pair_swapped": None}
+    n_strict = sum(
+        1.0 if (float(p_by[p]["strict_all4"]) == 1.0 and float(a_by[a]["strict_all4"]) == 1.0) else 0.0
+        for p, a in pair_specs
+    ) / n_pairs
+    n_prod = sum(float(p_by[p]["score"]) * float(a_by[a]["score"]) for p, a in pair_specs) / n_pairs
+    n_p_acc = sum(float(p_by[p]["score"]) for p, _ in pair_specs) / n_pairs
+    n_a_acc = sum(float(a_by[a]["score"]) for _, a in pair_specs) / n_pairs
+    normal = {
+        "pair_both_correct_strict": n_strict,
+        "pair_both_correct_score_product": n_prod,
+        "primary_accuracy": n_p_acc,
+        "alt_accuracy": n_a_acc,
+    }
+    swapped = None
+    if primary_swap_recs is not None and alt_swap_recs is not None:
+        ps_by = {r["child_id"]: r for r in primary_swap_recs}
+        as_by = {r["child_id"]: r for r in alt_swap_recs}
+        s_strict = sum(
+            1.0 if (float(ps_by[p]["strict_all4"]) == 1.0 and float(as_by[a]["strict_all4"]) == 1.0) else 0.0
+            for p, a in pair_specs
+        ) / n_pairs
+        s_prod = sum(float(ps_by[p]["score"]) * float(as_by[a]["score"]) for p, a in pair_specs) / n_pairs
+        s_p_acc = sum(float(ps_by[p]["score"]) for p, _ in pair_specs) / n_pairs
+        s_a_acc = sum(float(as_by[a]["score"]) for _, a in pair_specs) / n_pairs
+        swapped = {
+            "pair_both_correct_strict": s_strict,
+            "pair_both_correct_score_product": s_prod,
+            "primary_accuracy": s_p_acc,
+            "alt_accuracy": s_a_acc,
+        }
+    return {"pair_count": n_pairs, "normal": normal, "within_pair_swapped": swapped}
+
+
+def _write_direct_l12_details_json_lf(
+    path: Path,
+    header_fields: Mapping[str, Any],
+    images: Sequence[Mapping[str, Any]],
+    *,
+    unseen_bri2_primary: Sequence[Mapping[str, Any]] = (),
+    unseen_bri2_pairs: Sequence[Mapping[str, Any]] = (),
+) -> str:
+    """Write valid UTF-8 LF JSON with compact one-line entries per image (keeps GitHub artifacts < 50 MB)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines: list[str] = ["{"]
+    for k, v in header_fields.items():
+        lines.append(f"  {json.dumps(k, ensure_ascii=False)}: {json.dumps(v, ensure_ascii=False, allow_nan=False)},")
+
+    def _append_array(name: str, items: Sequence[Mapping[str, Any]], *, trailing_comma: bool) -> None:
+        if not items:
+            comma = "," if trailing_comma else ""
+            lines.append(f'  "{name}": []{comma}')
+            return
+        lines.append(f'  "{name}": [')
+        for idx, obj in enumerate(items):
+            c = "," if idx + 1 < len(items) else ""
+            lines.append("    " + json.dumps(obj, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + c)
+        comma = "," if trailing_comma else ""
+        lines.append(f"  ]{comma}")
+
+    _append_array("images", images, trailing_comma=True)
+    _append_array("unseen_bri2_primary", unseen_bri2_primary, trailing_comma=True)
+    _append_array("unseen_bri2_pairs", unseen_bri2_pairs, trailing_comma=False)
+    lines.append("}")
+    raw = ("\n".join(lines) + "\n").encode("utf-8")
+    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    try:
+        tmp.write_bytes(raw)
+        os.replace(tmp, path)
+    finally:
+        if tmp.exists():
+            tmp.unlink(missing_ok=True)
+    return _sha256_bytes(raw)
+
+
+def _check_direct_layer12_eval_prereqs(
+    *,
+    out_dir: Path,
+    exp_out_model_dir: Path,
+    mapper_path: Path,
+    manifest_sha: str,
+    model_key: str,
+    task: str,
+    prereg_path_arg: str | Path | None,
+    derangement_seed: int,
+    derangement_map_sha256: str,
+    gen_batch_size: int | None = None,
+    eval_batch_size: int | None = None,
+    mapper_micro_batch: int | None = None,
+    full256_batch_size: int | None = None,
+    exp_id: str | None = None,
+    force_diagnostic: bool = False,
+    models_json_path: Path | None = None,
+    dspec: Mapping[str, Any] | None = None,
+    require_extract_summary: bool = False,
+) -> dict[str, Any]:
+    import torch
+
+    if dspec is None:
+        catalog = load_models_catalog(models_json_path)
+        if model_key not in catalog:
+            raise ValueError(f"Unknown model_key {model_key!r}; expected one of {sorted(catalog)}")
+        dspec = _direct_layer_arm_spec_for_spec(catalog[model_key], model_key)
+    direct_prompt_sha = _sha256_bytes(DIRECT_L12_SENDER_PROMPT.encode("utf-8"))
+    eff_exp_id = exp_id if exp_id is not None else exp_out_model_dir.parent.name
+    start_check_path = exp_out_model_dir / "dev_start_check.json"
+    if not start_check_path.is_file():
+        raise RuntimeError(
+            f"Task ({model_key}, {task}) missing dev_start_check.json at {start_check_path}."
+        )
+    if not prereg_path_arg or not Path(prereg_path_arg).is_file():
+        raise ValueError("--prereg-path pointing to a frozen preregistration markdown is required for v5_eval")
+    prereg_path = Path(prereg_path_arg)
+    prereg_raw = prereg_path.read_bytes()
+    if b"\r" in prereg_raw:
+        raise ValueError(f"CR byte found in preregistration markdown: {prereg_path}")
+    prereg_text = prereg_raw.decode("utf-8")
+    prereg_posix = prereg_path.as_posix()
+    prereg_sha = _sha256_bytes(prereg_raw)
+
+    sc_doc, start_check_sha = _read_json_no_cr(start_check_path, label=str(start_check_path))
+    start_ok = _validate_start_check_doc(
+        sc_doc, sc_sha=start_check_sha, exp_id=eff_exp_id, model_key=model_key,
+        manifest_sha=manifest_sha, task=task, prereg_text=prereg_text,
+        require_adopted_true=not force_diagnostic,
+    )
+    task_sc = sc_doc["tasks"][task]
+    if not force_diagnostic:
+        for req_k in ("direct_ge_075", "numeric_ge_090", "none_ci_lower_le_025"):
+            if task_sc.get(req_k) is not True:
+                raise RuntimeError(
+                    f"dev_start_check.json task {task!r} failed {req_k}={task_sc.get(req_k)!r}"
+                )
+
+    dev_sel_path = out_dir / "dev_direct_layer12_selection.json"
+    if not dev_sel_path.is_file():
+        raise FileNotFoundError(f"Missing dev_direct_layer12_selection.json required for v5_eval: {dev_sel_path}")
+    dev_sel, dev_sel_sha = _read_json_no_cr(dev_sel_path, label=str(dev_sel_path))
+    if (
+        dev_sel.get("protocol") != DIRECT_L12_DEV_SELECTION_PROTOCOL
+        or dev_sel.get("schema_version") != DIRECT_L12_SCHEMA_VERSION
+        or dev_sel.get("gate_verdict_allowed") is not False
+        or dev_sel.get("exp_id") != eff_exp_id
+        or dev_sel.get("manifest_sha256") != manifest_sha
+        or dev_sel.get("model_key") != model_key
+        or dev_sel.get("task") != task
+        or dev_sel.get("reference_layer_1based") != dspec["reference_layer_1based"]
+        or dev_sel.get("direct_prompt_sha256") != direct_prompt_sha
+    ):
+        raise ValueError("dev_direct_layer12_selection.json metadata mismatch")
+    if dev_sel_sha not in prereg_text:
+        raise ValueError("dev_direct_layer12_selection.json SHA-256 missing from preregistration markdown")
+
+    primary_ja = _select_primary_ja_arm(dev_sel.get("ja_arm_summaries_dev", {}))
+    if dev_sel.get("primary_ja") != primary_ja:
+        raise ValueError(
+            f"dev_direct_layer12_selection.json primary_ja mismatch: {dev_sel.get('primary_ja')!r} vs {primary_ja!r}"
+        )
+    if primary_ja not in prereg_text:
+        raise ValueError(f"primary_ja ({primary_ja!r}) missing from preregistration markdown")
+    if dspec["nonlinear_arm"] not in prereg_text:
+        raise ValueError(f"Primary fixed arm ({dspec['nonlinear_arm']!r}) missing from preregistration markdown")
+
+    if not mapper_path.is_file():
+        raise FileNotFoundError(f"Missing frozen direct layer-12 mapper cache: {mapper_path}")
+    mappers_sha = _sha256_file(mapper_path)
+    if mappers_sha != dev_sel.get("mappers_sha256"):
+        raise ValueError(f"Frozen direct layer-12 mapper SHA-256 mismatch: {mappers_sha} vs {dev_sel.get('mappers_sha256')}")
+    if mappers_sha not in prereg_text:
+        raise ValueError("Frozen direct layer-12 mapper SHA-256 missing from preregistration markdown")
+    saved_mappers = torch.load(mapper_path, map_location="cpu", weights_only=True)
+    for field, exp_val in (
+        ("manifest_sha256", manifest_sha), ("model_key", model_key), ("task", task),
+        ("direct_prompt_sha256", direct_prompt_sha),
+        ("reference_layer_1based", dspec["reference_layer_1based"]),
+    ):
+        if saved_mappers.get(field) != exp_val:
+            raise ValueError(f"Frozen direct layer-12 mapper cache {field} mismatch")
+
+    for req_sha in (manifest_sha, direct_prompt_sha, derangement_map_sha256):
+        if req_sha not in prereg_text:
+            raise ValueError(f"Required SHA-256 ({req_sha}) missing from preregistration markdown")
+    declared_seed = _parse_prereg_positive_int_decls(prereg_text, "derangement_seed")
+    if declared_seed != {int(derangement_seed)}:
+        raise ValueError(f"derangement_seed ({derangement_seed}) mismatch against prereg: {sorted(declared_seed)!r}")
+    declared_m = (
+        _parse_prereg_positive_int_decls(prereg_text, "bonferroni_m")
+        | _parse_prereg_positive_int_decls(prereg_text, "m_bonferroni")
+    )
+    if declared_m != {DIRECT_L12_BONFERRONI_M}:
+        raise ValueError(f"bonferroni_m ({DIRECT_L12_BONFERRONI_M}) mismatch against prereg: {sorted(declared_m)!r}")
+    for key_name, cli_val in (
+        ("eval_batch_size", eval_batch_size),
+        ("gen_batch_size", gen_batch_size),
+        ("mapper_micro_batch", mapper_micro_batch),
+        ("full256_batch_size", full256_batch_size),
+    ):
+        decls = _parse_prereg_positive_int_decls(prereg_text, key_name)
+        if len(decls) != 1 or next(iter(decls)) < 1:
+            raise ValueError(f"{key_name} must be uniquely declared (>=1) in prereg: {sorted(decls)!r}")
+        if cli_val is not None and decls != {int(cli_val)}:
+            raise ValueError(f"{key_name} ({cli_val}) mismatch against prereg: {sorted(decls)!r}")
+
+    ex_eval_path = out_dir / "extract_summary_v5_eval.json"
+    if ex_eval_path.is_file():
+        ex_doc_fd, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+        _inspect_force_diagnostic_state(ex_doc_fd, str(ex_eval_path), reject=not force_diagnostic)
+    if require_extract_summary:
+        if not ex_eval_path.is_file():
+            raise FileNotFoundError(f"Missing extract_summary_v5_eval.json required for v5_eval: {ex_eval_path}")
+        ex_doc, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+        if ex_doc.get("prereg_sha256") != prereg_sha:
+            raise ValueError(
+                f"extract_summary_v5_eval.json prereg_sha256 mismatch: {ex_doc.get('prereg_sha256')!r} vs {prereg_sha!r}"
+            )
+        if ex_doc.get("prereq_mode") != "direct-layer12" or ex_doc.get("direct_prompt_sha256") != direct_prompt_sha:
+            raise ValueError("extract_summary_v5_eval.json direct-layer12 metadata mismatch")
+        if gen_batch_size is not None and ex_doc.get("gen_batch_size") != int(gen_batch_size):
+            raise ValueError(
+                f"extract_summary_v5_eval.json gen_batch_size mismatch: {ex_doc.get('gen_batch_size')!r} vs {gen_batch_size!r}"
+            )
+    return {
+        "start_ok": start_ok,
+        "start_check_sha": start_check_sha,
+        "prereg_posix": prereg_posix,
+        "prereg_sha": prereg_sha,
+        "prereg_text": prereg_text,
+        "dev_sel": dev_sel,
+        "dev_sel_sha": dev_sel_sha,
+        "mappers_sha": mappers_sha,
+        "saved_mappers": saved_mappers,
+        "primary_ja": primary_ja,
+        "dspec": dict(dspec),
+    }
+
+
+def _load_direct_l12_gen_rows(
+    gen_path: Path,
+    entries: Sequence[Mapping[str, Any]],
+    *,
+    manifest_sha: str,
+    model_key: str,
+    revision: str,
+    task: str,
+    prompt_hashes: Mapping[str, str],
+    direct_prompt_sha: str,
+    esig: Mapping[str, str],
+    gen_bs: int,
+    prereg_sha: str | None,
+    force_diagnostic: bool,
+) -> dict[str, dict[str, Any]]:
+    if not gen_path.is_file():
+        raise FileNotFoundError(f"Missing direct layer-12 generations cache: {gen_path}")
+    entries_by_cid = {e["child_id"]: e for e in entries}
+    rows_by_cid: dict[str, dict[str, Any]] = {}
+    for bln in gen_path.read_bytes().splitlines():
+        if not bln.strip():
+            continue
+        row = json.loads(bln.decode("utf-8"))
+        cid = row.get("child_id")
+        if cid not in entries_by_cid:
+            continue
+        e = entries_by_cid[cid]
+        exp_pr = prereg_sha if (e["split"] == "v5_eval" and prereg_sha is not None) else None
+        if not _gen_row_matches_context(
+            row, manifest_sha=manifest_sha, model_key=model_key, revision=revision,
+            task=task, prompt_hashes=prompt_hashes, esig=esig, expected_entry=e,
+            gen_batch_size=gen_bs, expected_prereg_sha=exp_pr, force_diagnostic=force_diagnostic,
+        ):
+            raise ValueError(f"Direct layer-12 generation row mismatch for {cid!r}")
+        if (
+            row.get("prereq_mode") != "direct-layer12"
+            or row.get("direct_prompt_sha256") != direct_prompt_sha
+            or "free_ja_regen_2048" not in row
+            or "structured_ja_regen_2048" not in row
+        ):
+            raise ValueError(f"Direct layer-12 generation row missing required fields for {cid!r}")
+        rows_by_cid[cid] = row
+    missing = sorted(set(entries_by_cid) - set(rows_by_cid))
+    if missing:
+        raise ValueError(f"Missing direct layer-12 generation rows for {task!r}: {missing[:5]!r}")
+    return rows_by_cid
+
+
+def _run_direct_layer12_eval(args) -> dict[str, Any]:
+    import numpy as np
+    import torch
+
+    mk = args.model_key
+    task = args.task
+    split_mode = args.split
+    der_seed = int(getattr(args, "derangement_seed", DERANGEMENT_SEED))
+    gen_bs = int(getattr(args, "gen_batch_size", 1))
+    eval_bs = int(getattr(args, "eval_batch_size", 1))
+    mapper_mb = int(getattr(args, "mapper_micro_batch", 4))
+    full256_bs = int(getattr(args, "full256_batch_size", 2))
+    force_diag = bool(getattr(args, "force_diagnostic", False))
+    for nm, val in (
+        ("gen_batch_size", gen_bs), ("eval_batch_size", eval_bs),
+        ("mapper_micro_batch", mapper_mb), ("full256_batch_size", full256_bs),
+    ):
+        if val < 1:
+            raise ValueError(f"{nm} must be >= 1, got {val}")
+
+    _validate_direct_l12_sender_prompt(DIRECT_L12_SENDER_PROMPT)
+    direct_prompt_sha = _sha256_bytes(DIRECT_L12_SENDER_PROMPT.encode("utf-8"))
+    direct_prompt_hashes = _direct_l12_prompt_hashes()
+    sig_dir_name = f"signals_direct_{direct_prompt_sha[:12]}"
+    gen_dir_name = f"generations_direct_{direct_prompt_sha[:12]}"
+
+    catalog_pre = load_models_catalog(args.models_json)
+    if mk not in catalog_pre:
+        raise ValueError(f"Unknown model_key {mk!r}; expected one of {sorted(catalog_pre)}")
+    dspec = _direct_layer_arm_spec_for_spec(catalog_pre[mk], mk)
+    ref_layer = dspec["reference_layer_1based"]
+    full_sig_key = dspec["full256_signal_key"]
+    pool_sig_key = dspec["pooled16_signal_key"]
+
+    _, entries, manifest_sha = load_colab_manifest(args.manifest, task_filter=task)
+    by_split: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for e in entries:
+        by_split[e["split"]].append(e)
+    train_entries = sorted(by_split["train"], key=lambda x: x["child_id"])
+    dev_entries = sorted(by_split["dev"], key=lambda x: x["child_id"])
+    eval_entries = sorted(by_split["v5_eval"], key=lambda x: x["child_id"])
+    if split_mode == "v5_eval":
+        for e in eval_entries:
+            if e.get("counts_as_independent_parent") is False or e.get("is_derived") is True:
+                raise ValueError(f"Derived/non-independent entry leaked into primary v5_eval: {e['child_id']!r}")
+    bri2_alt_entries = _load_direct_l12_bri2_alt_entries(args.manifest, eval_entries) if split_mode == "v5_eval" else []
+    target_entries = dev_entries if split_mode == "dev" else eval_entries
+    if not target_entries or not train_entries:
+        raise ValueError(f"Missing train or {split_mode} entries for task={task!r}")
+    entries_by_id = {e["child_id"]: e for e in target_entries}
+    for ae in bri2_alt_entries:
+        entries_by_id[ae["child_id"]] = ae
+    donors = build_cross_parent_derangement_map(target_entries, seed=der_seed)
+    der_map_sha = _canonical_json_sha(donors)
+
+    out_dir = Path(args.out_dir) / args.exp_id / mk / task
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cache_root = Path(args.cache_dir) / args.exp_id / mk / task
+    sig_dir = cache_root / sig_dir_name
+    gen_dir = cache_root / gen_dir_name
+    mapper_path = cache_root / f"direct_l12_mappers_{mk}_{task}.pt"
+    exp_out_model_dir = Path(args.out_dir) / args.exp_id / mk
+    start_check_path = exp_out_model_dir / "dev_start_check.json"
+
+    prereg_posix = prereg_sha = dev_sel = dev_sel_sha = mappers_sha = saved_mappers = primary_ja = None
+    start_ok = False
+    start_check_sha = None
+    if split_mode == "v5_eval":
+        prereq = _check_direct_layer12_eval_prereqs(
+            out_dir=out_dir, exp_out_model_dir=exp_out_model_dir, mapper_path=mapper_path,
+            manifest_sha=manifest_sha, model_key=mk, task=task, prereg_path_arg=args.prereg_path,
+            derangement_seed=der_seed, derangement_map_sha256=der_map_sha,
+            gen_batch_size=gen_bs, eval_batch_size=eval_bs,
+            mapper_micro_batch=mapper_mb, full256_batch_size=full256_bs,
+            exp_id=args.exp_id, force_diagnostic=force_diag,
+            models_json_path=args.models_json, dspec=dspec, require_extract_summary=True,
+        )
+        start_ok = prereq["start_ok"]
+        start_check_sha = prereq["start_check_sha"]
+        prereg_posix = prereq["prereg_posix"]
+        prereg_sha = prereq["prereg_sha"]
+        dev_sel = prereq["dev_sel"]
+        dev_sel_sha = prereq["dev_sel_sha"]
+        mappers_sha = prereq["mappers_sha"]
+        saved_mappers = prereq["saved_mappers"]
+        primary_ja = prereq["primary_ja"]
+    else:
+        if not start_check_path.is_file():
+            raise RuntimeError(f"Missing dev_start_check.json at {start_check_path}")
+        sc_doc, start_check_sha = _read_json_no_cr(start_check_path, label=str(start_check_path))
+        start_ok = _validate_start_check_doc(
+            sc_doc, sc_sha=start_check_sha, exp_id=args.exp_id, model_key=mk,
+            manifest_sha=manifest_sha, task=task, prereg_text=None,
+            require_adopted_true=not force_diag,
+        )
+        if not force_diag:
+            task_sc = sc_doc["tasks"][task]
+            for req_k in ("direct_ge_075", "numeric_ge_090", "none_ci_lower_le_025"):
+                if task_sc.get(req_k) is not True:
+                    raise RuntimeError(f"dev_start_check.json task {task!r} failed {req_k}")
+
+    model, processor, snap, spec = _load_colab_model(
+        mk, Path(args.model_dir), models_json_path=args.models_json,
+        verify_shard_hashes=not args.skip_shard_hash,
+    )
+    esig = env_signature()
+    eff_device = _infer_device(model)
+    sym_ids = _check_answer_tokens(processor, spec)
+    eos_ids = _eos_token_ids(model, processor, spec)
+    slot_id = _select_slot_token_id(model, processor)
+    tok = getattr(processor, "tokenizer", processor)
+    emb_rms = get_scaled_emb_rms(model)
+    d_dim = int(spec["hidden_size"])
+    valid_n_slots = int(spec["grid_specs"][str(target_entries[0]["resolution"])]["valid_image_tokens"])
+
+    loaded_step_peaks: list[int] = []
+
+    def _load_direct_sigs(entries_list: Sequence[Mapping[str, Any]], s_dir: Path, s_task: str) -> dict[str, dict[str, Any]]:
+        res: dict[str, dict[str, Any]] = {}
+        for e in entries_list:
+            cid = e["child_id"]
+            pt_p = s_dir / f"{cid}.pt"
+            if not pt_p.is_file():
+                raise FileNotFoundError(f"Missing direct signal cache: {pt_p}")
+            obj = torch.load(pt_p, map_location="cpu", weights_only=True)
+            ok_s, rsn = _direct_signal_obj_matches_context(
+                obj, entry=e, model_key=mk, revision=spec["revision"], task=s_task,
+                ref_layer_1based=ref_layer, direct_prompt_sha=direct_prompt_sha,
+                esig=esig, expected_prereg_sha=(prereg_sha if e["split"] == "v5_eval" else None),
+                force_diagnostic=force_diag,
+            )
+            if not ok_s:
+                raise ValueError(f"Direct signal cache mismatch for {cid!r}: {rsn}")
+            sp = _check_step_peak_value(
+                obj.get("_extract_meta", {}).get("step_peak_reserved_bytes"),
+                snap["limit_bytes"], f"{mk}_{s_task}_direct_sig_{cid}", required=True,
+            )
+            loaded_step_peaks.append(sp)
+            res[cid] = {
+                full_sig_key: obj[full_sig_key].detach().cpu().contiguous().to(torch.bfloat16),
+                pool_sig_key: obj[pool_sig_key].detach().cpu().contiguous().to(torch.bfloat16),
+            }
+        return res
+
+    need_sigs = (train_entries + dev_entries) if split_mode == "dev" else eval_entries
+    sig_loaded = _load_direct_sigs(need_sigs, sig_dir, task)
+    alt_sig_loaded: dict[str, dict[str, Any]] = {}
+    if bri2_alt_entries:
+        alt_sig_dir = Path(args.cache_dir) / args.exp_id / mk / DIRECT_L12_BRI2_ALT_TASK / sig_dir_name
+        alt_sig_loaded = _load_direct_sigs(bri2_alt_entries, alt_sig_dir, DIRECT_L12_BRI2_ALT_TASK)
+
+    gen_rows = _load_direct_l12_gen_rows(
+        gen_dir / "messages.jsonl", target_entries,
+        manifest_sha=manifest_sha, model_key=mk, revision=spec["revision"], task=task,
+        prompt_hashes=direct_prompt_hashes, direct_prompt_sha=direct_prompt_sha, esig=esig,
+        gen_bs=gen_bs, prereg_sha=prereg_sha, force_diagnostic=force_diag,
+    )
+    ja_msgs_by_arm = _build_direct_l12_ja_messages(tok, gen_rows, target_entries, eos_ids)
+    alt_ja_msgs_by_arm: dict[str, dict[str, dict[str, Any]]] = {}
+    if bri2_alt_entries:
+        alt_gen_path = Path(args.cache_dir) / args.exp_id / mk / DIRECT_L12_BRI2_ALT_TASK / gen_dir_name / "messages.jsonl"
+        alt_gen_rows = _load_direct_l12_gen_rows(
+            alt_gen_path, bri2_alt_entries,
+            manifest_sha=manifest_sha, model_key=mk, revision=spec["revision"], task=DIRECT_L12_BRI2_ALT_TASK,
+            prompt_hashes=direct_prompt_hashes, direct_prompt_sha=direct_prompt_sha, esig=esig,
+            gen_bs=gen_bs, prereg_sha=prereg_sha, force_diagnostic=force_diag,
+        )
+        alt_ja_msgs_by_arm = _build_direct_l12_ja_messages(tok, alt_gen_rows, bri2_alt_entries, eos_ids)
+    for row in [*gen_rows.values(), *([] if not bri2_alt_entries else alt_gen_rows.values())]:
+        loaded_step_peaks.append(
+            _check_step_peak_value(row.get("step_peak_reserved_bytes"), snap["limit_bytes"], f"{mk}_{task}_direct_gen", required=True)
+        )
+
+    recv_sched_16 = _receiver_input_schedule_signature(model, processor, slot_id, 16)
+    recv_sched_256 = _receiver_input_schedule_signature(model, processor, slot_id, valid_n_slots)
+    messages_sha = _canonical_json_sha({
+        an: [[cid, m["text"]] for cid, m in sorted(m_map.items())]
+        for an, m_map in sorted(ja_msgs_by_arm.items())
+    })
+    ckpt_dir = cache_root / f"direct_layer12_ckpts_{split_mode}"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_meta = {
+        "env_sig": esig,
+        "manifest_sha256": manifest_sha,
+        "model_key": mk,
+        "task": task,
+        "revision": spec["revision"],
+        "split_mode": f"direct_l12_{split_mode}",
+        "prereg_sha256": prereg_sha,
+        "mappers_sha256": mappers_sha,
+        "direct_prompt_sha256": direct_prompt_sha,
+        "eval_batch_size": eval_bs,
+        "full256_batch_size": full256_bs,
+        "mapper_micro_batch": mapper_mb,
+        "gen_batch_size": gen_bs,
+        "derangement_seed": der_seed,
+        "derangement_map_sha256": der_map_sha,
+        "receiver_schedule_sha256": recv_sched_16,
+        "receiver_schedule_256_sha256": recv_sched_256,
+        "primary_ja": primary_ja,
+        "messages_sha256": messages_sha,
+    }
+
+    def _load_ckpt(stem: str):
+        cp = ckpt_dir / f"{stem}.pt"
+        if cp.is_file():
+            obj = torch.load(cp, map_location="cpu", weights_only=True)
+            if obj.get("ckpt_meta") == ckpt_meta and obj.get("step_peak_reserved_bytes") is not None:
+                sp = _check_step_peak_value(
+                    obj.get("step_peak_reserved_bytes"), snap["limit_bytes"], f"{mk}_{task}_dl12_{stem}", required=True,
+                )
+                loaded_step_peaks.append(sp)
+                return obj
+        return None
+
+    def _save_ckpt(stem: str, payload: dict[str, Any]) -> None:
+        sp = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_dl12_{stem}")
+        torch.save({"ckpt_meta": ckpt_meta, "step_peak_reserved_bytes": sp, **payload}, ckpt_dir / f"{stem}.pt")
+        loaded_step_peaks.append(sp)
+
+    eval_perms = tuple(range(4)) if split_mode == "dev" else tuple(range(24))
+    has_unused20 = (split_mode == "v5_eval")
+    arm_records: dict[str, list[dict[str, Any]]] = {}
+    ja_prompt_lens: dict[str, list[int]] = {}
+    slot_vec_sha_by_arm: dict[str, dict[str, str]] = {}
+    quant_stats: dict[str, dict[str, Any]] = {}
+    mapper_train_metas: dict[str, dict[str, Any]] = {}
+    unseen_primary_recs: dict[str, list[dict[str, Any]]] = {}
+    unseen_pair_recs: dict[str, dict[str, list[dict[str, Any]]]] = {}
+    pair_specs = [(ae["paired_primary_child_id"], ae["child_id"]) for ae in bri2_alt_entries]
+    primary_pair_entries = [entries_by_id[p] for p, _ in pair_specs]
+
+    try:
+        with _direct_l12_isolation():
+            tr_pool = {e["child_id"]: sig_loaded[e["child_id"]][pool_sig_key] for e in train_entries} if split_mode == "dev" else {}
+            tgt_pool = {e["child_id"]: sig_loaded[e["child_id"]][pool_sig_key] for e in target_entries}
+            tgt_full = {e["child_id"]: sig_loaded[e["child_id"]][full_sig_key] for e in target_entries}
+            alt_pool = {e["child_id"]: alt_sig_loaded[e["child_id"]][pool_sig_key] for e in bri2_alt_entries}
+            alt_full = {e["child_id"]: alt_sig_loaded[e["child_id"]][full_sig_key] for e in bri2_alt_entries}
+
+            if split_mode == "dev":
+                ck_m = _load_ckpt("mappers_and_codecs")
+                if ck_m is not None and mapper_path.is_file():
+                    saved_mappers = torch.load(mapper_path, map_location="cpu", weights_only=True)
+                    mappers_sha = _sha256_file(mapper_path)
+                    mapper_train_metas = ck_m["mapper_train_metas"]
+                    lin_bundle = _deserialize_direct_l12_bundle(saved_mappers["bundles"]["linear"], device="cpu")
+                    nonlin_bundle = _deserialize_direct_l12_bundle(saved_mappers["bundles"]["nonlinear"], device="cpu")
+                    const_slot_vec = saved_mappers["const_slots"].detach().cpu().contiguous().to(torch.bfloat16)
+                    quant_codecs = {
+                        qn: {
+                            "k_dim": int(qc["k_dim"]),
+                            "n_slots": int(qc["n_slots"]),
+                            "d_dim": int(qc["d_dim"]),
+                            "mu": qc["mu"].detach().cpu().numpy() if hasattr(qc["mu"], "detach") else qc["mu"],
+                            "sd": qc["sd"].detach().cpu().numpy() if hasattr(qc["sd"], "detach") else qc["sd"],
+                            "basis": qc["basis"].detach().cpu().numpy() if hasattr(qc["basis"], "detach") else qc["basis"],
+                        }
+                        for qn, qc in saved_mappers["quant_codecs"].items()
+                    }
+                else:
+                    lin_bundle, lin_meta = train_direct_l12_mapper(
+                        model, processor, sym_ids, slot_id, "linear",
+                        train_entries, dev_entries, tr_pool, tgt_pool,
+                        lr=DIRECT_L12_MAPPER_LR, weight_decay=DIRECT_L12_MAPPER_WEIGHT_DECAY,
+                        micro_batch=mapper_mb, eff_batch=DIRECT_L12_MAPPER_EFF_BATCH,
+                        seed=TRAIN_SEED, device=eff_device, allow_stub_tokenizer=not hasattr(tok, "apply_chat_template"),
+                    )
+                    nonlin_bundle, nonlin_meta = train_direct_l12_mapper(
+                        model, processor, sym_ids, slot_id, "nonlinear",
+                        train_entries, dev_entries, tr_pool, tgt_pool,
+                        lr=DIRECT_L12_MAPPER_LR, weight_decay=DIRECT_L12_MAPPER_WEIGHT_DECAY,
+                        micro_batch=mapper_mb, eff_batch=DIRECT_L12_MAPPER_EFF_BATCH,
+                        seed=TRAIN_SEED, device=eff_device, allow_stub_tokenizer=not hasattr(tok, "apply_chat_template"),
+                    )
+                    mapper_train_metas = {"linear": lin_meta, "nonlinear": nonlin_meta}
+                    tr_lin_map, _ = _build_pre_question_direct_slot_map("linear", tr_pool, mapper_bundle=lin_bundle, device=eff_device)
+                    tr_nonlin_map, _ = _build_pre_question_direct_slot_map("nonlinear", tr_pool, mapper_bundle=nonlin_bundle, device=eff_device)
+                    tr_nonlin_arr = np.stack([tr_nonlin_map[e["child_id"]].float().numpy() for e in train_entries], axis=0)
+                    tr_lin_arr = np.stack([tr_lin_map[e["child_id"]].float().numpy() for e in train_entries], axis=0)
+                    const_slot_vec = torch.from_numpy(tr_nonlin_arr.mean(axis=0)).contiguous().to(torch.bfloat16)
+                    quant_codecs: dict[str, dict[str, Any]] = {}
+                    quant_codecs_pt: dict[str, dict[str, Any]] = {}
+                    for k_dim in DIRECT_L12_QUANT_DIMS:
+                        for q_arch, q_arr in (("linear", tr_lin_arr), ("nonlinear", tr_nonlin_arr)):
+                            q_name = f"quant_{k_dim}_{q_arch}"
+                            c_np = fit_train_pca_quant_codec(q_arr, k_dim)
+                            quant_codecs[q_name] = c_np
+                            quant_codecs_pt[q_name] = {
+                                "k_dim": int(c_np["k_dim"]),
+                                "n_slots": int(c_np["n_slots"]),
+                                "d_dim": int(c_np["d_dim"]),
+                                "mu": torch.from_numpy(c_np["mu"].copy()),
+                                "sd": torch.from_numpy(c_np["sd"].copy()),
+                                "basis": torch.from_numpy(c_np["basis"].copy()),
+                            }
+                    payload_m = {
+                        "manifest_sha256": manifest_sha,
+                        "model_key": mk,
+                        "task": task,
+                        "reference_layer_1based": ref_layer,
+                        "direct_prompt_sha256": direct_prompt_sha,
+                        "receiver_schedule_sha256": recv_sched_16,
+                        "bundles": {
+                            "linear": _serialize_direct_l12_bundle(lin_bundle, receiver_schedule_sha256=recv_sched_16),
+                            "nonlinear": _serialize_direct_l12_bundle(nonlin_bundle, receiver_schedule_sha256=recv_sched_16),
+                        },
+                        "const_slots": const_slot_vec,
+                        "quant_codecs": quant_codecs_pt,
+                        "mapper_train_metas": mapper_train_metas,
+                    }
+                    torch.save(payload_m, mapper_path)
+                    mappers_sha = _sha256_file(mapper_path)
+                    _save_ckpt("mappers_and_codecs", {"mapper_train_metas": mapper_train_metas})
+            else:
+                lin_bundle = _deserialize_direct_l12_bundle(saved_mappers["bundles"]["linear"], device="cpu")
+                nonlin_bundle = _deserialize_direct_l12_bundle(saved_mappers["bundles"]["nonlinear"], device="cpu")
+                const_slot_vec = saved_mappers["const_slots"].detach().cpu().contiguous().to(torch.bfloat16)
+                quant_codecs = {
+                    qn: {
+                        "k_dim": int(qc["k_dim"]),
+                        "n_slots": int(qc["n_slots"]),
+                        "d_dim": int(qc["d_dim"]),
+                        "mu": qc["mu"].detach().cpu().numpy() if hasattr(qc["mu"], "detach") else qc["mu"],
+                        "sd": qc["sd"].detach().cpu().numpy() if hasattr(qc["sd"], "detach") else qc["sd"],
+                        "basis": qc["basis"].detach().cpu().numpy() if hasattr(qc["basis"], "detach") else qc["basis"],
+                    }
+                    for qn, qc in saved_mappers["quant_codecs"].items()
+                }
+                mapper_train_metas = saved_mappers["mapper_train_metas"]
+
+            # Pre-question fixed BF16 receiver input vectors (computed ONCE per image before any question/perm/label)
+            pre_maps: dict[str, dict[str, Any]] = {}
+            pre_maps[dspec["raw_arm"]], slot_vec_sha_by_arm[dspec["raw_arm"]] = _build_pre_question_direct_slot_map("raw", tgt_pool)
+            pre_maps[dspec["rms_arm"]], slot_vec_sha_by_arm[dspec["rms_arm"]] = _build_pre_question_direct_slot_map("rms", tgt_pool, emb_rms=emb_rms)
+            pre_maps[dspec["linear_arm"]], slot_vec_sha_by_arm[dspec["linear_arm"]] = _build_pre_question_direct_slot_map("linear", tgt_pool, mapper_bundle=lin_bundle, device=eff_device)
+            pre_maps[dspec["nonlinear_arm"]], slot_vec_sha_by_arm[dspec["nonlinear_arm"]] = _build_pre_question_direct_slot_map("nonlinear", tgt_pool, mapper_bundle=nonlin_bundle, device=eff_device)
+            pre_maps[dspec["full256_raw_arm"]], slot_vec_sha_by_arm[dspec["full256_raw_arm"]] = _build_pre_question_direct_slot_map("raw", tgt_full)
+            zero_slot_vec = torch.zeros(16, d_dim, dtype=torch.bfloat16)
+            pre_maps["zero_slots"] = {e["child_id"]: zero_slot_vec for e in target_entries}
+            pre_maps["const_slots"] = {e["child_id"]: const_slot_vec for e in target_entries}
+
+            alt_pre_maps: dict[str, dict[str, Any]] = {}
+            if bri2_alt_entries:
+                alt_pre_maps[dspec["raw_arm"]], _ = _build_pre_question_direct_slot_map("raw", alt_pool)
+                alt_pre_maps[dspec["rms_arm"]], _ = _build_pre_question_direct_slot_map("rms", alt_pool, emb_rms=emb_rms)
+                alt_pre_maps[dspec["linear_arm"]], _ = _build_pre_question_direct_slot_map("linear", alt_pool, mapper_bundle=lin_bundle, device=eff_device)
+                alt_pre_maps[dspec["nonlinear_arm"]], _ = _build_pre_question_direct_slot_map("nonlinear", alt_pool, mapper_bundle=nonlin_bundle, device=eff_device)
+                alt_pre_maps[dspec["full256_raw_arm"]], _ = _build_pre_question_direct_slot_map("raw", alt_full)
+
+            # Apply train-only PCA+uint8 codecs inside isolation
+            for k_dim in DIRECT_L12_QUANT_DIMS:
+                for q_arch, base_arm in (("linear", dspec["linear_arm"]), ("nonlinear", dspec["nonlinear_arm"])):
+                    q_name = f"quant_{k_dim}_{q_arch}"
+                    codec = quant_codecs[q_name]
+                    arr_ev = np.stack([pre_maps[base_arm][e["child_id"]].float().numpy() for e in target_entries], axis=0)
+                    _, recon, pkts, q_m = apply_pca_quant_codec(arr_ev, codec)
+                    if any(len(p) != EXPECTED_QUANT_PACKET_BYTES[k_dim] for p in pkts):
+                        raise ValueError(f"Unexpected packet byte size for {q_name}")
+                    quant_stats[q_name] = {
+                        "k_dim": int(k_dim),
+                        "packet_bytes": int(EXPECTED_QUANT_PACKET_BYTES[k_dim]),
+                        "wire_bits": int(EXPECTED_QUANT_WIRE_BITS[k_dim]),
+                        "recon_mse": float(q_m["recon_mse"]),
+                        "mean_cosine": float(q_m["mean_cosine"]),
+                    }
+                    pre_maps[q_name] = {
+                        e["child_id"]: torch.from_numpy(recon[idx]).contiguous().to(torch.bfloat16)
+                        for idx, e in enumerate(target_entries)
+                    }
+
+            def _eval_slot_arm_cached(arm_name: str, sig_m: Mapping[str, Any], n_slots_arm: int, bs_arm: int):
+                ck = _load_ckpt(f"arm_{arm_name}")
+                if ck is not None:
+                    return ck["records"]
+                recs = _eval_direct_slot_receiver_perms(
+                    model, processor, sym_ids, slot_id, n_slots_arm, target_entries, sig_m,
+                    features=FEATURES, perm_indices=eval_perms, batch_size=bs_arm, device=eff_device,
+                )
+                _save_ckpt(f"arm_{arm_name}", {"records": recs})
+                return recs
+
+            for c_arm in dspec["continuous_arms"]:
+                arm_records[c_arm] = _eval_slot_arm_cached(c_arm, pre_maps[c_arm], 16, eval_bs)
+            arm_records[dspec["full256_raw_arm"]] = _eval_slot_arm_cached(
+                dspec["full256_raw_arm"], pre_maps[dspec["full256_raw_arm"]], valid_n_slots, full256_bs,
+            )
+            for short_k, swap_arm in dspec["swapped_arms"].items():
+                base_arm = dspec[f"{short_k}_arm"]
+                sw_map = {cid: pre_maps[base_arm][donors[cid]] for cid in donors}
+                arm_records[swap_arm] = _eval_slot_arm_cached(swap_arm, sw_map, 16, eval_bs)
+            arm_records["zero_slots"] = _eval_slot_arm_cached("zero_slots", pre_maps["zero_slots"], 16, eval_bs)
+            arm_records["const_slots"] = _eval_slot_arm_cached("const_slots", pre_maps["const_slots"], 16, eval_bs)
+            for q_arm in dspec["quant_arms"]:
+                arm_records[q_arm] = _eval_slot_arm_cached(q_arm, pre_maps[q_arm], 16, eval_bs)
+
+            if split_mode == "v5_eval":
+                for u_arm in (*dspec["unseen_slot_arms"], "zero_slots", "const_slots"):
+                    ck_u = _load_ckpt(f"unseen_{u_arm}")
+                    if ck_u is not None:
+                        unseen_primary_recs[u_arm] = ck_u["primary"]
+                        if u_arm in dspec["unseen_slot_arms"] and pair_specs:
+                            unseen_pair_recs[u_arm] = ck_u["pairs"]
+                        continue
+                    n_sl = valid_n_slots if u_arm == dspec["full256_raw_arm"] else 16
+                    bs_u = full256_bs if u_arm == dspec["full256_raw_arm"] else eval_bs
+                    p_recs = _eval_direct_slot_receiver_perms(
+                        model, processor, sym_ids, slot_id, n_sl, target_entries, pre_maps[u_arm],
+                        features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                        batch_size=bs_u, device=eff_device,
+                    )
+                    pairs_payload = None
+                    if u_arm in dspec["unseen_slot_arms"] and pair_specs:
+                        a_recs = _eval_direct_slot_receiver_perms(
+                            model, processor, sym_ids, slot_id, n_sl, bri2_alt_entries, alt_pre_maps[u_arm],
+                            features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                            batch_size=bs_u, device=eff_device,
+                        )
+                        p_swap_sig = {p_cid: alt_pre_maps[u_arm][a_cid] for p_cid, a_cid in pair_specs}
+                        a_swap_sig = {a_cid: pre_maps[u_arm][p_cid] for p_cid, a_cid in pair_specs}
+                        ps_recs = _eval_direct_slot_receiver_perms(
+                            model, processor, sym_ids, slot_id, n_sl, primary_pair_entries, p_swap_sig,
+                            features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                            batch_size=bs_u, device=eff_device,
+                        )
+                        as_recs = _eval_direct_slot_receiver_perms(
+                            model, processor, sym_ids, slot_id, n_sl, bri2_alt_entries, a_swap_sig,
+                            features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                            batch_size=bs_u, device=eff_device,
+                        )
+                        pairs_payload = {"alt": a_recs, "primary_swapped": ps_recs, "alt_swapped": as_recs}
+                        unseen_pair_recs[u_arm] = pairs_payload
+                    unseen_primary_recs[u_arm] = p_recs
+                    _save_ckpt(f"unseen_{u_arm}", {"primary": p_recs, "pairs": pairs_payload})
+
+        # Text & direct-image arms (outside direct-slot isolation, still never touching legacy helpers)
+        ck_none = _load_ckpt("arm_none_text")
+        if ck_none is not None:
+            arm_records["none_text"] = ck_none["records"]
+        else:
+            recs_n, _ = _eval_direct_text_prompts_perms(
+                model, processor, sym_ids, target_entries, {e["child_id"]: "" for e in target_entries},
+                features=FEATURES, perm_indices=eval_perms, batch_size=eval_bs, device=eff_device,
+            )
+            arm_records["none_text"] = recs_n
+            _save_ckpt("arm_none_text", {"records": recs_n})
+
+        img_dir = Path(args.image_dir) if args.image_dir else None
+        if img_dir is None:
+            raise ValueError("--image-dir is required for direct-layer12-eval (direct_image control)")
+        ck_di = _load_ckpt("arm_direct_image")
+        if ck_di is not None:
+            arm_records["direct_image"] = ck_di["records"]
+        else:
+            recs_di = _eval_direct_image_perms(
+                model, processor, sym_ids, target_entries, img_dir,
+                features=FEATURES, perm_indices=eval_perms, device=eff_device,
+            )
+            arm_records["direct_image"] = recs_di
+            _save_ckpt("arm_direct_image", {"records": recs_di})
+
+        for ja_arm in (*DIRECT_L12_JA_ARMS, *DIRECT_L12_BYTE_BUDGET_JA_ARMS):
+            ck_ja = _load_ckpt(f"arm_{ja_arm}")
+            if ck_ja is not None:
+                arm_records[ja_arm] = ck_ja["records"]
+                ja_prompt_lens[ja_arm] = ck_ja["prompt_lens"]
+                continue
+            pfx_map = {
+                e["child_id"]: f"{JA_SENDER_HEADER}{ja_msgs_by_arm[ja_arm][e['child_id']]['text']}\n"
+                for e in target_entries
+            }
+            recs_j, lens_j = _eval_direct_text_prompts_perms(
+                model, processor, sym_ids, target_entries, pfx_map,
+                features=FEATURES, perm_indices=eval_perms, batch_size=eval_bs, device=eff_device,
+            )
+            arm_records[ja_arm] = recs_j
+            ja_prompt_lens[ja_arm] = lens_j
+            _save_ckpt(f"arm_{ja_arm}", {"records": recs_j, "prompt_lens": lens_j})
+
+        if split_mode == "v5_eval":
+            ck_un = _load_ckpt("unseen_none_text")
+            if ck_un is not None:
+                unseen_primary_recs["none_text"] = ck_un["primary"]
+            else:
+                p_un, _ = _eval_direct_text_prompts_perms(
+                    model, processor, sym_ids, target_entries, {e["child_id"]: "" for e in target_entries},
+                    features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                    batch_size=eval_bs, device=eff_device,
+                )
+                unseen_primary_recs["none_text"] = p_un
+                _save_ckpt("unseen_none_text", {"primary": p_un})
+
+            ck_udi = _load_ckpt("unseen_direct_image")
+            if ck_udi is not None:
+                unseen_primary_recs["direct_image"] = ck_udi["primary"]
+                if pair_specs:
+                    unseen_pair_recs["direct_image"] = ck_udi["pairs"]
+            else:
+                p_udi = _eval_direct_image_perms(
+                    model, processor, sym_ids, target_entries, img_dir,
+                    features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3), device=eff_device,
+                )
+                a_udi = (
+                    {"alt": _eval_direct_image_perms(
+                        model, processor, sym_ids, bri2_alt_entries, img_dir,
+                        features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3), device=eff_device,
+                    )}
+                    if pair_specs else None
+                )
+                unseen_primary_recs["direct_image"] = p_udi
+                if a_udi is not None:
+                    unseen_pair_recs["direct_image"] = a_udi
+                _save_ckpt("unseen_direct_image", {"primary": p_udi, "pairs": a_udi})
+
+            for ja_arm in DIRECT_L12_JA_ARMS:
+                ck_uj = _load_ckpt(f"unseen_{ja_arm}")
+                if ck_uj is not None:
+                    unseen_primary_recs[ja_arm] = ck_uj["primary"]
+                    if pair_specs:
+                        unseen_pair_recs[ja_arm] = ck_uj["pairs"]
+                    continue
+                p_pfx = {e["child_id"]: f"{JA_SENDER_HEADER}{ja_msgs_by_arm[ja_arm][e['child_id']]['text']}\n" for e in target_entries}
+                p_uj, _ = _eval_direct_text_prompts_perms(
+                    model, processor, sym_ids, target_entries, p_pfx,
+                    features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                    batch_size=eval_bs, device=eff_device,
+                )
+                pairs_payload = None
+                if pair_specs:
+                    a_pfx = {ae["child_id"]: f"{JA_SENDER_HEADER}{alt_ja_msgs_by_arm[ja_arm][ae['child_id']]['text']}\n" for ae in bri2_alt_entries}
+                    a_uj, _ = _eval_direct_text_prompts_perms(
+                        model, processor, sym_ids, bri2_alt_entries, a_pfx,
+                        features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                        batch_size=eval_bs, device=eff_device,
+                    )
+                    ps_pfx = {p_cid: a_pfx[a_cid] for p_cid, a_cid in pair_specs}
+                    as_pfx = {a_cid: p_pfx[p_cid] for p_cid, a_cid in pair_specs}
+                    ps_uj, _ = _eval_direct_text_prompts_perms(
+                        model, processor, sym_ids, primary_pair_entries, ps_pfx,
+                        features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                        batch_size=eval_bs, device=eff_device,
+                    )
+                    as_uj, _ = _eval_direct_text_prompts_perms(
+                        model, processor, sym_ids, bri2_alt_entries, as_pfx,
+                        features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                        batch_size=eval_bs, device=eff_device,
+                    )
+                    pairs_payload = {"alt": a_uj, "primary_swapped": ps_uj, "alt_swapped": as_uj}
+                    unseen_pair_recs[ja_arm] = pairs_payload
+                unseen_primary_recs[ja_arm] = p_uj
+                _save_ckpt(f"unseen_{ja_arm}", {"primary": p_uj, "pairs": pairs_payload})
+
+        live_end = _checked_live_vram(snap["limit_bytes"], f"{mk}_{task}_dl12_{split_mode}_final")
+        peak_vram = max([live_end, *loaded_step_peaks])
+        if snap["limit_bytes"] is not None and peak_vram > snap["limit_bytes"]:
+            raise RuntimeError(f"Aggregated peak VRAM ({peak_vram} B) exceeded limit ({snap['limit_bytes']} B)")
+    finally:
+        del model, processor
+        gc.collect()
+        torch.cuda.empty_cache()
+
+    all_arms_sorted = (*dspec["detail_arms_direct"], *dspec["detail_arms_ja"])
+    arm_summaries = {
+        an: _summarize_direct_l12_arm_records(arm_records[an], entries_by_id, has_unused20=has_unused20)
+        for an in all_arms_sorted
+    }
+    parent_by_arm = {an: _parent_scores_from_records(arm_records[an]) for an in all_arms_sorted}
+    pids = sorted({e["parent_id"] for e in target_entries})
+    parent_entry = {e["parent_id"]: e for e in target_entries}
+    strata = [str(parent_entry[p]["stratum"]) for p in pids]
+
+    if split_mode == "dev":
+        primary_ja_dev = _select_primary_ja_arm({an: arm_summaries[an] for an in DIRECT_L12_JA_ARMS})
+        power = compute_direct_l12_power_analysis(
+            parent_by_arm, pids, strata,
+            primary_ja=primary_ja_dev,
+            nonlinear_arm=dspec["nonlinear_arm"],
+            swapped_arm=dspec["swapped_arms"]["nonlinear"],
+        )
+        dev_doc = {
+            "protocol": DIRECT_L12_DEV_SELECTION_PROTOCOL,
+            "schema_version": DIRECT_L12_SCHEMA_VERSION,
+            "gate_verdict_allowed": False,
+            "exp_id": args.exp_id,
+            "model_key": mk,
+            "task": task,
+            "manifest_sha256": manifest_sha,
+            "reference_layer_1based": ref_layer,
+            "full256_signal_key": full_sig_key,
+            "pooled16_signal_key": pool_sig_key,
+            "direct_prompt_sha256": direct_prompt_sha,
+            "receiver_schedule_sha256": recv_sched_16,
+            "receiver_schedule_256_sha256": recv_sched_256,
+            "mappers_sha256": mappers_sha,
+            "primary_fixed_arm": dspec["nonlinear_arm"],
+            "primary_ja": primary_ja_dev,
+            "ja_arm_summaries_dev": {an: arm_summaries[an] for an in DIRECT_L12_JA_ARMS},
+            "arm_summaries_dev": {an: arm_summaries[an] for an in dspec["all_main_arms"]},
+            "byte_budget_summaries_dev": {
+                an: arm_summaries[an] for an in (*DIRECT_L12_BYTE_BUDGET_JA_ARMS, *DIRECT_L12_QUANT_ARMS)
+            },
+            "quant_stats": quant_stats,
+            "mapper_train_metas": mapper_train_metas,
+            "power_analysis": power,
+            "eval_batch_size": eval_bs,
+            "gen_batch_size": gen_bs,
+            "mapper_micro_batch": mapper_mb,
+            "full256_batch_size": full256_bs,
+            "peak_reserved_bytes": peak_vram,
+            "limit_bytes": snap["limit_bytes"],
+        }
+        _write_json_lf(out_dir / "dev_direct_layer12_selection.json", dev_doc)
+        return dev_doc
+
+    # v5_eval outputs
+    msg_stats_by_arm: dict[str, dict[str, Any]] = {}
+    winner_audits_by_arm: dict[str, dict[str, Any]] = {}
+    for ja_arm in (*DIRECT_L12_JA_ARMS, *DIRECT_L12_BYTE_BUDGET_JA_ARMS):
+        msg_stats_by_arm[ja_arm] = _summarize_message_map(ja_msgs_by_arm[ja_arm], ja_prompt_lens[ja_arm])
+        winner_audits_by_arm[ja_arm] = summarize_winner_recovery_with_receiver(
+            target_entries, ja_msgs_by_arm[ja_arm], arm_records[ja_arm],
+        )
+    msg_doc = {
+        "protocol": DIRECT_L12_MESSAGE_STATS_PROTOCOL,
+        "schema_version": DIRECT_L12_SCHEMA_VERSION,
+        "gate_verdict_allowed": False,
+        "exp_id": args.exp_id,
+        "model_key": mk,
+        "task": task,
+        "ja_scorer_version": JA_SCORER_VERSION,
+        "direct_prompt_sha256": direct_prompt_sha,
+        "primary_ja": primary_ja,
+        "message_stats": msg_stats_by_arm,
+        "winner_recovery_audits": winner_audits_by_arm,
+    }
+    msg_name = "message_stats.json"
+    msg_sha = _write_json_lf(out_dir / msg_name, msg_doc)
+
+    # Compact detail JSONs split into direct/control and JA/byte-budget files
+    def _build_detail_rows(arm_list: Sequence[str], *, include_slot_sha: bool) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        rec_idx = {an: {(r["child_id"], r["feature"]): r for r in arm_records[an]} for an in arm_list}
+        imgs_out: list[dict[str, Any]] = []
+        for e in target_entries:
+            cid = e["child_id"]
+            arms_obj = {
+                an: {
+                    feat: {"l": rec_idx[an][cid, feat]["perm_logits"], "v": rec_idx[an][cid, feat]["valid_bits"]}
+                    for feat in FEATURES
+                }
+                for an in arm_list
+            }
+            item: dict[str, Any] = {
+                "child_id": cid,
+                "parent_id": e["parent_id"],
+                "stratum": e["stratum"],
+                "tier": e.get("tier"),
+                "winner_regime": e.get("winner_regime"),
+                "arms": arms_obj,
+            }
+            if include_slot_sha:
+                item["donor_child_id"] = donors[cid]
+                item["slot_vec_sha256"] = {a: slot_vec_sha_by_arm[a][cid] for a in (*dspec["continuous_arms"], dspec["full256_raw_arm"])}
+            imgs_out.append(item)
+        u_arms = [a for a in arm_list if a in unseen_primary_recs]
+        u_pri_idx = {a: {r["child_id"]: r for r in unseen_primary_recs[a]} for a in u_arms}
+        u_pri_out = [
+            {
+                "child_id": e["child_id"],
+                "gold": _resolve_brightness_second_quadrant(e),
+                "arms": {a: {"l": u_pri_idx[a][e["child_id"]]["perm_logits"], "v": u_pri_idx[a][e["child_id"]]["valid_bits"]} for a in u_arms},
+            }
+            for e in target_entries
+        ]
+        u_pair_out: list[dict[str, Any]] = []
+        if pair_specs:
+            up_arms = [a for a in u_arms if a in unseen_pair_recs]
+            up_idx = {
+                a: {
+                    "alt": {r["child_id"]: r for r in unseen_pair_recs[a]["alt"]},
+                    "ps": {r["child_id"]: r for r in unseen_pair_recs[a]["primary_swapped"]} if "primary_swapped" in unseen_pair_recs[a] else None,
+                    "as": {r["child_id"]: r for r in unseen_pair_recs[a]["alt_swapped"]} if "alt_swapped" in unseen_pair_recs[a] else None,
+                }
+                for a in up_arms
+            }
+            for p_cid, a_cid in pair_specs:
+                a_obj: dict[str, Any] = {}
+                for a in up_arms:
+                    ent_a: dict[str, Any] = {
+                        "p_n": {"l": u_pri_idx[a][p_cid]["perm_logits"], "v": u_pri_idx[a][p_cid]["valid_bits"]},
+                        "a_n": {"l": up_idx[a]["alt"][a_cid]["perm_logits"], "v": up_idx[a]["alt"][a_cid]["valid_bits"]},
+                    }
+                    if up_idx[a]["ps"] is not None:
+                        ent_a["p_s"] = {"l": up_idx[a]["ps"][p_cid]["perm_logits"], "v": up_idx[a]["ps"][p_cid]["valid_bits"]}
+                        ent_a["a_s"] = {"l": up_idx[a]["as"][a_cid]["perm_logits"], "v": up_idx[a]["as"][a_cid]["valid_bits"]}
+                    a_obj[a] = ent_a
+                u_pair_out.append({
+                    "primary_child_id": p_cid,
+                    "alt_child_id": a_cid,
+                    "primary_gold": _resolve_brightness_second_quadrant(entries_by_id[p_cid]),
+                    "alt_gold": _resolve_brightness_second_quadrant(entries_by_id[a_cid]),
+                    "arms": a_obj,
+                })
+        return imgs_out, u_pri_out, u_pair_out
+
+    d_imgs, d_up, d_upair = _build_detail_rows(dspec["detail_arms_direct"], include_slot_sha=True)
+    j_imgs, j_up, j_upair = _build_detail_rows(dspec["detail_arms_ja"], include_slot_sha=False)
+    det_name = "direct_layer12_eval_details.json"
+    ja_det_name = "direct_layer12_ja_eval_details.json"
+    det_sha = _write_direct_l12_details_json_lf(
+        out_dir / det_name,
+        {
+            "protocol": DIRECT_L12_DETAILS_PROTOCOL,
+            "schema_version": DIRECT_L12_SCHEMA_VERSION,
+            "gate_verdict_allowed": False,
+            "exp_id": args.exp_id,
+            "model_key": mk,
+            "task": task,
+            "reference_layer_1based": ref_layer,
+            "direct_prompt_sha256": direct_prompt_sha,
+            "derangement_seed": der_seed,
+            "derangement_map_sha256": der_map_sha,
+            "all_24_perms": [list(p) for p in ALL_24_PERMS],
+        },
+        d_imgs, unseen_bri2_primary=d_up, unseen_bri2_pairs=d_upair,
+    )
+    ja_det_sha = _write_direct_l12_details_json_lf(
+        out_dir / ja_det_name,
+        {
+            "protocol": DIRECT_L12_JA_DETAILS_PROTOCOL,
+            "schema_version": DIRECT_L12_SCHEMA_VERSION,
+            "gate_verdict_allowed": False,
+            "exp_id": args.exp_id,
+            "model_key": mk,
+            "task": task,
+            "reference_layer_1based": ref_layer,
+            "direct_prompt_sha256": direct_prompt_sha,
+            "derangement_seed": der_seed,
+            "derangement_map_sha256": der_map_sha,
+            "all_24_perms": [list(p) for p in ALL_24_PERMS],
+        },
+        j_imgs, unseen_bri2_primary=j_up, unseen_bri2_pairs=j_upair,
+    )
+
+    csv_fields = ["parent_id", "stratum", "tier", "winner_regime", "donor_parent_id", *all_arms_sorted]
+    csv_rows = []
+    for e in target_entries:
+        pid = e["parent_id"]
+        d_pid = entries_by_id[donors[e["child_id"]]]["parent_id"]
+        r: dict[str, Any] = {
+            "parent_id": pid,
+            "stratum": e["stratum"],
+            "tier": e.get("tier") or "",
+            "winner_regime": e.get("winner_regime") or "",
+            "donor_parent_id": d_pid,
+        }
+        for an in all_arms_sorted:
+            r[an] = f"{parent_by_arm[an][pid]['mean_score']:.12f}"
+        csv_rows.append(r)
+    csv_name = "eval_parents.csv"
+    csv_sha = _write_csv_lf(out_dir / csv_name, csv_fields, csv_rows)
+
+    primary_pairs = {
+        "nonlinear_minus_none": (dspec["nonlinear_arm"], "none_text"),
+        "nonlinear_minus_swapped": (dspec["nonlinear_arm"], dspec["swapped_arms"]["nonlinear"]),
+        "nonlinear_minus_primary_ja": (dspec["nonlinear_arm"], primary_ja),
+    }
+    p_diffs = {
+        dk: [parent_by_arm[a][p]["mean_score"] - parent_by_arm[b][p]["mean_score"] for p in pids]
+        for dk, (a, b) in primary_pairs.items()
+    }
+    boot = stratified_paired_bootstrap_bonferroni(
+        p_diffs, strata, primary_keys=tuple(primary_pairs.keys()),
+        draws=DIRECT_L12_BOOTSTRAP_DRAWS, seed=DIRECT_L12_BOOTSTRAP_SEED, m_bonferroni=DIRECT_L12_BONFERRONI_M,
+    )
+    support_flags = compute_direct_l12_support_flags(boot)
+
+    exploratory_pairs = {
+        "nonlinear_minus_raw": (dspec["nonlinear_arm"], dspec["raw_arm"]),
+        "nonlinear_minus_rms": (dspec["nonlinear_arm"], dspec["rms_arm"]),
+        "nonlinear_minus_linear": (dspec["nonlinear_arm"], dspec["linear_arm"]),
+        "nonlinear_minus_full256_raw": (dspec["nonlinear_arm"], dspec["full256_raw_arm"]),
+        "nonlinear_minus_zero_slots": (dspec["nonlinear_arm"], "zero_slots"),
+        "nonlinear_minus_const_slots": (dspec["nonlinear_arm"], "const_slots"),
+        "raw_minus_none": (dspec["raw_arm"], "none_text"),
+        "rms_minus_none": (dspec["rms_arm"], "none_text"),
+        "linear_minus_none": (dspec["linear_arm"], "none_text"),
+        "full256_raw_minus_none": (dspec["full256_raw_arm"], "none_text"),
+    }
+    exp_boot = stratified_paired_bootstrap_bonferroni(
+        {dk: [parent_by_arm[a][p]["mean_score"] - parent_by_arm[b][p]["mean_score"] for p in pids] for dk, (a, b) in exploratory_pairs.items()},
+        strata, draws=DIRECT_L12_BOOTSTRAP_DRAWS, seed=DIRECT_L12_BOOTSTRAP_SEED, m_bonferroni=1,
+    )
+
+    byte_budget_diffs = {
+        "quant_32_linear_minus_free_520": ("quant_32_linear", "free_ja_bytes_520"),
+        "quant_32_nonlinear_minus_free_520": ("quant_32_nonlinear", "free_ja_bytes_520"),
+        "quant_32_linear_minus_structured_520": ("quant_32_linear", "structured_ja_bytes_520"),
+        "quant_32_nonlinear_minus_structured_520": ("quant_32_nonlinear", "structured_ja_bytes_520"),
+        "quant_128_linear_minus_free_2056": ("quant_128_linear", "free_ja_bytes_2056"),
+        "quant_128_nonlinear_minus_free_2056": ("quant_128_nonlinear", "free_ja_bytes_2056"),
+        "quant_128_linear_minus_structured_2056": ("quant_128_linear", "structured_ja_bytes_2056"),
+        "quant_128_nonlinear_minus_structured_2056": ("quant_128_nonlinear", "structured_ja_bytes_2056"),
+    }
+    bb_boot = stratified_paired_bootstrap_bonferroni(
+        {dk: [parent_by_arm[a][p]["mean_score"] - parent_by_arm[b][p]["mean_score"] for p in pids] for dk, (a, b) in byte_budget_diffs.items()},
+        strata, draws=DIRECT_L12_BOOTSTRAP_DRAWS, seed=DIRECT_L12_BOOTSTRAP_SEED, m_bonferroni=1,
+    )
+
+    unseen_primary_summary = {
+        an: {
+            "images": len(recs),
+            "cyclic4_accuracy": sum(float(r["score"]) for r in recs) / len(recs),
+            "cyclic4_strict_all4_accuracy": sum(float(r["strict_all4"]) for r in recs) / len(recs),
+            "full_vocab_top1_is_valid_rate": sum(bool(r["full_vocab_top1_is_valid"]) for r in recs) / len(recs),
+        }
+        for an, recs in unseen_primary_recs.items()
+    }
+    unseen_pair_summary: dict[str, Any] = {}
+    for an in unseen_pair_recs:
+        pd = unseen_pair_recs[an]
+        unseen_pair_summary[an] = _summarize_direct_l12_bri2_pairs(
+            unseen_primary_recs[an], pd["alt"], pair_specs,
+            primary_swap_recs=pd.get("primary_swapped"), alt_swap_recs=pd.get("alt_swapped"),
+        )
+    unseen_pair_boot = None
+    if pair_specs and dspec["nonlinear_arm"] in unseen_pair_recs:
+        nl_p_by = {r["child_id"]: r for r in unseen_primary_recs[dspec["nonlinear_arm"]]}
+        nl_a_by = {r["child_id"]: r for r in unseen_pair_recs[dspec["nonlinear_arm"]]["alt"]}
+        nl_ps_by = {r["child_id"]: r for r in unseen_pair_recs[dspec["nonlinear_arm"]]["primary_swapped"]}
+        nl_as_by = {r["child_id"]: r for r in unseen_pair_recs[dspec["nonlinear_arm"]]["alt_swapped"]}
+        pair_strata = [str(entries_by_id[p]["stratum"]) for p, _ in pair_specs]
+        unseen_pair_boot = stratified_paired_bootstrap_bonferroni(
+            {
+                "nonlinear_pair_strict_minus_within_pair_swapped": [
+                    (1.0 if (nl_p_by[p]["strict_all4"] == 1.0 and nl_a_by[a]["strict_all4"] == 1.0) else 0.0)
+                    - (1.0 if (nl_ps_by[p]["strict_all4"] == 1.0 and nl_as_by[a]["strict_all4"] == 1.0) else 0.0)
+                    for p, a in pair_specs
+                ],
+                "nonlinear_pair_prod_minus_within_pair_swapped": [
+                    (float(nl_p_by[p]["score"]) * float(nl_a_by[a]["score"]))
+                    - (float(nl_ps_by[p]["score"]) * float(nl_as_by[a]["score"]))
+                    for p, a in pair_specs
+                ],
+            },
+            pair_strata, draws=DIRECT_L12_BOOTSTRAP_DRAWS, seed=DIRECT_L12_BOOTSTRAP_SEED, m_bonferroni=1,
+        )
+
+    ex_eval_doc, _ = _read_json_no_cr(out_dir / "extract_summary_v5_eval.json", label="extract_summary_v5_eval.json")
+    ex_fd_used, ex_fd_hist = _inspect_force_diagnostic_state(ex_eval_doc, "extract_summary_v5_eval.json", reject=not force_diag)
+    summary = {
+        "schema_version": DIRECT_L12_SCHEMA_VERSION,
+        "gate_verdict_allowed": False,
+        "exp_id": args.exp_id,
+        "model_key": mk,
+        "model_sha256": snap["sha256"],
+        "repo": spec["repo"],
+        "revision": spec["revision"],
+        "task": task,
+        "reference_layer_1based": ref_layer,
+        "full256_signal_key": full_sig_key,
+        "pooled16_signal_key": pool_sig_key,
+        "direct_sender_prompt": DIRECT_L12_SENDER_PROMPT,
+        "direct_prompt_sha256": direct_prompt_sha,
+        "primary_fixed_arm": dspec["nonlinear_arm"],
+        "primary_ja": primary_ja,
+        "independent_parents": len(pids),
+        "bri2_alt_pair_count": len(pair_specs),
+        "receiver_schedule_sha256": recv_sched_16,
+        "receiver_schedule_256_sha256": recv_sched_256,
+        "adoption_status": "adopted" if start_ok else "diagnostic_non_adopted",
+        "start_conditions_met": bool(start_ok),
+        "force_diagnostic_used": bool(ex_fd_used or (force_diag and not start_ok)),
+        "force_diagnostic_history": ex_fd_hist,
+        "m_bonferroni": DIRECT_L12_BONFERRONI_M,
+        "bonferroni_m": DIRECT_L12_BONFERRONI_M,
+        "derangement_seed": der_seed,
+        "derangement_map_sha256": der_map_sha,
+        "manifest_sha256": manifest_sha,
+        "prereg_path": prereg_posix,
+        "prereg_sha256": prereg_sha,
+        "dev_start_check_sha256": start_check_sha,
+        "dev_selection_file": "dev_direct_layer12_selection.json",
+        "dev_selection_sha256": dev_sel_sha,
+        "mappers_sha256": mappers_sha,
+        "message_stats_file": msg_name,
+        "message_stats_sha256": msg_sha,
+        "parents_csv": csv_name,
+        "parents_csv_sha256": csv_sha,
+        "details_file": det_name,
+        "details_sha256": det_sha,
+        "ja_details_file": ja_det_name,
+        "ja_details_sha256": ja_det_sha,
+        "arms": {an: arm_summaries[an] for an in dspec["all_main_arms"]},
+        "byte_budget_arms": {an: arm_summaries[an] for an in (*DIRECT_L12_BYTE_BUDGET_JA_ARMS, *DIRECT_L12_QUANT_ARMS)},
+        "byte_budget_bootstrap": bb_boot,
+        "quant_stats": quant_stats,
+        "mapper_train_metas": mapper_train_metas,
+        "bootstrap": boot,
+        "exploratory_bootstrap": exp_boot,
+        "support_flags": support_flags,
+        "unseen_bri2": {
+            "question_ja": DIRECT_L12_UNSEEN_QUESTION_JA,
+            "primary_count": len(target_entries),
+            "pair_count": len(pair_specs),
+            "counts_as_independent_parent": False,
+            "primary_summaries": unseen_primary_summary,
+            "pair_summaries": unseen_pair_summary,
+            "nonlinear_vs_within_pair_swapped_bootstrap": unseen_pair_boot,
+        },
+        "eval_batch_size": eval_bs,
+        "gen_batch_size": gen_bs,
+        "mapper_micro_batch": mapper_mb,
+        "full256_batch_size": full256_bs,
+        "env_sig": esig,
+        "total_vram_bytes": snap["total_vram_bytes"],
+        "peak_reserved_bytes": peak_vram,
+        "max_step_peak_reserved_bytes": peak_vram,
+        "limit_bytes": snap["limit_bytes"],
+    }
+    _write_json_lf(out_dir / "summary.json", summary)
+    return summary
+
+
+def verify_direct_layer12_summary(
+    summary_path: Path,
+    *,
+    manifest_path: Path | None = None,
+    models_json_path: Path | None = None,
+) -> dict[str, Any]:
+    meta, _ = _read_json_no_cr(summary_path, label=str(summary_path))
+    if meta.get("schema_version") != DIRECT_L12_SCHEMA_VERSION or meta.get("gate_verdict_allowed") is not False:
+        raise ValueError(f"Expected {DIRECT_L12_SCHEMA_VERSION} summary with gate_verdict_allowed=false")
+    if meta.get("m_bonferroni") != DIRECT_L12_BONFERRONI_M:
+        raise ValueError(f"Invalid m_bonferroni: {meta.get('m_bonferroni')!r}")
+    der_seed = meta.get("derangement_seed")
+    if type(der_seed) is not int:
+        raise ValueError(f"Invalid derangement_seed: {der_seed!r}")
+    direct_prompt_sha = _sha256_bytes(DIRECT_L12_SENDER_PROMPT.encode("utf-8"))
+    _validate_direct_l12_sender_prompt(DIRECT_L12_SENDER_PROMPT)
+    if meta.get("direct_prompt_sha256") != direct_prompt_sha:
+        raise ValueError("direct_prompt_sha256 mismatch")
+
+    total_v = meta.get("total_vram_bytes")
+    peak_v = meta.get("peak_reserved_bytes")
+    limit_v = meta.get("limit_bytes")
+    if type(peak_v) is not int or type(limit_v) is not int or not (0 < peak_v <= limit_v):
+        raise ValueError("Invalid peak_reserved_bytes or limit_bytes")
+    if total_v is not None and (type(total_v) is not int or limit_v != (total_v * 85 // 100)):
+        raise ValueError("limit_bytes does not equal total_vram_bytes * 85 // 100")
+
+    catalog = load_models_catalog(models_json_path)
+    mk = meta.get("model_key")
+    if mk not in catalog or meta.get("model_sha256") != catalog[mk]["sha256"]:
+        raise ValueError("model_sha256 mismatch against models_colab.json")
+    dspec = _direct_layer_arm_spec_for_spec(catalog[mk], mk)
+    for k, exp_v in (
+        ("reference_layer_1based", dspec["reference_layer_1based"]),
+        ("full256_signal_key", dspec["full256_signal_key"]),
+        ("pooled16_signal_key", dspec["pooled16_signal_key"]),
+        ("primary_fixed_arm", dspec["nonlinear_arm"]),
+    ):
+        if meta.get(k) != exp_v:
+            raise ValueError(f"{k} mismatch: {meta.get(k)!r} vs {exp_v!r}")
+
+    task = meta.get("task")
+    if manifest_path is None:
+        raise ValueError("manifest_path is required for verify_direct_layer12_summary")
+    if not manifest_path.is_file():
+        raise FileNotFoundError(f"Manifest file not found: {manifest_path}")
+    _, m_entries, m_sha = load_colab_manifest(manifest_path, task_filter=task)
+    if meta.get("manifest_sha256") != m_sha:
+        raise ValueError("manifest_sha256 mismatch")
+    eval_entries = sorted([e for e in m_entries if e["split"] == "v5_eval"], key=lambda x: x["child_id"])
+    if not eval_entries:
+        raise ValueError(f"No v5_eval entries found in manifest for task {task!r}")
+    eval_by_cid = {e["child_id"]: e for e in eval_entries}
+    expected_eval_meta: dict[str, tuple[str, str, str]] = {}
+    for e in eval_entries:
+        if e.get("counts_as_independent_parent") is False or e.get("is_derived") is True:
+            raise ValueError(f"Derived entry leaked into primary v5_eval manifest: {e['child_id']!r}")
+        pid = e["parent_id"]
+        if pid in expected_eval_meta:
+            raise ValueError(f"Duplicate parent_id in manifest v5_eval: {pid!r}")
+        expected_eval_meta[pid] = (str(e["stratum"]), str(e.get("tier") or ""), str(e.get("winner_regime") or ""))
+    bri2_alt_entries = _load_direct_l12_bri2_alt_entries(manifest_path, eval_entries)
+    bri2_by_cid = {e["child_id"]: e for e in bri2_alt_entries}
+    pair_specs = [(ae["paired_primary_child_id"], ae["child_id"]) for ae in bri2_alt_entries]
+    if meta.get("independent_parents") != len(eval_entries):
+        raise ValueError(f"independent_parents mismatch: {meta.get('independent_parents')!r} vs {len(eval_entries)}")
+    if meta.get("bri2_alt_pair_count") != len(pair_specs):
+        raise ValueError(f"bri2_alt_pair_count mismatch: {meta.get('bri2_alt_pair_count')!r} vs {len(pair_specs)}")
+
+    exp_donors = build_cross_parent_derangement_map(eval_entries, seed=der_seed)
+    exp_der_sha = _canonical_json_sha(exp_donors)
+    if meta.get("derangement_map_sha256") != exp_der_sha:
+        raise ValueError("derangement_map_sha256 mismatch")
+    exp_donor_parent = {e["parent_id"]: eval_by_cid[exp_donors[e["child_id"]]]["parent_id"] for e in eval_entries}
+
+    exp_id = meta.get("exp_id")
+    if not isinstance(exp_id, str) or not exp_id:
+        raise ValueError(f"Missing or invalid exp_id: {exp_id!r}")
+    scm = meta.get("start_conditions_met")
+    if type(scm) is not bool:
+        raise ValueError("start_conditions_met must be strict bool")
+    exp_status = "adopted" if scm else "diagnostic_non_adopted"
+    if meta.get("adoption_status") != exp_status:
+        raise ValueError(f"adoption_status mismatch: {meta.get('adoption_status')!r} vs {exp_status!r}")
+    is_adopted = (meta.get("adoption_status") == "adopted")
+    _inspect_force_diagnostic_state(meta, "summary.json", reject=is_adopted)
+
+    prereg_p = meta.get("prereg_path")
+    if not isinstance(prereg_p, str) or not prereg_p.strip():
+        raise ValueError("Missing prereg_path in summary.json")
+    prereg_file = Path(prereg_p)
+    if not prereg_file.is_file():
+        raise ValueError(f"Recorded prereg_path missing on disk: {prereg_p!r}")
+    prereg_raw = prereg_file.read_bytes()
+    if b"\r" in prereg_raw:
+        raise ValueError("CR byte found in preregistration markdown")
+    if meta.get("prereg_sha256") != _sha256_bytes(prereg_raw):
+        raise ValueError("prereg_sha256 mismatch")
+    prereg_text = prereg_raw.decode("utf-8")
+
+    sc_path = summary_path.parent.parent / "dev_start_check.json"
+    sc_doc, sc_sha = _read_json_no_cr(sc_path, label=str(sc_path))
+    sc_adopted = _validate_start_check_doc(
+        sc_doc, sc_sha=sc_sha, exp_id=exp_id, model_key=mk,
+        manifest_sha=m_sha, task=task, prereg_text=prereg_text, require_adopted_true=False,
+    )
+    if sc_adopted != scm or meta.get("dev_start_check_sha256") != sc_sha:
+        raise ValueError("dev_start_check.json adopted or SHA-256 mismatch")
+    if is_adopted:
+        for req_k in ("direct_ge_075", "numeric_ge_090", "none_ci_lower_le_025"):
+            if sc_doc["tasks"][task].get(req_k) is not True:
+                raise ValueError(f"Adopted summary has dev_start_check.json {req_k}={sc_doc['tasks'][task].get(req_k)!r}")
+
+    dev_sel_name = meta.get("dev_selection_file", "dev_direct_layer12_selection.json")
+    if not isinstance(dev_sel_name, str) or Path(dev_sel_name).name != dev_sel_name:
+        raise ValueError(f"Invalid dev_selection_file: {dev_sel_name!r}")
+    dev_sel, dev_sel_sha = _read_json_no_cr(summary_path.parent / dev_sel_name, label=dev_sel_name)
+    if meta.get("dev_selection_sha256") != dev_sel_sha or dev_sel_sha not in prereg_text:
+        raise ValueError("dev_direct_layer12_selection.json SHA-256 mismatch or missing from prereg")
+    if (
+        dev_sel.get("protocol") != DIRECT_L12_DEV_SELECTION_PROTOCOL
+        or dev_sel.get("schema_version") != DIRECT_L12_SCHEMA_VERSION
+        or dev_sel.get("gate_verdict_allowed") is not False
+        or dev_sel.get("exp_id") != exp_id
+        or dev_sel.get("manifest_sha256") != m_sha
+        or dev_sel.get("model_key") != mk
+        or dev_sel.get("task") != task
+        or dev_sel.get("direct_prompt_sha256") != direct_prompt_sha
+        or not isinstance(dev_sel.get("power_analysis"), Mapping)
+    ):
+        raise ValueError("dev_direct_layer12_selection.json metadata or power_analysis mismatch")
+    primary_ja = _select_primary_ja_arm(dev_sel.get("ja_arm_summaries_dev", {}))
+    if meta.get("primary_ja") != primary_ja or dev_sel.get("primary_ja") != primary_ja or primary_ja not in prereg_text:
+        raise ValueError("primary_ja mismatch or missing from prereg")
+    mappers_sha = meta.get("mappers_sha256")
+    if not isinstance(mappers_sha, str) or not mappers_sha or mappers_sha not in prereg_text or dev_sel.get("mappers_sha256") != mappers_sha:
+        raise ValueError("mappers_sha256 mismatch or missing from prereg")
+    for req_sha in (m_sha, direct_prompt_sha, exp_der_sha):
+        if req_sha not in prereg_text:
+            raise ValueError(f"Required SHA-256 ({req_sha}) missing from prereg")
+    if dspec["nonlinear_arm"] not in prereg_text:
+        raise ValueError("Primary fixed arm missing from prereg")
+    if _parse_prereg_positive_int_decls(prereg_text, "derangement_seed") != {der_seed}:
+        raise ValueError("derangement_seed mismatch against prereg")
+    if (_parse_prereg_positive_int_decls(prereg_text, "bonferroni_m") | _parse_prereg_positive_int_decls(prereg_text, "m_bonferroni")) != {DIRECT_L12_BONFERRONI_M}:
+        raise ValueError("bonferroni_m mismatch against prereg")
+    for key_name in ("eval_batch_size", "gen_batch_size", "mapper_micro_batch", "full256_batch_size"):
+        mv = meta.get(key_name)
+        if type(mv) is not int or mv < 1 or _parse_prereg_positive_int_decls(prereg_text, key_name) != {mv}:
+            raise ValueError(f"{key_name} ({mv!r}) mismatch against prereg")
+
+    ex_eval_path = summary_path.parent / "extract_summary_v5_eval.json"
+    ex_doc, _ = _read_json_no_cr(ex_eval_path, label=str(ex_eval_path))
+    _inspect_force_diagnostic_state(ex_doc, str(ex_eval_path), reject=is_adopted)
+    if ex_doc.get("gate_verdict_allowed") is not False or ex_doc.get("prereg_sha256") != meta.get("prereg_sha256"):
+        raise ValueError("extract_summary_v5_eval.json gate_verdict_allowed or prereg_sha256 mismatch")
+    if (
+        ex_doc.get("prereq_mode") != "direct-layer12"
+        or ex_doc.get("direct_prompt_sha256") != direct_prompt_sha
+        or ex_doc.get("gen_batch_size") != meta.get("gen_batch_size")
+    ):
+        raise ValueError("extract_summary_v5_eval.json direct-layer12 metadata mismatch")
+    planned_bs_hist = dict(sorted(
+        (str(k), v)
+        for k, v in Counter(len(chunk) for _, _, chunk, _ in _plan_generation_batches(eval_entries, meta["gen_batch_size"]) for _ in chunk).items()
+    ))
+    if ex_doc.get("actual_gen_batch_sizes") != planned_bs_hist:
+        raise ValueError("extract_summary_v5_eval.json actual_gen_batch_sizes mismatch")
+
+    msg_name = meta.get("message_stats_file")
+    if not isinstance(msg_name, str) or not msg_name or Path(msg_name).name != msg_name:
+        raise ValueError(f"Invalid message_stats_file: {msg_name!r}")
+    msg_doc, msg_sha = _read_json_no_cr(summary_path.parent / msg_name, label=msg_name)
+    if msg_doc.get("gate_verdict_allowed") is not False or meta.get("message_stats_sha256") != msg_sha:
+        raise ValueError("message_stats.json gate_verdict_allowed or SHA-256 mismatch")
+    if msg_doc.get("ja_scorer_version") != JA_SCORER_VERSION or msg_doc.get("primary_ja") != primary_ja:
+        raise ValueError("message_stats.json ja_scorer_version or primary_ja mismatch")
+
+    det_name = meta.get("details_file")
+    ja_det_name = meta.get("ja_details_file")
+    for dn in (det_name, ja_det_name):
+        if not isinstance(dn, str) or not dn or Path(dn).name != dn:
+            raise ValueError(f"Invalid details file reference: {dn!r}")
+    det_doc, det_sha = _read_json_no_cr(summary_path.parent / det_name, label=det_name)
+    ja_det_doc, ja_det_sha = _read_json_no_cr(summary_path.parent / ja_det_name, label=ja_det_name)
+    if det_doc.get("gate_verdict_allowed") is not False or meta.get("details_sha256") != det_sha:
+        raise ValueError("direct_layer12_eval_details.json gate_verdict_allowed or SHA-256 mismatch")
+    if ja_det_doc.get("gate_verdict_allowed") is not False or meta.get("ja_details_sha256") != ja_det_sha:
+        raise ValueError("direct_layer12_ja_eval_details.json gate_verdict_allowed or SHA-256 mismatch")
+    if det_doc.get("derangement_map_sha256") != exp_der_sha or ja_det_doc.get("derangement_map_sha256") != exp_der_sha:
+        raise ValueError("details derangement_map_sha256 mismatch")
+    if det_doc.get("all_24_perms") != [list(p) for p in ALL_24_PERMS] or ja_det_doc.get("all_24_perms") != [list(p) for p in ALL_24_PERMS]:
+        raise ValueError("details all_24_perms mismatch")
+
+    d_imgs_by_cid = _index_verified_detail_images(det_doc.get("images"), eval_by_cid.keys(), label=det_name)
+    j_imgs_by_cid = _index_verified_detail_images(ja_det_doc.get("images"), eval_by_cid.keys(), label=ja_det_name)
+
+    recomp_recs_by_arm: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for src_name, imgs_idx, arm_list in (
+        (det_name, d_imgs_by_cid, dspec["detail_arms_direct"]),
+        (ja_det_name, j_imgs_by_cid, dspec["detail_arms_ja"]),
+    ):
+        for e in eval_entries:
+            cid = e["child_id"]
+            im = imgs_idx[cid]
+            if src_name == det_name and im.get("donor_child_id") != exp_donors[cid]:
+                raise ValueError(f"{src_name} donor_child_id mismatch for {cid!r}")
+            arms_obj = im.get("arms")
+            if not isinstance(arms_obj, Mapping) or set(arms_obj.keys()) != set(arm_list):
+                raise ValueError(f"{src_name} arm keys mismatch for {cid!r}")
+            for an in arm_list:
+                f_obj = arms_obj[an]
+                if not isinstance(f_obj, Mapping) or set(f_obj.keys()) != set(FEATURES):
+                    raise ValueError(f"{src_name} feature keys mismatch for {cid!r}/{an!r}")
+                for feat in FEATURES:
+                    gold = e["oracles"][feat]["argmax"]
+                    cell = f_obj[feat]
+                    p_logits = cell.get("l")
+                    if not isinstance(p_logits, list) or len(p_logits) != 24:
+                        raise ValueError(f"{src_name} perm_logits length != 24 for {cid!r}/{an!r}/{feat!r}")
+                    p_valid = _decode_valid_bits(cell.get("v"), 24, f"{src_name}:{cid}:{an}:{feat}")
+                    cyc = score_perm_logits(p_logits, gold, perm_indices=(0, 1, 2, 3), top1_valid=p_valid)
+                    un = score_perm_logits(p_logits, gold, perm_indices=tuple(range(4, 24)), top1_valid=p_valid)
+                    recomp_recs_by_arm[an].append({
+                        "child_id": cid, "parent_id": e["parent_id"], "stratum": e["stratum"],
+                        "tier": e.get("tier"), "winner_regime": e.get("winner_regime"),
+                        "feature": feat, "gold_quadrant": gold,
+                        "score": cyc["score"], "strict_all4": cyc["strict_all_correct"],
+                        "strict_valid_score": cyc["strict_valid_score"],
+                        "full_vocab_top1_is_valid": cyc["all_top1_valid"],
+                        "unused20_score": un["score"], "unused20_strict_all20": un["strict_all_correct"],
+                        "unused20_strict_valid_score": un["strict_valid_score"],
+                        "unused20_top1_valid": un["all_top1_valid"],
+                    })
+
+    all_arms_sorted = (*dspec["detail_arms_direct"], *dspec["detail_arms_ja"])
+    for an in dspec["all_main_arms"]:
+        exp_sum = _summarize_direct_l12_arm_records(recomp_recs_by_arm[an], eval_by_cid, has_unused20=True)
+        _assert_nested_close(meta.get("arms", {}).get(an), exp_sum, f"arms.{an}")
+    for an in (*DIRECT_L12_BYTE_BUDGET_JA_ARMS, *DIRECT_L12_QUANT_ARMS):
+        exp_sum = _summarize_direct_l12_arm_records(recomp_recs_by_arm[an], eval_by_cid, has_unused20=True)
+        _assert_nested_close(meta.get("byte_budget_arms", {}).get(an), exp_sum, f"byte_budget_arms.{an}")
+    for k_dim, exp_b in EXPECTED_QUANT_PACKET_BYTES.items():
+        for q_arch in ("linear", "nonlinear"):
+            qn = f"quant_{k_dim}_{q_arch}"
+            qs = meta.get("quant_stats", {}).get(qn)
+            if not isinstance(qs, Mapping) or qs.get("packet_bytes") != exp_b or qs.get("wire_bits") != EXPECTED_QUANT_WIRE_BITS[k_dim]:
+                raise ValueError(f"Invalid quant_stats for {qn}: {qs!r}")
+
+    # Verify unseen brightness-second primary and 64 pair results
+    u_meta = meta.get("unseen_bri2")
+    if not isinstance(u_meta, Mapping) or u_meta.get("counts_as_independent_parent") is not False:
+        raise ValueError("unseen_bri2 missing or counts_as_independent_parent != False")
+    if u_meta.get("primary_count") != len(eval_entries) or u_meta.get("pair_count") != len(pair_specs):
+        raise ValueError("unseen_bri2 counts mismatch")
+    d_up_idx = _index_verified_detail_images(det_doc.get("unseen_bri2_primary"), eval_by_cid.keys(), label=f"{det_name}:unseen_bri2_primary")
+    j_up_idx = _index_verified_detail_images(ja_det_doc.get("unseen_bri2_primary"), eval_by_cid.keys(), label=f"{ja_det_name}:unseen_bri2_primary")
+    recomp_u_pri: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for src_name, up_idx, exp_u_arms in (
+        (det_name, d_up_idx, (*dspec["unseen_slot_arms"], "zero_slots", "const_slots", "none_text", "direct_image")),
+        (ja_det_name, j_up_idx, DIRECT_L12_JA_ARMS),
+    ):
+        for e in eval_entries:
+            cid = e["child_id"]
+            gold = _resolve_brightness_second_quadrant(e)
+            im = up_idx[cid]
+            if im.get("gold") != gold or set(im.get("arms", {}).keys()) != set(exp_u_arms):
+                raise ValueError(f"{src_name} unseen_bri2_primary mismatch for {cid!r}")
+            for an in exp_u_arms:
+                cell = im["arms"][an]
+                p_logits = cell["l"]
+                if len(p_logits) != 4:
+                    raise ValueError(f"{src_name} unseen_bri2_primary shift len != 4 for {cid!r}/{an!r}")
+                p_valid = _decode_valid_bits(cell["v"], 4, f"{src_name}:u_pri:{cid}:{an}")
+                cyc = score_perm_logits(p_logits, gold, perm_indices=(0, 1, 2, 3), top1_valid=p_valid)
+                recomp_u_pri[an].append({
+                    "child_id": cid, "score": cyc["score"], "strict_all4": cyc["strict_all_correct"],
+                    "full_vocab_top1_is_valid": cyc["all_top1_valid"],
+                })
+    for an, recs in recomp_u_pri.items():
+        exp_us = {
+            "images": len(recs),
+            "cyclic4_accuracy": sum(float(r["score"]) for r in recs) / len(recs),
+            "cyclic4_strict_all4_accuracy": sum(float(r["strict_all4"]) for r in recs) / len(recs),
+            "full_vocab_top1_is_valid_rate": sum(bool(r["full_vocab_top1_is_valid"]) for r in recs) / len(recs),
+        }
+        _assert_nested_close(u_meta.get("primary_summaries", {}).get(an), exp_us, f"unseen_bri2.primary_summaries.{an}")
+
+    if pair_specs:
+        alt_cids = {a_cid for _, a_cid in pair_specs}
+        for src_name, raw_pairs, exp_p_arms, swap_arms_set in (
+            (det_name, det_doc.get("unseen_bri2_pairs"), (*dspec["unseen_slot_arms"], "direct_image"), set(dspec["unseen_slot_arms"])),
+            (ja_det_name, ja_det_doc.get("unseen_bri2_pairs"), DIRECT_L12_JA_ARMS, set(DIRECT_L12_JA_ARMS)),
+        ):
+            if not isinstance(raw_pairs, list):
+                raise ValueError(f"{src_name} unseen_bri2_pairs must be a list")
+            norm_pairs = [
+                (dict(rp, child_id=rp.get("alt_child_id")) if isinstance(rp, Mapping) else rp)
+                for rp in raw_pairs
+            ]
+            p_idx_map = _index_verified_detail_images(norm_pairs, alt_cids, label=f"{src_name}:unseen_bri2_pairs")
+            a_norm: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            p_sw: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            a_sw: dict[str, list[dict[str, Any]]] = defaultdict(list)
+            for p_cid, a_cid in pair_specs:
+                rp = p_idx_map[a_cid]
+                pg = _resolve_brightness_second_quadrant(eval_by_cid[p_cid])
+                ag = _resolve_brightness_second_quadrant(bri2_by_cid[a_cid])
+                if rp.get("primary_child_id") != p_cid or rp.get("primary_gold") != pg or rp.get("alt_gold") != ag:
+                    raise ValueError(f"{src_name} unseen_bri2_pairs metadata mismatch for {a_cid!r}")
+                if set(rp.get("arms", {}).keys()) != set(exp_p_arms):
+                    raise ValueError(f"{src_name} unseen_bri2_pairs arm keys mismatch for {a_cid!r}")
+                for an in exp_p_arms:
+                    ao = rp["arms"][an]
+                    an_v = _decode_valid_bits(ao["a_n"]["v"], 4, f"{src_name}:a_n:{a_cid}:{an}")
+                    an_s = score_perm_logits(ao["a_n"]["l"], ag, perm_indices=(0, 1, 2, 3), top1_valid=an_v)
+                    a_norm[an].append({"child_id": a_cid, "score": an_s["score"], "strict_all4": an_s["strict_all_correct"]})
+                    if an in swap_arms_set:
+                        ps_v = _decode_valid_bits(ao["p_s"]["v"], 4, f"{src_name}:p_s:{a_cid}:{an}")
+                        as_v = _decode_valid_bits(ao["a_s"]["v"], 4, f"{src_name}:a_s:{a_cid}:{an}")
+                        ps_s = score_perm_logits(ao["p_s"]["l"], pg, perm_indices=(0, 1, 2, 3), top1_valid=ps_v)
+                        as_s = score_perm_logits(ao["a_s"]["l"], ag, perm_indices=(0, 1, 2, 3), top1_valid=as_v)
+                        p_sw[an].append({"child_id": p_cid, "score": ps_s["score"], "strict_all4": ps_s["strict_all_correct"]})
+                        a_sw[an].append({"child_id": a_cid, "score": as_s["score"], "strict_all4": as_s["strict_all_correct"]})
+            for an in exp_p_arms:
+                exp_ps = _summarize_direct_l12_bri2_pairs(
+                    recomp_u_pri[an], a_norm[an], pair_specs,
+                    primary_swap_recs=p_sw[an] if an in swap_arms_set else None,
+                    alt_swap_recs=a_sw[an] if an in swap_arms_set else None,
+                )
+                _assert_nested_close(u_meta.get("pair_summaries", {}).get(an), exp_ps, f"unseen_bri2.pair_summaries.{an}")
+
+    csv_name = meta.get("parents_csv")
+    if not isinstance(csv_name, str) or Path(csv_name).name != csv_name:
+        raise ValueError(f"Invalid parents_csv: {csv_name!r}")
+    csv_path = summary_path.parent / csv_name
+    csv_raw = csv_path.read_bytes()
+    if b"\r" in csv_raw:
+        raise ValueError("CR byte found in eval_parents.csv")
+    csv_sha = _sha256_bytes(csv_raw)
+    if meta.get("parents_csv_sha256") != csv_sha:
+        raise ValueError("parents_csv_sha256 mismatch")
+    with csv_path.open("r", encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    csv_pids = [r["parent_id"] for r in rows]
+    if len(csv_pids) != len(set(csv_pids)) or set(csv_pids) != set(expected_eval_meta):
+        raise ValueError("eval_parents.csv parent_id set mismatch against primary v5_eval")
+    parent_by_arm: dict[str, dict[str, dict[str, Any]]] = defaultdict(dict)
+    for r in rows:
+        pid = r["parent_id"]
+        if (str(r["stratum"]), str(r.get("tier") or ""), str(r.get("winner_regime") or "")) != expected_eval_meta[pid]:
+            raise ValueError(f"eval_parents.csv metadata mismatch for {pid!r}")
+        if r.get("donor_parent_id") != exp_donor_parent[pid]:
+            raise ValueError(f"eval_parents.csv donor_parent_id mismatch for {pid!r}")
+        for an in all_arms_sorted:
+            parent_by_arm[an][pid] = {"mean_score": float(r[an]), "stratum": r["stratum"]}
+    for an in all_arms_sorted:
+        pmap = _parent_scores_from_records(recomp_recs_by_arm[an])
+        for pid in csv_pids:
+            if not math.isclose(parent_by_arm[an][pid]["mean_score"], pmap[pid]["mean_score"], rel_tol=0.0, abs_tol=1e-9):
+                raise ValueError(f"eval_parents.csv vs details mismatch for {an!r}/{pid!r}")
+
+    strata_by_pid = {r["parent_id"]: r["stratum"] for r in rows}
+    pids = sorted(strata_by_pid)
+    strata = [strata_by_pid[p] for p in pids]
+    primary_pairs = {
+        "nonlinear_minus_none": (dspec["nonlinear_arm"], "none_text"),
+        "nonlinear_minus_swapped": (dspec["nonlinear_arm"], dspec["swapped_arms"]["nonlinear"]),
+        "nonlinear_minus_primary_ja": (dspec["nonlinear_arm"], primary_ja),
+    }
+    recomp_boot = stratified_paired_bootstrap_bonferroni(
+        {dk: [parent_by_arm[a][p]["mean_score"] - parent_by_arm[b][p]["mean_score"] for p in pids] for dk, (a, b) in primary_pairs.items()},
+        strata, primary_keys=tuple(primary_pairs.keys()),
+        draws=DIRECT_L12_BOOTSTRAP_DRAWS, seed=DIRECT_L12_BOOTSTRAP_SEED, m_bonferroni=DIRECT_L12_BONFERRONI_M,
+    )
+    if meta.get("bootstrap") != recomp_boot:
+        raise ValueError("Recomputed direct layer-12 M=3 bootstrap CIs differ from summary.json")
+    exp_flags = compute_direct_l12_support_flags(recomp_boot)
+    if meta.get("support_flags") != exp_flags:
+        raise ValueError(f"support_flags mismatch: {meta.get('support_flags')!r} vs {exp_flags!r}")
+
+    return {
+        "verified": True,
+        "schema_version": DIRECT_L12_SCHEMA_VERSION,
+        "gate_verdict_allowed": False,
+        "model_key": mk,
+        "task": task,
+        "reference_layer_1based": dspec["reference_layer_1based"],
+        "primary_fixed_arm": dspec["nonlinear_arm"],
+        "primary_ja": primary_ja,
+        "parents": len(rows),
+        "bri2_alt_pair_count": len(pair_specs),
+        "m_bonferroni": DIRECT_L12_BONFERRONI_M,
+        "parents_csv_sha256": csv_sha,
+        "has_crlf": False,
+    }
+
+
 def verify_colab_summary(
     summary_path: Path,
     *,
@@ -9965,6 +13353,10 @@ def verify_colab_summary(
         )
     if meta.get("schema_version") == RECEIVER_INPUT_SCHEMA_VERSION:
         return verify_receiver_input_summary(
+            summary_path, manifest_path=manifest_path, models_json_path=models_json_path
+        )
+    if meta.get("schema_version") == DIRECT_L12_SCHEMA_VERSION:
+        return verify_direct_layer12_summary(
             summary_path, manifest_path=manifest_path, models_json_path=models_json_path
         )
     if meta.get("protocol") != PROTOCOL_VERSION or meta.get("gate_verdict_allowed") is not False:
@@ -10022,6 +13414,12 @@ def verify_colab_summary(
             raise ValueError(
                 f"adoption_status mismatch: {meta.get('adoption_status')!r} vs {exp_status!r}"
             )
+    is_adopted_std = (meta.get("adoption_status") == "adopted")
+    _inspect_force_diagnostic_state(meta, "summary.json", reject=is_adopted_std)
+    std_ex_p = summary_path.parent / "extract_summary_v5_eval.json"
+    if std_ex_p.is_file():
+        std_ex_doc, _ = _read_json_no_cr(std_ex_p, label=str(std_ex_p))
+        _inspect_force_diagnostic_state(std_ex_doc, str(std_ex_p), reject=is_adopted_std)
 
     # Strict non-empty prereg_path and SHA binding
     prereg_p = meta.get("prereg_path")
@@ -10353,6 +13751,9 @@ def build_colab_payload_script(
     ridge_alpha: float = 1.0,
     prereq_mode: str = "standard",
     signals_only: bool = False,
+    skip_ja_gen: bool = False,
+    mapper_micro_batch: int = 4,
+    full256_batch_size: int = 2,
     repo_root: str = "/content/beyond-tokens",
 ) -> str:
     """Emit a self-contained Colab execute_code script printing METRICS_JSON markers."""
@@ -10372,7 +13773,7 @@ def build_colab_payload_script(
         if legacy_manifest and legacy_image_dir:
             argv += ["--legacy-manifest", legacy_manifest, "--legacy-image-dir", legacy_image_dir]
     elif stage == "extract-and-generate":
-        if prereq_mode not in ("standard", "bottleneck", "receiver-input"):
+        if prereq_mode not in ("standard", "bottleneck", "receiver-input", "direct-layer12"):
             raise ValueError(f"Unsupported prereq_mode: {prereq_mode!r}")
         argv += ["--task", task, "--gen-batch-size", str(int(gen_batch_size))]
         if splits:
@@ -10382,6 +13783,8 @@ def build_colab_payload_script(
             argv += ["--derangement-seed", str(int(derangement_seed))]
         if signals_only:
             argv += ["--signals-only"]
+        if skip_ja_gen:
+            argv += ["--skip-ja-gen"]
         if prereg_path:
             argv += ["--prereg-path", prereg_path]
         if num_adopted_pairs is not None:
@@ -10423,6 +13826,19 @@ def build_colab_payload_script(
             argv += ["--prereg-path", prereg_path]
         if force_diagnostic:
             argv += ["--force-diagnostic"]
+    elif stage == "direct-layer12-eval":
+        argv += [
+            "--task", task, "--split", split,
+            "--gen-batch-size", str(int(gen_batch_size)),
+            "--eval-batch-size", str(int(eval_batch_size)),
+            "--mapper-micro-batch", str(int(mapper_micro_batch)),
+            "--full256-batch-size", str(int(full256_batch_size)),
+            "--derangement-seed", str(int(derangement_seed)),
+        ]
+        if prereg_path:
+            argv += ["--prereg-path", prereg_path]
+        if force_diagnostic:
+            argv += ["--force-diagnostic"]
     else:
         raise ValueError(f"Unsupported payload stage: {stage!r}")
 
@@ -10454,7 +13870,7 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
         choices=(
             "preflight", "start-check", "extract-and-generate",
             "train-and-eval", "bottleneck-compare", "receiver-input-eval",
-            "print-derangement-sha", "emit-payload",
+            "direct-layer12-eval", "print-derangement-sha", "emit-payload",
         ),
     )
     mode.add_argument("--verify", type=_non_empty_path)
@@ -10478,8 +13894,11 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
     parser.add_argument("--eval-batch-size", type=_positive_int, default=1)
     parser.add_argument("--derangement-seed", type=int, default=DERANGEMENT_SEED)
     parser.add_argument("--ridge-alpha", type=float, default=1.0)
-    parser.add_argument("--prereq-mode", choices=("standard", "bottleneck", "receiver-input"), default="standard")
+    parser.add_argument("--prereq-mode", choices=("standard", "bottleneck", "receiver-input", "direct-layer12"), default="standard")
     parser.add_argument("--signals-only", action="store_true")
+    parser.add_argument("--skip-ja-gen", action="store_true")
+    parser.add_argument("--mapper-micro-batch", type=_positive_int, default=4)
+    parser.add_argument("--full256-batch-size", type=_positive_int, default=2)
     parser.add_argument("--force-diagnostic", action="store_true")
     parser.add_argument("--skip-shard-hash", action="store_true")
     parser.add_argument(
@@ -10487,6 +13906,7 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
         choices=(
             "preflight", "start-check", "extract-and-generate",
             "train-and-eval", "bottleneck-compare", "receiver-input-eval",
+            "direct-layer12-eval",
         ),
         default="preflight",
     )
@@ -10527,6 +13947,9 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
             ridge_alpha=args.ridge_alpha,
             prereq_mode=args.prereq_mode,
             signals_only=args.signals_only,
+            skip_ja_gen=args.skip_ja_gen,
+            mapper_micro_batch=args.mapper_micro_batch,
+            full256_batch_size=args.full256_batch_size,
             repo_root=args.repo_root,
         )
         print(script, end="")
@@ -10562,6 +13985,11 @@ def main(argv: Sequence[str] | None = None, *, return_result: bool = False) -> d
         if args.model_dir is None:
             parser.error("--model-dir is required for --stage receiver-input-eval")
         res = _run_receiver_input_eval(args)
+    elif args.stage == "direct-layer12-eval":
+        args.manifest = args.manifest or DEFAULT_MANIFEST
+        if args.model_dir is None or args.image_dir is None:
+            parser.error("--model-dir and --image-dir are required for --stage direct-layer12-eval")
+        res = _run_direct_layer12_eval(args)
     else:
         args.manifest = args.manifest or DEFAULT_MANIFEST
         if args.model_dir is None:
