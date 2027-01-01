@@ -749,6 +749,15 @@ class TestPart2BDirectLayer12Harness(unittest.TestCase):
             self.assertIn("unused20_strict_all20_accuracy", nl_sum)
             self.assertIn("cyclic4_strict_all4_accuracy", nl_sum)
             self.assertIn("within_pair_swapped", ev_sum["unseen_bri2"]["pair_summaries"]["decoder_layer12_4x4_nonlinear"])
+            det_pairs_check = json.loads((out_task / "direct_layer12_eval_details.json").read_text(encoding="utf-8"))["unseen_bri2_pairs"]
+            for ctrl_arm in ("none_text", "zero_slots", "const_slots"):
+                ps_c = ev_sum["unseen_bri2"]["pair_summaries"][ctrl_arm]
+                self.assertEqual(ps_c["pair_count"], 2)
+                self.assertIn("pair_both_correct_strict", ps_c["normal"])
+                self.assertIn("pair_both_correct_score_product", ps_c["normal"])
+                self.assertIsNone(ps_c["within_pair_swapped"])
+                self.assertIn(ctrl_arm, det_pairs_check[0]["arms"])
+                self.assertNotIn("p_s", det_pairs_check[0]["arms"][ctrl_arm])
 
             for fn in (
                 "summary.json", "eval_parents.csv", "message_stats.json",
