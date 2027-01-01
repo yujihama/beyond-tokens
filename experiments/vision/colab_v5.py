@@ -12420,7 +12420,7 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
                     ck_u = _load_ckpt(f"unseen_{u_arm}")
                     if ck_u is not None:
                         unseen_primary_recs[u_arm] = ck_u["primary"]
-                        if u_arm in dspec["unseen_slot_arms"] and pair_specs:
+                        if pair_specs and ck_u.get("pairs") is not None:
                             unseen_pair_recs[u_arm] = ck_u["pairs"]
                         continue
                     n_sl = valid_n_slots if u_arm == dspec["full256_raw_arm"] else 16
@@ -12450,6 +12450,16 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
                             batch_size=bs_u, device=eff_device,
                         )
                         pairs_payload = {"alt": a_recs, "primary_swapped": ps_recs, "alt_swapped": as_recs}
+                        unseen_pair_recs[u_arm] = pairs_payload
+                    elif u_arm in ("zero_slots", "const_slots") and pair_specs:
+                        ctrl_vec = zero_slot_vec if u_arm == "zero_slots" else const_slot_vec
+                        alt_ctrl_map = {ae["child_id"]: ctrl_vec for ae in bri2_alt_entries}
+                        a_recs = _eval_direct_slot_receiver_perms(
+                            model, processor, sym_ids, slot_id, 16, bri2_alt_entries, alt_ctrl_map,
+                            features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                            batch_size=eval_bs, device=eff_device,
+                        )
+                        pairs_payload = {"alt": a_recs}
                         unseen_pair_recs[u_arm] = pairs_payload
                     unseen_primary_recs[u_arm] = p_recs
                     _save_ckpt(f"unseen_{u_arm}", {"primary": p_recs, "pairs": pairs_payload})
@@ -12502,14 +12512,25 @@ def _run_direct_layer12_eval(args) -> dict[str, Any]:
             ck_un = _load_ckpt("unseen_none_text")
             if ck_un is not None:
                 unseen_primary_recs["none_text"] = ck_un["primary"]
+                if pair_specs and ck_un.get("pairs") is not None:
+                    unseen_pair_recs["none_text"] = ck_un["pairs"]
             else:
                 p_un, _ = _eval_direct_text_prompts_perms(
                     model, processor, sym_ids, target_entries, {e["child_id"]: "" for e in target_entries},
                     features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
                     batch_size=eval_bs, device=eff_device,
                 )
+                a_un = None
+                if pair_specs:
+                    a_un_recs, _ = _eval_direct_text_prompts_perms(
+                        model, processor, sym_ids, bri2_alt_entries, {ae["child_id"]: "" for ae in bri2_alt_entries},
+                        features=(DIRECT_L12_UNSEEN_QUESTION_FEATURE,), perm_indices=(0, 1, 2, 3),
+                        batch_size=eval_bs, device=eff_device,
+                    )
+                    a_un = {"alt": a_un_recs}
+                    unseen_pair_recs["none_text"] = a_un
                 unseen_primary_recs["none_text"] = p_un
-                _save_ckpt("unseen_none_text", {"primary": p_un})
+                _save_ckpt("unseen_none_text", {"primary": p_un, "pairs": a_un})
 
             ck_udi = _load_ckpt("unseen_direct_image")
             if ck_udi is not None:
@@ -13233,7 +13254,12 @@ def verify_direct_layer12_summary(
     if pair_specs:
         alt_cids = {a_cid for _, a_cid in pair_specs}
         for src_name, raw_pairs, exp_p_arms, swap_arms_set in (
-            (det_name, det_doc.get("unseen_bri2_pairs"), (*dspec["unseen_slot_arms"], "direct_image"), set(dspec["unseen_slot_arms"])),
+            (
+                det_name,
+                det_doc.get("unseen_bri2_pairs"),
+                (*dspec["unseen_slot_arms"], "zero_slots", "const_slots", "none_text", "direct_image"),
+                set(dspec["unseen_slot_arms"]),
+            ),
             (ja_det_name, ja_det_doc.get("unseen_bri2_pairs"), DIRECT_L12_JA_ARMS, set(DIRECT_L12_JA_ARMS)),
         ):
             if not isinstance(raw_pairs, list):
