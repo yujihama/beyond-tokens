@@ -72,3 +72,26 @@ PR #6（`study/v5-receiver-input-pr6`、起点: `0de1cf41e86876f3b6f647f5837dfd0
 - Node.js トラッカーテスト（`node tests/test_tracker.js`）: 通過
 - 凍結済み3件の `--verify`（`v5_study`・`v5c_r2`・`v5c_pr5`）: 全件 `verified=true`・`has_crlf=false`・`gate_verdict_allowed=false`
 - PR #6 Stage D `v5c_pr6` `--verify`（Colab およびローカル CPU）: `verified=true`・`schema_version=colab_v5_receiver_input_v1`・`parents=128`・`m_bonferroni=8`・`has_crlf=false`・`gate_verdict_allowed=false`
+
+## PR #6 オーナーレビュー（`pullrequestreview-6577234190`）マージ前指摘への対応
+
+Phase 1 では、オーナーレビュー `pullrequestreview-6577234190` のうちマージ前修正対象 `RC 5111542220` を `study/v5-receiver-input-pr6` 上で修正した。残る3件（`RC 5111542228`、`RC 5111542232`、`RC 5111542237`）は、`study/v5-direct-layer12-pr7` 上で実施する Phase 2 の未実施計画へ繰り越した。
+
+| コメントID | 対象 | 修正・対応内容 |
+| --- | --- | --- |
+| `RC 5111542220` | [colab_dataset.py](../../experiments/vision/colab_dataset.py)・[test_vision_colab_dataset_v3.py](../../tests/test_vision_colab_dataset_v3.py) | `reconstruct_from_manifest` のダウンロード処理を、メモリ上で `_sha256_bytes` 照合を終えてから `raw_dir` を作成・原子置換する非破壊手順へ変更。不一致時は既存ファイルを変更せず `RuntimeError` を送出。競合時は `{stratum}_{pageid}{ext}` → `{stratum}_{pageid}_{sha12}{ext}` → `{stratum}_{pageid}_{sha64}{ext}` の順に保存し、全3候補が別内容または通常ファイル以外で衝突した場合は `RuntimeError` を送出。`_find_local_raw` の高速 glob を `{stratum}_{pageid}_*` と `*_{pageid}_*` を含む5パターンへ拡張 |
+| `RC 5111542228` | 未実施（Phase 2） | `study/v5-direct-layer12-pr7` で対応予定 |
+| `RC 5111542232` | 未実施（Phase 2） | `study/v5-direct-layer12-pr7` で対応予定 |
+| `RC 5111542237` | 未実施（Phase 2） | `study/v5-direct-layer12-pr7` で対応予定 |
+
+### 追加した単体テストと検証結果（`RC 5111542220` 修正後）
+
+- `TestReconstructFromManifest`（[test_vision_colab_dataset_v3.py](../../tests/test_vision_colab_dataset_v3.py)）に追加した4件:
+  - `test_reconstruct_download_mismatch_preserves_existing_raw_file`: `raw/indoor_59495275.jpg` を別バイト列で事前配置した状態で不一致バイト列が返された場合、`RuntimeError` が送出され既存ファイルのバイト列が保持されることを確認
+  - `test_reconstruct_download_collision_uses_sha12_and_fast_glob_rediscovery`: 既存 `raw/indoor_59495275.jpg` が保持されたまま `raw/indoor_59495275_{sha12}.jpg` へ保存され、出力 PNG 削除後の `fetch_missing_raw=False` 再実行で `raw/` 全走査（`Path.iterdir`）を伴わずに `downloaded_raw_files == 0` で再構築されることを確認
+  - `test_reconstruct_download_double_collision_falls_back_to_sha64`: `{stratum}_{pageid}{ext}` と `{stratum}_{pageid}_{sha12}{ext}` が双方とも別バイト列で占有された場合、両ファイルが保持されたまま `{stratum}_{pageid}_{sha64}{ext}` へ保存されることを確認
+  - `test_reconstruct_download_triple_collision_raises_runtime_error`: 3候補すべてが別バイト列で衝突した場合、全ファイルが保持されたまま `RuntimeError` が送出されることを確認
+- 実行したテスト結果（`python -m unittest tests.test_vision_colab_dataset_v3 -v`）: `24/24` 通過（`18.406s`）
+- 更新後のファイルサイズと SHA-256（[visual_v5_receiver_input_pr6.md](../visual_v5_receiver_input_pr6.md) の該当2行のみ更新済み）:
+  - `experiments/vision/colab_dataset.py`: `267,005` B、`b13b371105659891add247bfd79e34d7bfd7258467a3a9ccf5768d931995e47a`
+  - `tests/test_vision_colab_dataset_v3.py`: `65,600` B、`bef1a80eb575fa013a928f8935fe7b04e9e330b3539a50bcfa66b94e8d43c621`

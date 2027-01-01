@@ -1152,6 +1152,252 @@ class TestReconstructFromManifest(unittest.TestCase):
                     sleep_sec=0.0,
                 )
 
+    @staticmethod
+    def _build_single_jpeg_fixture(
+        root: Path,
+        *,
+        pageid: int = 59495275,
+        stratum: str = "indoor",
+    ) -> tuple[Path, bytes, str]:
+        import numpy as np
+        from PIL import Image
+        from experiments.vision import preflight
+
+        src_dir = root / "jpeg_src"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        raw_path = src_dir / f"{pageid}_sample.jpg"
+        side = 800
+        yi, xi = np.mgrid[0:side, 0:side]
+        yy, xx = yi.astype(np.float32), xi.astype(np.float32)
+        arr = np.zeros((side, side, 3), dtype=np.uint8)
+        arr[..., 0] = np.clip(35 + (xx * 185.0 / side) + ((yy + 7) % 29), 0, 255).astype(np.uint8)
+        arr[..., 1] = np.clip(45 + (yy * 165.0 / side) + ((xx * 3 + 7) % 23), 0, 255).astype(np.uint8)
+        arr[..., 2] = np.clip(55 + ((xx + yy) * 90.0 / side) + ((xi ^ yi) % 19) + 7, 0, 255).astype(np.uint8)
+        Image.fromarray(arr, mode="RGB").save(raw_path, format="JPEG", quality=95)
+        raw_bytes = raw_path.read_bytes()
+        raw_sha = cd._sha256_bytes(raw_bytes)
+
+        seed = 2026123199
+        parent_id = f"P_syn_v5_eval_{stratum}_000"
+        perm = {
+            "redness": "top_left",
+            "brightness": "top_right",
+            "contrast": "bottom_left",
+            "detail": "bottom_right",
+        }
+        tier = "tier2_moderate"
+        crop_sq = cd.load_validated_srgb_rgb(
+            raw_path, side=None, min_side=cd.IMAGE_SIDE_MAIN, max_aspect=cd.MAX_ASPECT_RATIO, center_square=True
+        )
+        crop_sq.info.pop("icc_profile", None)
+        nat_768 = crop_sq.resize((cd.IMAGE_SIDE_MAIN, cd.IMAGE_SIDE_MAIN), Image.Resampling.BICUBIC)
+        nat_768.info.pop("icc_profile", None)
+        ctrl_768, _, ctrl_meta = cd.build_controlled_stimulus(
+            nat_768, perm, tier, parent_id, seed, stimulus_version="v2"
+        )
+
+        dl_url = f"https://example.invalid/{pageid}_sample.jpg"
+        build_dir = root / "jpeg_build"
+        entries: list[dict[str, object]] = []
+        eval_hashes: dict[str, dict[str, str]] = {"natural_768": {}, "controlled_768": {}}
+        for task, img, relpath, child_id, edit_meta in (
+            ("natural_768", nat_768, f"natural_768/{parent_id}_n768.png", f"{parent_id}_n768", None),
+            ("controlled_768", ctrl_768, f"controlled_768/{parent_id}_c768.png", f"{parent_id}_c768", ctrl_meta),
+        ):
+            out_path = build_dir / relpath
+            png_sha = cd._save_lossless_png(img, out_path)
+            with Image.open(out_path) as im_chk:
+                out_arr = np.asarray(im_chk.convert("RGB"), dtype=np.uint8)
+            rgb_sha = cd._sha256_bytes(out_arr.tobytes())
+            eval_hashes[task][child_id] = rgb_sha
+            entries.append(
+                {
+                    "parent_id": parent_id,
+                    "child_id": child_id,
+                    "split": "v5_eval",
+                    "stratum": stratum,
+                    "task": task,
+                    "margin_tier": tier,
+                    "wikimedia_pageid": pageid,
+                    "download_url": dl_url,
+                    "download_kind": "thumb_1024",
+                    "mime": "image/jpeg",
+                    "raw_file_sha256": raw_sha,
+                    "mirrored": False,
+                    "relpath": relpath,
+                    "png_sha256": png_sha,
+                    "rgb_sha256": rgb_sha,
+                    "edit_meta": edit_meta,
+                    "oracles": preflight.quadrant_pixel_features(out_arr),
+                }
+            )
+
+        manifest_path = root / "synthetic_jpg_manifest.json"
+        manifest = {
+            "schema_version": 2,
+            "stimulus_version": "v2",
+            "seed": seed,
+            "image_side_main": cd.IMAGE_SIDE_MAIN,
+            "image_side_dev_small": cd.IMAGE_SIDE_DEV_SMALL,
+            "v5_eval_rgb_merkle_sha256": {t: cd.canonical_rgb_merkle_sha256(d) for t, d in eval_hashes.items()},
+            "entries": entries,
+        }
+        cd._write_json_lf(manifest_path, manifest)
+        return manifest_path, raw_bytes, raw_sha
+
+    def test_reconstruct_download_mismatch_preserves_existing_raw_file(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, _raw_bytes, _raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_mismatch"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            existing_path = raw_dir / "indoor_59495275.jpg"
+            original_bytes = b"existing-different-version-jpg-bytes"
+            existing_path.write_bytes(original_bytes)
+
+            with self.assertRaisesRegex(RuntimeError, "Downloaded raw file SHA-256 mismatch"):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    out_root,
+                    fetch_missing_raw=True,
+                    sleep_sec=0.0,
+                    download_fn=lambda url: b"corrupt-download-bytes",
+                )
+            self.assertEqual(existing_path.read_bytes(), original_bytes)
+            self.assertEqual(sorted(p.name for p in raw_dir.iterdir()), ["indoor_59495275.jpg"])
+
+    def test_reconstruct_download_collision_uses_sha12_and_fast_glob_rediscovery(self) -> None:
+        import shutil
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_bytes, raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_sha12"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            existing_path = raw_dir / "indoor_59495275.jpg"
+            original_bytes = b"existing-different-version-jpg-bytes"
+            existing_path.write_bytes(original_bytes)
+
+            res = cd.reconstruct_from_manifest(
+                manifest_path,
+                out_root,
+                fetch_missing_raw=True,
+                sleep_sec=0.0,
+                download_fn=lambda url: raw_bytes,
+            )
+            self.assertEqual(res["downloaded_raw_files"], 1)
+            self.assertEqual(res["rebuilt_entries"], 2)
+            self.assertEqual(res["reused_entries"], 0)
+            self.assertEqual(existing_path.read_bytes(), original_bytes)
+            sha12_path = raw_dir / f"indoor_59495275_{raw_sha[:12]}.jpg"
+            self.assertTrue(sha12_path.is_file())
+            self.assertEqual(cd._sha256_file(sha12_path), raw_sha)
+            self.assertEqual(
+                sorted(p.name for p in raw_dir.iterdir()),
+                sorted(["indoor_59495275.jpg", sha12_path.name]),
+            )
+
+            shutil.rmtree(out_root / "natural_768")
+            shutil.rmtree(out_root / "controlled_768")
+            raw_dir_resolved = raw_dir.resolve()
+            real_iterdir = Path.iterdir
+            scanned_raw: list[Path] = []
+
+            def guarded_iterdir(path_self: Path):
+                if path_self.resolve() == raw_dir_resolved:
+                    scanned_raw.append(path_self)
+                return real_iterdir(path_self)
+
+            with mock.patch.object(Path, "iterdir", autospec=True, side_effect=guarded_iterdir):
+                res2 = cd.reconstruct_from_manifest(
+                    manifest_path,
+                    out_root,
+                    fetch_missing_raw=False,
+                    sleep_sec=0.0,
+                )
+            self.assertEqual(scanned_raw, [])
+            self.assertEqual(res2["downloaded_raw_files"], 0)
+            self.assertEqual(res2["rebuilt_entries"], 2)
+            self.assertEqual(res2["reused_entries"], 0)
+            self.assertEqual(existing_path.read_bytes(), original_bytes)
+
+    def test_reconstruct_download_double_collision_falls_back_to_sha64(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_bytes, raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_sha64"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            base_path = raw_dir / "indoor_59495275.jpg"
+            sha12_path = raw_dir / f"indoor_59495275_{raw_sha[:12]}.jpg"
+            orig_base = b"existing-base-collision"
+            orig_sha12 = b"existing-sha12-collision"
+            base_path.write_bytes(orig_base)
+            sha12_path.write_bytes(orig_sha12)
+
+            res = cd.reconstruct_from_manifest(
+                manifest_path,
+                out_root,
+                fetch_missing_raw=True,
+                sleep_sec=0.0,
+                download_fn=lambda url: raw_bytes,
+            )
+            self.assertEqual(res["downloaded_raw_files"], 1)
+            self.assertEqual(res["rebuilt_entries"], 2)
+            self.assertEqual(base_path.read_bytes(), orig_base)
+            self.assertEqual(sha12_path.read_bytes(), orig_sha12)
+            sha64_path = raw_dir / f"indoor_59495275_{raw_sha}.jpg"
+            self.assertTrue(sha64_path.is_file())
+            self.assertEqual(cd._sha256_file(sha64_path), raw_sha)
+            self.assertEqual(
+                sorted(p.name for p in raw_dir.iterdir()),
+                sorted([base_path.name, sha12_path.name, sha64_path.name]),
+            )
+
+    def test_reconstruct_download_triple_collision_raises_runtime_error(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            manifest_path, raw_bytes, raw_sha = self._build_single_jpeg_fixture(
+                root, pageid=59495275, stratum="indoor"
+            )
+            out_root = root / "recon_triple"
+            raw_dir = out_root / "raw"
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            base_path = raw_dir / "indoor_59495275.jpg"
+            sha12_path = raw_dir / f"indoor_59495275_{raw_sha[:12]}.jpg"
+            sha64_path = raw_dir / f"indoor_59495275_{raw_sha}.jpg"
+            orig_base = b"existing-base-collision"
+            orig_sha12 = b"existing-sha12-collision"
+            orig_sha64 = b"existing-sha64-collision"
+            base_path.write_bytes(orig_base)
+            sha12_path.write_bytes(orig_sha12)
+            sha64_path.write_bytes(orig_sha64)
+
+            with self.assertRaisesRegex(RuntimeError, "all candidate paths collided"):
+                cd.reconstruct_from_manifest(
+                    manifest_path,
+                    out_root,
+                    fetch_missing_raw=True,
+                    sleep_sec=0.0,
+                    download_fn=lambda url: raw_bytes,
+                )
+            self.assertEqual(base_path.read_bytes(), orig_base)
+            self.assertEqual(sha12_path.read_bytes(), orig_sha12)
+            self.assertEqual(sha64_path.read_bytes(), orig_sha64)
+            self.assertEqual(
+                sorted(p.name for p in raw_dir.iterdir()),
+                sorted([base_path.name, sha12_path.name, sha64_path.name]),
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -161,9 +161,9 @@ python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr6/g
 | ファイル | サイズ（B） | SHA-256 |
 | --- | ---: | --- |
 | [colab_v5.py](../experiments/vision/colab_v5.py) | `504,420` | `eb7119ab1d63fad36ec3a3414505cee3ac9a0c60749eaeb0da159f3ee88d9c31` |
-| [colab_dataset.py](../experiments/vision/colab_dataset.py) | `265,434` | `d4a5a24c78785b34107033a9ac6a01238b33b08d1d6b63fbd92cccc7a9a1d2d8` |
+| [colab_dataset.py](../experiments/vision/colab_dataset.py) | `267,005` | `b13b371105659891add247bfd79e34d7bfd7258467a3a9ccf5768d931995e47a` |
 | [test_vision_colab.py](../tests/test_vision_colab.py) | `226,990` | `6bbce34e6ea8d1789de93307128b286b5ceb25472cb8affb2488b8e70fbd95d4` |
-| [test_vision_colab_dataset_v3.py](../tests/test_vision_colab_dataset_v3.py) | `54,362` | `2a3f5a876df503f4212be5f05ef5029c10aaf523fef14f95d489b81556c8ad82` |
+| [test_vision_colab_dataset_v3.py](../tests/test_vision_colab_dataset_v3.py) | `65,600` | `bef1a80eb575fa013a928f8935fe7b04e9e330b3539a50bcfa66b94e8d43c621` |
 | [v5_colab_v3_manifest.json](../experiments/vision/v5_colab_v3_manifest.json) | `6,766,105` | `2abc5bc25142729623e4f2247abfc969a00eea3af69a05624912e37551caed0e` |
 | [preregistration_V5_receiver_input_pr6.md](preregistration_V5_receiver_input_pr6.md) | `18,740` | `03670f732ff23ad82e52363f92ca67c3d3e0710db478603d0072c5e3176c185d` |
 | [preflight_768.json](../results/vision/v5_colab/v5c_pr6/gemma4_12b/preflight_768.json) | `5,192` | `630bf8b02ef8da20955d8f44e1bd11ef3d955803bb2d81107059edc40cf24720` |
@@ -174,5 +174,7 @@ python -m experiments.vision.colab_v5 --verify results/vision/v5_colab/v5c_pr6/g
 | [summary.json](../results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/summary.json) | `147,256` | `adc4c6c04f3ecc789e32271b7c01b33e23ec82fa55b30b1f1c3f787a28936216` |
 | [eval_parents.csv](../results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/eval_parents.csv) | `28,736` | `a9ff92c303b0ebb58fefa141df8a83011b1bd81f737f49721b81f2ec953e7cd2` |
 | [receiver_input_eval_details.json](../results/vision/v5_colab/v5c_pr6/gemma4_12b/controlled_768/receiver_input_eval_details.json) | `10,124,166` | `d320330f28eef3b2709490545eb08b00d6a89631534f28d349c0d43db433c099` |
+
+上表の [colab_dataset.py](../experiments/vision/colab_dataset.py) と [test_vision_colab_dataset_v3.py](../tests/test_vision_colab_dataset_v3.py) の2行は、オーナーレビュー `pullrequestreview-6577234190` の `RC 5111542220` 修正後の値を示す。Stage A/B/D 実行時コミット `b575fa36` 時点のハッシュは [preregistration_V5_receiver_input_pr6.md](preregistration_V5_receiver_input_pr6.md) に凍結されている。
 
 - git 管理外の凍結キャッシュ（`dev_receiver_input_selection.json` および `summary.json` 照合済み）: `continuous_mappers_gemma4_12b_controlled_768.pt`（`35,895,799` B、`9580bda61fb8b92e88426492eb0c831f83a5b6cb2397ff17781f12647af0cb00`）、`ridge_probe_gemma4_12b_controlled_768.pt`（`63,922,211` B、`e4838b03f700bddfe147b69def8bc8dc741bd2388ac5eb1c197df59cb36fa21e`、PR #5 と同一）

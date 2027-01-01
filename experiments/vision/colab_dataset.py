@@ -9,6 +9,7 @@ import io
 import itertools
 import json
 import math
+import os
 from pathlib import Path
 import random
 import re
@@ -5204,7 +5205,13 @@ def reconstruct_from_manifest(
         for d in search_dirs:
             if not d.is_dir():
                 continue
-            for pattern in (f"{pageid}_*", f"{stratum}_{pageid}.*", f"*_{pageid}.*"):
+            for pattern in (
+                f"{pageid}_*",
+                f"{stratum}_{pageid}.*",
+                f"{stratum}_{pageid}_*",
+                f"*_{pageid}.*",
+                f"*_{pageid}_*",
+            ):
                 for cand in sorted(d.glob(pattern)):
                     if not cand.is_file() or cand in checked:
                         continue
@@ -5294,21 +5301,53 @@ def reconstruct_from_manifest(
                 ext = ".jpg"
             elif url_base.endswith(".png"):
                 ext = ".png"
-            raw_dir.mkdir(parents=True, exist_ok=True)
-            raw_path = raw_dir / f"{stratum}_{pageid}{ext}"
             if sleep_sec > 0:
                 time.sleep(sleep_sec)
             if download_fn is not None:
                 raw_bytes = download_fn(dl_url)
             else:
                 raw_bytes = _http_get_bytes(dl_url, timeout=30.0, max_retries=4)
-            raw_path.write_bytes(raw_bytes)
-            actual_raw_sha = _sha256_file(raw_path)
+            actual_raw_sha = _sha256_bytes(raw_bytes)
             if actual_raw_sha != expected_raw_sha:
-                raw_path.unlink(missing_ok=True)
                 raise RuntimeError(
                     f"Downloaded raw file SHA-256 mismatch for {parent_id} (pageid={pageid}): "
                     f"got {actual_raw_sha} != expected {expected_raw_sha}"
+                )
+            raw_dir.mkdir(parents=True, exist_ok=True)
+            candidates = (
+                raw_dir / f"{stratum}_{pageid}{ext}",
+                raw_dir / f"{stratum}_{pageid}_{expected_raw_sha[:12]}{ext}",
+                raw_dir / f"{stratum}_{pageid}_{expected_raw_sha}{ext}",
+            )
+            raw_path = None
+            for cand in candidates:
+                if os.path.lexists(cand):
+                    if cand.is_file() and not cand.is_symlink() and _sha256_file(cand) == expected_raw_sha:
+                        raw_path = cand
+                        break
+                    continue
+                tmp_path: Path | None = None
+                try:
+                    with tempfile.NamedTemporaryFile(
+                        mode="wb",
+                        dir=raw_dir,
+                        prefix=f".{cand.name}.",
+                        delete=False,
+                    ) as tmp_file:
+                        tmp_path = Path(tmp_file.name)
+                        tmp_file.write(raw_bytes)
+                    os.replace(tmp_path, cand)
+                    tmp_path = None
+                    raw_path = cand
+                    break
+                finally:
+                    if tmp_path is not None:
+                        tmp_path.unlink(missing_ok=True)
+            if raw_path is None:
+                raise RuntimeError(
+                    f"Unable to place verified raw file for {parent_id} (pageid={pageid}): "
+                    f"all candidate paths collided with differing or non-regular entries "
+                    f"{[str(c) for c in candidates]}"
                 )
             scanned_sha_to_path[actual_raw_sha] = raw_path
             downloaded_raw_files += 1
